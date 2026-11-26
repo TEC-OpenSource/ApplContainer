@@ -1,0 +1,111 @@
+package dev.applcontainer.sql;
+
+import dev.applcontainer.authorization.Access;
+import dev.applcontainer.database.*;
+import dev.applcontainer.database.Stores.Store;
+import dev.applcontainer.metadata.*;
+import dev.applcontainer.web.Problem;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+
+import java.util.*;
+import java.util.concurrent.Semaphore;
+
+@Service
+public class QueryService {
+    public record Column(String name, String type) {}
+
+    public record Result(
+            List<Column> columns, List<List<String>> rows, long elapsedMs, boolean limited) {}
+
+    private final Store meta, reader;
+    private final Access access;
+    private final MetadataRepository metadata;
+    private final Dialect dialect;
+    private final Semaphore permits;
+    private final int timeout, limit;
+
+    public QueryService(
+            Store meta,
+            Store reader,
+            Access access,
+            MetadataRepository metadata,
+            Dialect dialect,
+            @Value("${app.query-timeout}") int timeout,
+            @Value("${app.query-limit}") int limit,
+            @Value("${app.query-concurrency}") int concurrency) {
+        this.meta = meta;
+        this.reader = reader;
+        this.access = access;
+        this.metadata = metadata;
+        this.dialect = dialect;
+        if (timeout < 1 || limit < 1 || limit == Integer.MAX_VALUE || concurrency < 1)
+            throw new IllegalArgumentException("Query limits");
+        this.timeout = timeout;
+        this.limit = limit;
+        this.permits = new Semaphore(concurrency);
+    }
+
+    public Result run(String sql) {
+        if (!permits.tryAcquire())
+            throw new Problem(HttpStatus.TOO_MANY_REQUESTS, "실행 중인 쿼리가 많습니다. 잠시 후 다시 시도하세요.");
+        long start = System.nanoTime();
+        try {
+            var actor = access.actor();
+            return meta.tx().execute(status -> {
+                var entries = new HashMap<String, Access.Entry>();
+                access.entries(actor).forEach(entry -> entries.put(entry.name(), entry));
+                return reader.transaction(c -> {
+                    dialect.readOnly(c, timeout);
+                    var touched = new HashMap<String, TableInfo>();
+                    var query = new SelectParser(sql, dialect, name -> touched.computeIfAbsent(name,
+                            n -> resolve(actor, entries.get(n)))).parse();
+                    return execute(c, query, start);
+                });
+            });
+        } finally {
+            permits.release();
+        }
+    }
+
+    private TableInfo resolve(Access.Actor actor, Access.Entry entry) {
+        if (entry == null) throw Problem.denied();
+        access.entry(actor, entry.id(), false);
+        // Jdbc uses the current read-only connection, including during metadata discovery.
+        return Jdbc.connection(reader.pool(), c -> {
+            try (var s = c.createStatement()) {
+                s.executeQuery("SELECT * FROM " + dialect.rows(entry.name()) + " WHERE 1=0").close();
+            }
+            var table = metadata.inspect(c, entry.name());
+            if (table.relation() != entry.relation()) throw Problem.conflict();
+            return table;
+        });
+    }
+
+    private Result execute(java.sql.Connection c, SelectParser.Query query, long start) throws java.sql.SQLException {
+        try (var statement = c.prepareStatement(query.sql())) {
+            statement.setQueryTimeout(timeout);
+            statement.setMaxRows(limit + 1);
+            statement.setFetchSize(Math.min(limit + 1, 256));
+            for (int i = 0; i < query.parameters().size(); i++) statement.setObject(i + 1, query.parameters().get(i));
+            try (var result = statement.executeQuery()) {
+                var columns = new ArrayList<Column>();
+                var md = result.getMetaData();
+                for (int i = 1; i <= md.getColumnCount(); i++) {
+                    var type = Values.type(md.getColumnType(i), md.getColumnTypeName(i));
+                    columns.add(new Column(md.getColumnLabel(i), type.name()));
+                }
+                var rows = new ArrayList<List<String>>();
+                while (rows.size() < limit && result.next()) {
+                    var row = new ArrayList<String>();
+                    for (int i = 1; i <= columns.size(); i++) row.add(Values.read(result, i));
+                    rows.add(row);
+                }
+                boolean limited = rows.size() == limit && result.next();
+                return new Result(columns, rows, (System.nanoTime() - start) / 1_000_000, limited);
+            }
+        }
+    }
+}

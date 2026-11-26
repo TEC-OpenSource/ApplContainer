@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="csrf-token" th:content="${_csrf.token}">
+    <meta name="csrf-header" th:content="${_csrf.headerName}">
+    <title th:text="${page == 'query' ? 'SQL Query' : page == 'crud' ? 'CRUD Management' : page == 'tables' ? 'Table Management' : 'Table Explorer'} + ' · ApplContainer'">ApplContainer</title>
+    <link rel="stylesheet" th:href="@{/css/workspace.css}">
+    <script type="module" th:src="@{/js/app.js}"></script>
+</head>
+<body th:attr="data-page=${page},data-admin=${admin}" class="application">
+<aside class="sidebar">
+    <a class="brand" th:href="@{/}"><span class="brand-icon" aria-hidden="true"></span>ApplContainer</a>
+    <nav aria-label="주 메뉴">
+        <a th:href="@{/}" th:attr="aria-current=${page == 'explorer' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">▦</span>Table Explorer</a>
+        <a th:href="@{/query}" th:attr="aria-current=${page == 'query' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">›_</span>SQL Query</a>
+        <a th:href="@{/crud}" th:attr="aria-current=${page == 'crud' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">≡</span>CRUD Management</a>
+        <a th:if="${admin}" th:href="@{/tables}" th:attr="aria-current=${page == 'tables' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">⊞</span>Table Management</a>
+    </nav>
+</aside>
+<div class="shell">
+    <header class="topbar">
+        <span>데이터 관리 플랫폼</span>
+        <div class="account"><span th:text="${username}">사용자</span><span class="role" th:text="${admin ? 'ADMIN' : 'USER'}"></span>
+            <form th:action="@{/logout}" method="post"><button type="submit" class="quiet">로그아웃</button></form>
+        </div>
+    </header>
+    <main class="workspace">
+        <header class="page-heading">
+            <div>
+                <h1 th:text="${page == 'query' ? 'SQL Query' : page == 'crud' ? 'CRUD Management' : page == 'tables' ? 'Table Management' : 'Table Explorer'}">Table Explorer</h1>
+                <p th:switch="${page}">
+                    <span th:case="'query'">접근 권한이 있는 테이블에 SELECT 문을 실행합니다.</span>
+                    <span th:case="'crud'">테이블에서 행을 선택해 데이터를 확인하고 관리합니다.</span>
+                    <span th:case="'tables'">업무 테이블의 구조와 등록 상태, 접근 권한을 관리합니다.</span>
+                    <span th:case="*">테이블의 데이터를 조회하고 편집 가능한 셀을 더블클릭해 수정합니다.</span>
+                </p>
+            </div>
+            <button id="refresh" th:if="${page != 'query'}" type="button">새로고침</button>
+        </header>
+        <div id="feedback" class="notice" role="status" aria-live="polite" hidden></div>
+        <div class="tabs" th:if="${page == 'tables'}">
+            <button type="button" id="inventory-tab" aria-pressed="true">테이블 목록</button>
+            <button type="button" id="ddl-tab" aria-pressed="false">테이블 생성</button>
+        </div>
+        <section class="selector" th:if="${page != 'query'}" id="selector-panel">
+            <label for="table-selector">테이블 선택</label>
+            <select id="table-selector" disabled><option>불러오는 중…</option></select>
+            <span class="hint" id="table-summary"></span>
+        </section>
+        <section id="empty" class="empty" hidden>
+            <span class="empty-icon" aria-hidden="true">▦</span>
+            <h2 id="empty-title"></h2><p id="empty-message"></p>
+            <a th:if="${admin && page != 'tables'}" th:href="@{/tables}" class="button">테이블 관리 열기</a>
+        </section>
+
+        <section class="data-panel" id="data-panel" th:if="${page == 'explorer' || page == 'crud'}" hidden>
+            <div class="panel-bar">
+                <div><h2>데이터</h2><span class="metric" id="row-count" aria-live="polite"></span></div>
+                <div class="actions">
+                    <input type="search" id="search" aria-label="현재 테이블 데이터 검색" placeholder="현재 데이터 검색">
+                    <button type="button" id="csv">CSV 다운로드</button>
+                    <button type="button" id="insert" class="primary" th:if="${admin && page == 'crud'}">행 등록</button>
+                    <button type="button" id="edit" th:if="${page == 'crud'}" disabled>행 수정</button>
+                    <button type="button" id="delete" class="danger" th:if="${admin && page == 'crud'}" disabled>행 삭제</button>
+                </div>
+            </div>
+            <p class="context-note" id="data-hint" hidden></p>
+            <div id="grid" class="grid" aria-label="테이블 데이터"></div>
+        </section>
+
+        <th:block th:if="${page == 'query'}">
+            <section class="card">
+                <div class="panel-bar"><h2>SQL 편집기</h2><button class="primary" type="button" id="run-query">SQL 실행</button></div>
+                <div class="editor" id="sql-editor" aria-label="조회 SQL 입력"></div>
+            </section>
+            <section class="data-panel">
+                <div class="panel-bar">
+                    <div><h2>조회 결과</h2><span id="result-count" class="metric" aria-live="polite"></span></div>
+                    <div class="actions"><button type="button" id="clear-results">초기화</button><button type="button" id="csv" disabled>CSV 다운로드</button></div>
+                </div>
+                <div id="grid" class="grid" aria-label="SQL 조회 결과"></div>
+            </section>
+        </th:block>
+
+        <th:block th:if="${page == 'tables'}">
+            <section id="ddl-panel" class="card" hidden>
+                <div class="panel-bar"><h2>CREATE TABLE</h2><button type="button" id="create-table" class="primary">테이블 생성</button></div>
+                <p class="context-note">테이블 이름과 컬럼을 지정하세요. 생성한 테이블은 관리 대상으로 등록됩니다.</p>
+                <div class="editor tall" id="sql-editor" aria-label="테이블 생성 SQL 입력"></div>
+            </section>
+            <section id="inventory" class="card" hidden>
+                <div class="panel-bar"><h2>업무 테이블</h2><span id="inventory-count" class="metric"></span></div>
+                <div class="table-scroll"><table><thead><tr><th>테이블</th><th>스키마</th><th>컬럼 수</th><th>Primary Key</th><th>등록 상태</th><th>데이터 변경</th></tr></thead><tbody id="inventory-body"></tbody></table></div>
+            </section>
+            <section id="metadata-panel" class="card" hidden>
+                <div class="panel-bar"><h2>컬럼 상세</h2><button type="button" id="register" class="primary" hidden>관리 대상 등록</button></div>
+                <p id="metadata-note" class="context-note" hidden></p>
+                <div class="table-scroll"><table><thead><tr><th>순서</th><th>컬럼</th><th>자료형</th><th>논리 타입</th><th>길이</th><th>정밀도</th><th>소수 자릿수</th><th>NULL</th><th>기본값</th><th>키 제약조건</th><th>생성 컬럼</th><th>자동 증가</th><th>수정</th></tr></thead><tbody id="metadata-body"></tbody></table></div>
+            </section>
+            <section id="permission-panel" class="card" hidden>
+                <div class="panel-bar"><h2>사용자 권한</h2></div>
+                <div class="permission-form">
+                    <label>일반 사용자<select id="user"></select></label>
+                    <label>권한 범위<select id="scope"><option value="table">테이블 조회</option><option value="row">담당 행 수정</option></select></label>
+                    <label id="key-label" hidden>행 Primary Key<input id="row-key"></label>
+                    <div class="actions"><button id="grant" type="button">부여</button><button id="revoke" type="button" class="danger">해제</button></div>
+                </div>
+                <p class="context-note" id="permission-state"></p>
+            </section>
+        </th:block>
+    </main>
+</div>
+<dialog th:if="${page == 'crud'}" id="row-dialog">
+    <form id="row-form">
+        <header class="panel-bar"><h2 id="form-title"></h2><button type="button" id="close-form" aria-label="닫기">닫기</button></header>
+        <div class="form-fields" id="form-fields"></div>
+        <p id="form-error" class="notice error" role="alert" hidden></p>
+        <footer class="dialog-actions"><button class="primary" id="save-row">저장</button></footer>
+    </form>
+</dialog>
+</body>
+</html>

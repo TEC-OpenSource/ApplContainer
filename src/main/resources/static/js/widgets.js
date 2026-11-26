@@ -1,0 +1,87 @@
+const vendor = new URL('../vendor/', import.meta.url);
+let gridLibrary;
+let editorLibrary;
+
+function loadScript(path) {
+    return new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = new URL(path, vendor).href;
+        script.onload = resolve;
+        script.onerror = () => reject(new Error('화면 구성 요소를 불러오지 못했습니다. 페이지를 새로고침하세요.'));
+        document.head.append(script);
+    });
+}
+
+function loadGrid() {
+    gridLibrary ??= loadScript('grid/ag-grid-community.min.js').then(() => window.agGrid);
+    return gridLibrary;
+}
+
+function spreadsheetText(value) {
+    const text = String(value ?? '');
+    return /^[\s]*[=+@-]/.test(text) && !/^-?\d+(\.\d+)?$/.test(text) ? "'" + text : text;
+}
+
+export async function createGrid(element, options = {}) {
+    const grid = await loadGrid();
+    const api = grid.createGrid(element, {
+        enableCellTextSelection: true,
+        ensureDomOrder: true,
+        ...options,
+        defaultColDef: {
+            sortable: true,
+            filter: true,
+            resizable: true,
+            ...options.defaultColDef
+        },
+        defaultCsvExportParams: {
+            processCellCallback: ({value}) => spreadsheetText(value),
+            processHeaderCallback: ({column, api}) => spreadsheetText(api.getDisplayNameForColumn(column, 'csv')),
+            ...options.defaultCsvExportParams
+        }
+    });
+
+    // Community supports native text selection. Also copy a whole focused cell.
+    element.addEventListener('copy', event => {
+        if (window.getSelection()?.toString() || event.target.closest('input, textarea, [contenteditable="true"]')) return;
+        const cell = api.getFocusedCell();
+        if (!cell || !event.clipboardData) return;
+        const row = api.getDisplayedRowAtIndex(cell.rowIndex);
+        if (!row) return;
+        const value = api.getCellValue({rowNode: row, colKey: cell.column, useFormatter: true});
+        event.clipboardData.setData('text/plain', String(value ?? ''));
+        event.preventDefault();
+    }, {signal: gridLifetime(api)});
+    return api;
+}
+
+function gridLifetime(api) {
+    const lifetime = new AbortController();
+    api.addEventListener('gridPreDestroyed', () => lifetime.abort());
+    return lifetime.signal;
+}
+
+async function loadEditor() {
+    // Load the UMD grid before Monaco installs its AMD loader on the page.
+    await loadGrid();
+    await loadScript('monaco/min/vs/loader.js');
+    window.require.config({paths: {vs: new URL('monaco/min/vs', vendor).href}});
+    return new Promise((resolve, reject) => {
+        window.require(['vs/editor/editor.main'], () => resolve(window.monaco), reject);
+    });
+}
+
+export async function createSqlEditor(element, value = '') {
+    editorLibrary ??= loadEditor();
+    const monaco = await editorLibrary;
+    return monaco.editor.create(element, {
+        language: 'sql',
+        value,
+        automaticLayout: true,
+        minimap: {enabled: false},
+        scrollBeyondLastLine: false,
+        fontSize: 14,
+        lineNumbersMinChars: 3,
+        padding: {top: 10}
+    });
+}

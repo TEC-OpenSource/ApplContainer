@@ -1,0 +1,47 @@
+package dev.applcontainer.data;
+
+import dev.applcontainer.metadata.TableInfo.Column;
+
+import java.nio.charset.StandardCharsets;
+import java.security.*;
+import java.util.*;
+
+public final class Records {
+    private Records() {}
+
+    public record Row(Map<String, String> values, String key, String revision, boolean editable) {}
+
+    public record Page(List<Row> rows, boolean limited, int limit, int offset) {}
+
+    public record Change(String key, String revision, Map<String, String> values) {}
+
+    public static String keyPrefix(Column key) {
+        var encoder = Base64.getUrlEncoder().withoutPadding();
+        return encoder.encodeToString(key.name().getBytes(StandardCharsets.UTF_8))
+                + "."
+                + key.jdbcType()
+                + "."
+                + encoder.encodeToString(key.nativeType().getBytes(StandardCharsets.UTF_8))
+                + ":";
+    }
+
+    static String revision(long relation, Map<String, String> values) {
+        try {
+            var digest = MessageDigest.getInstance("SHA-256");
+            digest.update(Long.toString(relation).getBytes(StandardCharsets.US_ASCII));
+            values.forEach(
+                    (k, v) -> {
+                        field(digest, k);
+                        field(digest, v);
+                    });
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    private static void field(MessageDigest digest, String s) {
+        if (s != null) digest.update(s.getBytes(StandardCharsets.UTF_8));
+        digest.update((byte) (s == null ? 0xff : 0));
+    }
+}
