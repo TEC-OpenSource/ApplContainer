@@ -19,6 +19,18 @@ public class MetadataRepository {
         this.ddl = ddl;
     }
 
+    private static final Set<String> SYSTEM =
+            Set.of(
+                    "table_registry",
+                    "table_permissions",
+                    "row_permissions",
+                    "attribute_mappings",
+                    "import_requests");
+
+    public void businessName(String name) {
+        if (name == null || SYSTEM.contains(name)) throw Problem.denied();
+    }
+
     public List<String> names() {
         return Jdbc.connection(
                 ddl.pool(),
@@ -32,7 +44,8 @@ public class MetadataRepository {
                                             "%",
                                             new String[] {"TABLE"})) {
                         while (rows.next())
-                            if (dialect.schema().equals(rows.getString("TABLE_SCHEM")))
+                            if (dialect.schema().equals(rows.getString("TABLE_SCHEM"))
+                                    && !SYSTEM.contains(rows.getString("TABLE_NAME")))
                                 result.add(rows.getString("TABLE_NAME"));
                     }
                     return result;
@@ -96,6 +109,12 @@ public class MetadataRepository {
             }
         }
         cols.sort(Comparator.comparingInt(TableInfo.Column::position));
-        return new TableInfo(schema, name, relation, cols, List.copyOf(indexes.values()));
+        return new TableInfo(
+                schema,
+                name,
+                relation,
+                cols,
+                List.copyOf(indexes.values()),
+                dialect.constraints(c, name));
     }
 }

@@ -1,5 +1,6 @@
 package dev.applcontainer.schema;
 
+import dev.applcontainer.database.Dialect;
 import dev.applcontainer.web.Problem;
 
 import java.util.*;
@@ -22,7 +23,7 @@ public record TableDefinition(
     }
 
     public record DataTypeDefinition(Kind kind, List<Integer> args) {
-        void validate() {
+        public void validate() {
             if (!args.isEmpty()) {
                 int max = kind == Kind.DECIMAL ? 1000 : 10485760;
                 if (!Set.of(Kind.CHAR, Kind.VARCHAR, Kind.DECIMAL).contains(kind)
@@ -65,6 +66,78 @@ public record TableDefinition(
                     || new HashSet<>(key.columns()).size() != key.columns().size()
                     || key.primary() && pk) throw Problem.invalid("키 정의를 확인하세요.");
             pk |= key.primary();
+        }
+    }
+
+    public enum Action {
+        ADD,
+        DROP,
+        RENAME,
+        TYPE,
+        NULLABLE,
+        REQUIRED,
+        DEFAULT,
+        DROP_DEFAULT,
+        PRIMARY,
+        UNIQUE,
+        DROP_KEY
+    }
+
+    public record Change(
+            String table,
+            Action action,
+            String column,
+            String target,
+            DataTypeDefinition type,
+            List<String> columns,
+            boolean required,
+            boolean hasDefault,
+            String value,
+            String replacedConstraint) {
+        public String clause(Dialect d, String constraint, boolean reset, boolean preview) {
+            String col = column == null ? "" : d.quote(column);
+            return switch (action) {
+                case ADD ->
+                        "ADD COLUMN "
+                                + col
+                                + " "
+                                + d.type(type)
+                                + (required ? " NOT NULL" : "")
+                                + (hasDefault ? " DEFAULT " + d.literal(value) : "");
+                case DROP -> "DROP COLUMN " + col + " RESTRICT";
+                case RENAME -> "RENAME COLUMN " + col + " TO " + d.quote(target);
+                case TYPE ->
+                        "ALTER COLUMN "
+                                + col
+                                + " TYPE "
+                                + d.type(type)
+                                + (reset ? " USING NULL::" + d.type(type) : "");
+                case REQUIRED, NULLABLE ->
+                        "ALTER COLUMN "
+                                + col
+                                + (action == Action.REQUIRED ? " SET" : " DROP")
+                                + " NOT NULL";
+                case DEFAULT -> "ALTER COLUMN " + col + " SET DEFAULT " + d.literal(value);
+                case DROP_DEFAULT -> "ALTER COLUMN " + col + " DROP DEFAULT";
+                case DROP_KEY -> "DROP CONSTRAINT " + d.quote(constraint) + " RESTRICT";
+                case PRIMARY, UNIQUE ->
+                        (replacedConstraint == null
+                                        ? ""
+                                        : "DROP CONSTRAINT " + d.quote(constraint) + " RESTRICT, ")
+                                + "ADD "
+                                + (target == null || preview
+                                        ? ""
+                                        : "CONSTRAINT " + d.quote(target) + " ")
+                                + (action == Action.PRIMARY ? "PRIMARY KEY" : "UNIQUE")
+                                + " ("
+                                + String.join(",", columns.stream().map(d::quote).toList())
+                                + ")";
+            };
+        }
+
+        public boolean invalidates(String name) {
+            return (action == Action.DROP || action == Action.RENAME || action == Action.TYPE)
+                    && name.equals(column);
         }
     }
 }

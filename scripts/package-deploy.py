@@ -12,8 +12,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PAYLOAD = (
-    'README.md', 'LICENSE', 'db/init/01-roles.sql',
-    'docs/DEPLOYMENT.md', 'docs/USAGE.md', 'docs/ARCHITECTURE.md', 'docs/DEVELOPMENT.md',
+    'LICENSE', 'db/init/01-roles.sql', 'scripts/backup.sh', 'scripts/credentials.py',
+    'scripts/start-service.sh', 'scripts/start.sh',
+    'db/upgrade/prepare.sql', 'db/upgrade/backup-role.sql', 'db/upgrade/rebind.sql',
 )
 
 
@@ -34,6 +35,29 @@ def replace_once(text, old, new):
     if text.count(old) != 1:
         raise ValueError('Check deployment template: ' + old)
     return text.replace(old, new)
+
+
+def runtime_secrets(compose):
+    compose = re.sub(r'^      (?:[A-Z_]+_PASSWORD|PGPASSWORD):.*\n', '', compose, flags=re.M)
+    def configure(match):
+        service, body = match.groups()
+        body = re.sub(r'^    entrypoint:.*\n', '', body, flags=re.M)
+        if service == 'backup':
+            body = body.replace('    environment:\n','    environment:\n      PGPASSFILE: /run/appl-private/config/pgpass\n',1)
+        mounts = (f'      - ./.keys/{service}/private.pem:/run/appl-key.pem:ro,z\n'
+                  f'      - ./.vault/{service}:/run/appl-vault:ro,z\n')
+        scripts_mount = '      - ./scripts:/opt/appl-scripts:ro,z\n'
+        if scripts_mount not in body:
+            mounts += scripts_mount
+        if '    volumes:\n' in body:
+            body = body.replace('    volumes:\n','    volumes:\n'+mounts,1)
+        else:
+            body += '    volumes:\n'+mounts
+        body += (f'    entrypoint: ["/bin/sh", "/opt/appl-scripts/start-service.sh", "{service}"]\n'
+                 '    tmpfs:\n      - /run/appl-private:mode=1777\n')
+        if '    pull_policy:' not in body: body += '    pull_policy: never\n'
+        return f'  {service}:\n'+body
+    return re.sub(r'^  (application|postgres|backup):\n((?:    [^\n]*\n|\n)+)',configure,compose,flags=re.M)
 
 
 def export_image(package, image, platform, filename):
@@ -61,14 +85,16 @@ def package_images(output_dir, platform):
     build_block = '    build:\n      context: .\n      dockerfile: Containerfile\n'
     compose = replace_once(compose, build_block, '')
     for service, image in [('application', app), ('postgres', postgres)]:
-        compose = replace_once(compose, f'    image: {images[service]}\n',
-                               f'    image: {image}\n    platform: {platform}\n    pull_policy: never\n')
+        compose = replace_once(compose, f'  {service}:\n    image: {images[service]}\n',
+                               f'  {service}:\n    image: {image}\n    platform: {platform}\n    pull_policy: never\n')
+    compose = replace_once(compose, f'  backup:\n    image: {images["postgres"]}\n',
+                           f'  backup:\n    image: {postgres}\n    platform: {platform}\n    pull_policy: never\n')
     compose = replace_once(compose, '${APP_BIND:-127.0.0.1}', '${APP_BIND:-0.0.0.0}')
     compose = replace_once(compose, '${ADMIN_PASSWORD:-admin}', '${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}')
     env = (ROOT / '.env.example').read_text()
     env = replace_once(env, 'APP_BIND=127.0.0.1', 'APP_BIND=0.0.0.0')
     env = re.sub(r'^# Local prototype\..*', '# Set passwords on the server before first startup.', env, count=1, flags=re.M)
-    env = re.sub(r'^(\w+_PASSWORD)=.*$', r'\1=', env, flags=re.M)
+    env = re.sub(r'^(\w+_PASSWORD)=.*$', '', env, flags=re.M)
 
     podman('build', '--platform', platform, '--format', 'oci', '-t', app, '-f', 'Containerfile', '.')
     manifest = json.loads(podman('manifest', 'inspect', images['postgres'], capture=True))
@@ -90,7 +116,13 @@ def package_images(output_dir, platform):
             dst = package / relative
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
-        (package / 'compose.yaml').write_text('name: applcontainer\n' + compose)
+        (package / 'compose.yaml').write_text('name: applcontainer\n' + runtime_secrets(compose))
+        (package/'docs').mkdir()
+        for sample in ('example_sql.txt','example_data.txt'):
+            shutil.copyfile(ROOT/'docs/examples'/sample, package/'docs'/sample)
+        (package / 'README.txt').write_text((ROOT/'docs/deployment/README.txt').read_text())
+        external = (ROOT/'compose.external.yaml').read_text().replace(images['application'],app)
+        (package / 'compose.external.yaml').write_text(runtime_secrets(external))
         (package / '.env.example').write_text(env)
         record = export_image(package, app, platform, 'application.oci.tar')
         record += export_image(package, postgres, platform, 'postgres.oci.tar')

@@ -22,31 +22,75 @@ public class Audit {
     public void record(
             Store store,
             long actor,
-            long table,
+            Long table,
             String key,
             String action,
             Map<String, ?> before,
             Map<String, ?> after) {
-        store.sql()
-                .sql(
+        group(store, actor, table, key, action, before, after, null);
+    }
+
+    public void group(
+            Store store,
+            long actor,
+            Long table,
+            String key,
+            String action,
+            Map<String, ?> before,
+            Map<String, ?> after,
+            UUID operationId) {
+        store.statement(
                         "INSERT INTO"
-                            + " app_meta.audit_log(actor_id,table_id,row_key,operation,before_value,after_value)"
-                            + " VALUES (?,?,?,?,?,?)")
-                .params(actor, table, key, action, safe(before), safe(after))
+                            + " {logs}.audit_log(actor_id,table_id,row_key,operation,before_value,after_value,request_id,actor_role,operation_id)"
+                            + " VALUES (?,?,?,?,?,?,?,?,?)")
+                .params(
+                        actor,
+                        table,
+                        key,
+                        action,
+                        safe(before),
+                        safe(after),
+                        EventContext.id(),
+                        EventContext.role(),
+                        operationId)
                 .update();
     }
 
-    /** Store only the operation and target on failure, after the business transaction has rolled back. */
-    public <T> T attempt(long actor, Long table, String tableName, String operation,
-                         java.util.function.Supplier<T> work) {
+    /**
+     * Store only the operation and target on failure, after the business transaction has rolled
+     * back.
+     */
+    public <T> T attempt(
+            long actor,
+            Long table,
+            String tableName,
+            String operation,
+            java.util.function.Supplier<T> work) {
         try {
             return work.get();
         } catch (RuntimeException failure) {
             try {
-                meta.sql().sql("""
-                        INSERT INTO app_meta.audit_log(actor_id, table_id, target_name, operation, result)
-                        VALUES (?, ?, ?, ?, 'FAILURE')
-                        """).params(actor, table, tableName, operation).update();
+                var separate =
+                        new org.springframework.transaction.support.TransactionTemplate(
+                                meta.tx().getTransactionManager());
+                separate.setPropagationBehavior(
+                        org.springframework.transaction.TransactionDefinition
+                                .PROPAGATION_REQUIRES_NEW);
+                separate.executeWithoutResult(
+                        tx ->
+                                meta.statement(
+                                                """
+                                                INSERT INTO {logs}.audit_log(actor_id, table_id, target_name, operation, result,request_id,actor_role)
+                                                VALUES (?, ?, ?, ?, 'FAILURE',?,?)
+                                                """)
+                                        .params(
+                                                actor,
+                                                table,
+                                                tableName,
+                                                operation,
+                                                EventContext.id(),
+                                                EventContext.role())
+                                        .update());
             } catch (org.springframework.dao.DataAccessException auditFailure) {
                 failure.addSuppressed(auditFailure);
             }
@@ -54,9 +98,40 @@ public class Audit {
         }
     }
 
-    private static final java.util.regex.Pattern SENSITIVE = java.util.regex.Pattern.compile(
-            "password|passwd|pwd|secret|token|credential|api.?key|인증|비밀번호",
-            java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern SENSITIVE =
+            java.util.regex.Pattern.compile(
+                    "password|passwd|pwd|secret|token|credential|api.?key|private.?key|encryption.?key|암호화.?키|인증|비밀번호",
+                    java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    public List<Map<String, Object>> columns(dev.applcontainer.metadata.TableInfo info) {
+        return info.columns().stream()
+                .map(
+                        c ->
+                                Map.<String, Object>of(
+                                        "name",
+                                        c.name(),
+                                        "type",
+                                        c.nativeType(),
+                                        "precision",
+                                        c.precision(),
+                                        "scale",
+                                        c.scale(),
+                                        "nullable",
+                                        c.nullable(),
+                                        "hasDefault",
+                                        c.defaultValue() != null,
+                                        "primary",
+                                        c.primary(),
+                                        "generated",
+                                        c.generated(),
+                                        "identity",
+                                        c.autoIncrement()))
+                .toList();
+    }
+
+    public static boolean sensitive(String name) {
+        return SENSITIVE.matcher(name).find();
+    }
 
     public String rowKey(String column, String value) {
         return SENSITIVE.matcher(column).find() ? null : value;

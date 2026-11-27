@@ -23,11 +23,12 @@ function spreadsheetText(value) {
 }
 
 export async function createGrid(element, options = {}) {
-    const grid = await loadGrid();
+    const [grid, {AG_GRID_LOCALE_KO_KR}] = await Promise.all([loadGrid(),import(new URL('grid/main.esm.min.mjs',vendor))]);
     const api = grid.createGrid(element, {
         enableCellTextSelection: true,
         ensureDomOrder: true,
         ...options,
+        localeText: {...AG_GRID_LOCALE_KO_KR, ...options.localeText},
         defaultColDef: {
             sortable: true,
             filter: true,

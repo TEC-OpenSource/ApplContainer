@@ -10,7 +10,17 @@ public record TableInfo(
         String name,
         long relation,
         List<Column> columns,
-        List<List<String>> uniqueKeys) {
+        List<List<String>> uniqueKeys,
+        java.util.Map<String, String> constraints) {
+    public TableInfo(
+            String schema,
+            String name,
+            long relation,
+            List<Column> columns,
+            List<List<String>> uniqueKeys) {
+        this(schema, name, relation, columns, uniqueKeys, java.util.Map.of());
+    }
+
     public record Column(
             String name,
             int position,

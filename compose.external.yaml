@@ -1,0 +1,48 @@
+services:
+  application:
+    image: localhost/applcontainer:0.2.0
+    restart: unless-stopped
+    environment:
+      SPRING_PROFILES_ACTIVE: prototype
+      DB_URL: jdbc:postgresql://${DB_HOST:?Set external DB_HOST}:${DB_PORT:-5432}/${DB_NAME:-applcontainer}?sslmode=${DB_SSLMODE:-prefer}
+      DB_TABLE_SCHEMA: ${DB_TABLE_SCHEMA:-table_data}
+      DB_USER_SCHEMA: ${DB_USER_SCHEMA:-hr_data}
+      DB_LOG_SCHEMA: ${DB_LOG_SCHEMA:-log_data}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-8}
+      DB_CONNECTION_TIMEOUT_MS: ${DB_CONNECTION_TIMEOUT_MS:-10000}
+      META_USER: ${META_USER:-app_meta_user}
+      CRUD_USER: ${CRUD_USER:-app_crud}
+      QUERY_USER: ${QUERY_USER:-app_query}
+      DDL_USER: ${DDL_USER:-app_ddl}
+      MIGRATION_USER: ${MIGRATION_USER:-app_migration}
+      META_PASSWORD: ${META_PASSWORD:?Set META_PASSWORD in .env}
+      CRUD_PASSWORD: ${CRUD_PASSWORD:?Set CRUD_PASSWORD in .env}
+      QUERY_PASSWORD: ${QUERY_PASSWORD:?Set QUERY_PASSWORD in .env}
+      DDL_PASSWORD: ${DDL_PASSWORD:?Set DDL_PASSWORD in .env}
+      MIGRATION_PASSWORD: ${MIGRATION_PASSWORD:?Set MIGRATION_PASSWORD in .env}
+      EXCEL_FILE_LIMIT: ${EXCEL_FILE_LIMIT:-4MB}
+      EXCEL_REQUEST_LIMIT: ${EXCEL_REQUEST_LIMIT:-5MB}
+      EXCEL_ROW_LIMIT: ${EXCEL_ROW_LIMIT:-10000}
+      GRID_LIMIT: ${GRID_LIMIT:-3000}
+      QUERY_LIMIT: ${QUERY_LIMIT:-10000}
+      QUERY_TIMEOUT: ${QUERY_TIMEOUT:-10}
+      QUERY_CONCURRENCY: ${QUERY_CONCURRENCY:-3}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD}
+    ports:
+      - "${APP_BIND:-0.0.0.0}:${APP_PORT:-8080}:8080"
+    networks:
+      - application
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+
+networks:
+  application:

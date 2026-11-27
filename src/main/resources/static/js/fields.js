@@ -112,12 +112,14 @@ function numericOrder(a, b) {
 }
 
 export function columnOptions(column, index, getter) {
+    const minWidth = Math.min(320, Math.max(column.type === 'TIMESTAMP' ? 190 : 120,
+        66 + [...column.name].reduce((sum,c)=>sum+(c.charCodeAt(0)>127 ? 14 : 8),0)));
     return {
         colId: 'c' + index, headerName: column.name, headerTooltip: column.name + ' · ' + column.type,
         valueGetter: getter, valueFormatter: params => params.value === null ? 'NULL' : String(params.value ?? ''),
         cellClassRules: {'null-value': params => params.value === null},
         context: {column}, cellDataType: false, filter: 'agTextColumnFilter',
-        minWidth: 105, width: Math.min(270, Math.max(135, 30 + column.name.length * 11)),
+        minWidth, flex: minWidth,
         ...(['INTEGER', 'DECIMAL', 'REAL'].includes(column.type) ? {comparator: numericOrder} : {})
     };
 }

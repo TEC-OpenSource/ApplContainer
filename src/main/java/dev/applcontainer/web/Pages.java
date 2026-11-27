@@ -21,9 +21,11 @@ public class Pages {
         return "login";
     }
 
-    @GetMapping({"/", "/query", "/crud", "/tables"})
+    @GetMapping({"/", "/query", "/crud", "/tables", "/users"})
     public String page(HttpServletRequest request, Model model) {
         var actor = access.actor();
+        if (java.util.Set.of("/users", "/tables").contains(request.getServletPath()))
+            actor.requireAdmin();
         model.addAttribute("username", actor.name());
         model.addAttribute("admin", actor.admin());
         model.addAttribute(
@@ -31,6 +33,7 @@ public class Pages {
                 switch (request.getServletPath()) {
                     case "/query" -> "query";
                     case "/crud" -> "crud";
+                    case "/users" -> "users";
                     case "/tables" -> "tables";
                     default -> "explorer";
                 });

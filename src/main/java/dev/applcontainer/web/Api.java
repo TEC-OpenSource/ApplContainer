@@ -18,6 +18,7 @@ public class Api {
 
     public record Name(String name) {}
 
+    private final UserService users;
     private final TableService tables;
     private final DataService data;
     private final SchemaService schemas;
@@ -25,11 +26,13 @@ public class Api {
     private final PermissionService permissions;
 
     public Api(
+            UserService users,
             TableService tables,
             DataService data,
             SchemaService schemas,
             QueryService query,
             PermissionService permissions) {
+        this.users = users;
         this.tables = tables;
         this.data = data;
         this.schemas = schemas;
@@ -71,6 +74,25 @@ public class Api {
         data.change(id, "DELETE", change);
     }
 
+    @PostMapping("/admin/tables/{id}/excel/preview")
+    ExcelRows.Preview previewExcel(
+            @PathVariable long id,
+            @RequestParam long version,
+            @RequestParam org.springframework.web.multipart.MultipartFile file)
+            throws java.io.IOException {
+        return data.previewExcel(id, version, file.getBytes());
+    }
+
+    @PostMapping("/admin/tables/{id}/excel")
+    Map<String, Integer> excel(
+            @PathVariable long id,
+            @RequestParam long version,
+            @RequestParam UUID requestId,
+            @RequestParam org.springframework.web.multipart.MultipartFile file)
+            throws java.io.IOException {
+        return Map.of("count", data.importExcel(id, version, requestId, file.getBytes()));
+    }
+
     @PostMapping("/query")
     QueryService.Result query(@RequestBody Sql sql) {
         return query.run(sql.sql());
@@ -100,5 +122,44 @@ public class Api {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void grant(@PathVariable long id, @RequestBody PermissionService.Grant grant) {
         permissions.change(id, grant);
+    }
+
+    @PostMapping("/admin/tables/{id}/alter/preview")
+    SchemaService.Preview preview(
+            @PathVariable long id, @RequestBody SchemaService.AlterRequest request) {
+        return schemas.alter(id, request, false);
+    }
+
+    @PostMapping("/admin/tables/{id}/alter")
+    SchemaService.Preview alter(
+            @PathVariable long id, @RequestBody SchemaService.AlterRequest request) {
+        return schemas.alter(id, request, true);
+    }
+
+    @GetMapping("/admin/users")
+    List<UserService.Account> users() {
+        return users.list();
+    }
+
+    @PutMapping("/admin/users/{id}")
+    void user(@PathVariable long id, @RequestBody UserService.Update body) {
+        users.change(id, body);
+    }
+
+    public record Toggle(boolean enabled) {}
+
+    @PutMapping("/admin/tables/{id}/visibility")
+    void visibility(@PathVariable long id, @RequestBody Toggle body) {
+        permissions.visibility(id, body.enabled());
+    }
+
+    @PutMapping("/admin/tables/{id}/mappings")
+    void mapping(@PathVariable long id, @RequestBody Access.Mapping body) {
+        permissions.mapping(id, body, false);
+    }
+
+    @DeleteMapping("/admin/tables/{id}/mappings")
+    void removeMapping(@PathVariable long id, @RequestBody Access.Mapping body) {
+        permissions.mapping(id, body, true);
     }
 }

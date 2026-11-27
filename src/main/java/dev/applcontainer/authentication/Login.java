@@ -20,10 +20,9 @@ public class Login {
     @Bean
     UserDetailsService users(Store meta) {
         return name ->
-                meta.sql()
-                        .sql(
-                                "SELECT username,password_hash,role FROM app_meta.users WHERE"
-                                    + " username=?")
+                meta.statement(
+                                "SELECT username,password_hash,role FROM {users}.users WHERE"
+                                        + " username=? AND active")
                         .param(name)
                         .query(
                                 (r, i) ->
@@ -38,30 +37,81 @@ public class Login {
     @Bean
     @Profile("prototype")
     ApplicationRunner bootstrap(Store meta, BCryptPasswordEncoder passwords, Environment env) {
-        return args ->
-                meta.sql()
-                        .sql(
-                                "INSERT INTO app_meta.users(username,password_hash,role) VALUES"
-                                    + " (?,?,'ADMIN') ON CONFLICT (username) DO NOTHING")
+        return args -> {
+            boolean encrypted = env.getProperty("APPL_ENCRYPTED", Boolean.class, false);
+            if (!meta.statement("SELECT EXISTS(SELECT 1 FROM {users}.users WHERE main_admin)")
+                    .query(Boolean.class)
+                    .single()) {
+                String password =
+                        encrypted
+                                ? env.getRequiredProperty("ADMIN_PASSWORD")
+                                : env.getProperty("ADMIN_PASSWORD", "admin");
+                meta.statement(
+                                "INSERT INTO {users}.users(username,password_hash,role,main_admin)"
+                                        + " VALUES (?,?,'ADMIN',true) ON CONFLICT DO NOTHING")
                         .params(
                                 env.getProperty("ADMIN_USERNAME", "admin"),
-                                passwords.encode(env.getProperty("ADMIN_PASSWORD", "admin")))
+                                passwords.encode(password))
                         .update();
+                if (!meta.statement("SELECT EXISTS(SELECT 1 FROM {users}.users WHERE main_admin)")
+                        .query(Boolean.class)
+                        .single())
+                    throw new IllegalStateException("Check initial administrator username");
+            }
+            if (encrypted)
+                java.nio.file.Files.deleteIfExists(
+                        java.nio.file.Path.of("/run/appl-private/config/ADMIN_PASSWORD"));
+        };
+    }
+
+    private boolean admin(dev.applcontainer.authorization.Access access) {
+        try {
+            return access.actor().admin();
+        } catch (dev.applcontainer.web.Problem denied) {
+            return false;
+        }
     }
 
     @Bean
-    SecurityFilterChain security(HttpSecurity http) throws Exception {
+    SecurityFilterChain security(HttpSecurity http, dev.applcontainer.authorization.Access access)
+            throws Exception {
         return http.authorizeHttpRequests(
                         auth ->
                                 auth.requestMatchers(
-                                                "/login", "/css/**", "/actuator/health", "/error")
+                                                "/login",
+                                                "/css/**",
+                                                "/actuator/health",
+                                                "/actuator/health/readiness",
+                                                "/error")
                                         .permitAll()
-                                        .requestMatchers("/tables", "/api/admin/**")
-                                        .hasRole("ADMIN")
+                                        .requestMatchers("/tables", "/users", "/api/admin/**")
+                                        .access(
+                                                (session, context) ->
+                                                        new org.springframework.security
+                                                                .authorization
+                                                                .AuthorizationDecision(
+                                                                session.get().isAuthenticated()
+                                                                        && admin(access)))
                                         .anyRequest()
                                         .authenticated())
                 .formLogin(
-                        form -> form.loginPage("/login").defaultSuccessUrl("/", true).permitAll())
+                        form ->
+                                form.loginPage("/login")
+                                        .successHandler(
+                                                (req, res, a) -> {
+                                                    access.actor();
+                                                    dev.applcontainer.audit.EventContext.event(
+                                                            "LOGIN", "SUCCESS", 0, 0);
+                                                    res.sendRedirect(req.getContextPath() + "/");
+                                                })
+                                        .failureHandler(
+                                                (req, res, e) -> {
+                                                    dev.applcontainer.audit.EventContext.event(
+                                                            "LOGIN", "FAILURE", 0, 0);
+                                                    res.sendRedirect(
+                                                            req.getContextPath() + "/login?error");
+                                                })
+                                        .permitAll())
                 .logout(logout -> logout.logoutSuccessUrl("/login?logout"))
                 .exceptionHandling(
                         errors ->

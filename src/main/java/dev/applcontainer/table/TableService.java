@@ -10,8 +10,14 @@ import org.springframework.stereotype.Service;
 import java.util.*;
 
 @Service
+@org.springframework.transaction.annotation.Transactional("policyTransactions")
 public class TableService {
-    public record Details(Long id, TableInfo metadata, String readOnlyReason) {}
+    public record Details(
+            Long id,
+            TableInfo metadata,
+            String readOnlyReason,
+            long version,
+            List<String> protectedColumns) {}
 
     private final Access access;
     private final MetadataRepository metadata;
@@ -28,8 +34,17 @@ public class TableService {
     }
 
     public Details detail(long id) {
-        var t = checked(access.entry(access.actor(), id, false));
-        return new Details(id, t, t.readOnlyReason());
+        var actor = access.actor();
+        var entry = access.entry(actor, id, false);
+        var t = checked(entry);
+        return new Details(
+                id,
+                t,
+                t.readOnlyReason(),
+                entry.version(),
+                actor.admin()
+                        ? List.of()
+                        : access.mappings(id).stream().map(Access.Mapping::column).toList());
     }
 
     public List<Entry> list() {
@@ -54,7 +69,9 @@ public class TableService {
                             return new Details(
                                     e != null && e.relation() == table.relation() ? e.id() : null,
                                     table,
-                                    table.readOnlyReason());
+                                    table.readOnlyReason(),
+                                    e == null ? 0 : e.version(),
+                                    List.of());
                         })
                 .toList();
     }

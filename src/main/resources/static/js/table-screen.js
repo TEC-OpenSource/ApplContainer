@@ -2,7 +2,7 @@ import {action, byId, fillSelector, request, showEmpty, showMessage, showNote} f
 import {createSqlEditor} from './widgets.js';
 
 let inventory = [], selected, editor, editorPromise, permissions, generation = 0;
-let creating = false;
+let creating = false, alterEditor;
 
 function cell(row, value) {
     const td = document.createElement('td');
@@ -48,27 +48,39 @@ function renderColumns() {
     }));
     byId('register').hidden = selected.id != null;
     byId('table-summary').textContent = meta.schema + '.' + meta.name + ' · ' + meta.columns.length + '개 컬럼';
-    showNote('metadata-note', selected.readOnlyReason);
+    showNote('metadata-note', [selected.readOnlyReason,...Object.entries(meta.constraints).map(([name,definition])=>name+' · '+definition)].filter(Boolean).join(' / '));
 }
 
 function renderPermissions() {
     if (!permissions) return;
-    const userId = Number(byId('user').value);
-    const allowed = permissions.tableUsers.includes(userId);
-    const keys = permissions.assignments.filter(a => a.userId === userId).map(a => a.key);
-    const rowScope = byId('scope').value === 'row';
-    const anyUsers = Boolean(permissions.users.length);
-    byId('key-label').hidden = !rowScope;
-    byId('grant').disabled = !anyUsers;
-    byId('revoke').disabled = !anyUsers;
-    byId('permission-state').textContent = !anyUsers ? '등록된 일반 사용자가 없습니다. 개발용 Fixture로 일반 사용자를 추가할 수 있습니다.'
-        : (allowed ? '테이블 조회 허용' : '테이블 조회 권한 없음') + ' · 담당 행 ' + (keys.length ? keys.join(', ') : '없음');
+    const p = permissions, prefix = '/api/admin/tables/' + selected.id;
+    byId('public-read').checked = p.publicRead;
+    byId('user').replaceChildren(...p.users.filter(u=>u.name.includes(byId('user-search').value))
+        .map(u=>new Option(u.name,String(u.id))));
+    for (const id of ['user','user-search','grant','revoke']) byId(id).disabled = p.publicRead;
+    byId('permission-state').textContent = '개별 조회 허용 · ' + (p.users.filter(u=>p.tableUsers.includes(u.id)).map(u=>u.name).join(', ') || '없음')
+        + (p.legacyAssignments ? ' · 기존 행 권한 ' + p.legacyAssignments + '건 보관 중. 속성 매핑을 설정하세요.' : '');
+    byId('attribute').replaceChildren(...p.attributes.map(k=>new Option(k,k)));
+    byId('mapped-column').replaceChildren(...selected.metadata.columns.filter(c=>['text','varchar'].includes(c.nativeType)).map(c=>new Option(c.name,c.name)));
+    byId('mapping-list').replaceChildren(...p.mappings.map(m=>{
+        const li=document.createElement('li');
+        li.append(m.attribute + ' → ' + m.column + (m.active ? ' · 활성 ' : ' · 비활성 '));
+        for (const remove of [false,true]) {
+            const button=document.createElement('button');
+            button.textContent=remove?'삭제':m.active?'비활성화':'활성화';
+            button.onclick=()=>request(prefix+'/mappings',remove?'DELETE':'PUT',{...m,active:!m.active})
+                .then(()=>refresh(selected.id)).catch(e=>showMessage(e.message,true));
+            li.append(button);
+        }
+        return li;
+    }));
 }
 
 async function selectTable(name) {
     const version = ++generation;
     selected = inventory.find(t => t.metadata.name === name);
     permissions = null;
+    byId('alter-panel').hidden = !selected?.id || creating;
     byId('permission-panel').hidden = true;
     byId('metadata-panel').hidden = !selected || creating;
     byId('inventory').hidden = !inventory.length || creating;
@@ -84,12 +96,7 @@ async function selectTable(name) {
     const result = await request('/api/admin/tables/' + selected.id + '/permissions');
     if (version !== generation) return;
     permissions = result;
-    const user = byId('user'), oldUser = user.value;
-    user.replaceChildren(...result.users.map(u => new Option(u.name, String(u.id))));
-    if (result.users.some(u => String(u.id) === oldUser)) user.value = oldUser;
-    byId('row-key').value = '';
-    byId('scope').value = 'table';
-    byId('scope').querySelector('[value="row"]').disabled = Boolean(selected.readOnlyReason);
+    alterEditor ??= createSqlEditor(byId('alter-sql'), 'ALTER TABLE ');
     byId('permission-panel').hidden = false;
     renderPermissions();
 }
@@ -121,9 +128,9 @@ async function setTab(ddl) {
 
 async function permissionChange(enabled) {
     const table = selected;
-    const row = byId('scope').value === 'row';
+
     await request('/api/admin/tables/' + table.id + '/permissions', 'PUT', {
-        userId: Number(byId('user').value), key: row ? byId('row-key').value : null, enabled
+        userId: Number(byId('user').value), key: null, enabled
     });
     if (table === selected) {
         await selectTable(table.metadata.name);
@@ -133,7 +140,35 @@ async function permissionChange(enabled) {
 
 export async function start() {
     byId('table-selector').onchange = e => selectTable(e.target.value).catch(error => showMessage(error.message, true));
-    byId('scope').onchange = byId('user').onchange = renderPermissions;
+    byId('user-search').oninput = renderPermissions;
+    action('public-read',async()=>{
+        await request('/api/admin/tables/'+selected.id+'/visibility','PUT',{enabled:byId('public-read').checked});
+        await refresh(selected.id);
+    });
+    action('add-mapping',async()=>{
+        await request('/api/admin/tables/'+selected.id+'/mappings','PUT',{attribute:byId('attribute').value,column:byId('mapped-column').value,active:true});
+        await refresh(selected.id);
+    });
+    let pending;
+    action('alter-preview',async()=>{
+        const id=selected.id, body={sql:(await alterEditor).getValue(),reset:byId('reset-data').checked};
+        const preview=await request('/api/admin/tables/'+id+'/alter/preview','POST',body);
+        pending={id,body:{...body,token:preview.token}};
+        const structure=t=>t.columns.map(c=>c.name+' '+c.nativeType+'('+c.precision+','+c.scale+')'+(c.nullable?'':' NOT NULL')+(c.defaultValue?' DEFAULT '+c.defaultValue:'')+(c.primary?' PK':'')).join('\n')+'\nUNIQUE '+JSON.stringify(t.uniqueKeys);
+        byId('alter-details').textContent=[preview.table+' · '+preview.count+'행',preview.resets?'기존 행 전체 백업 후 초기화':'데이터 유지',
+            '변경 전',structure(preview.before),'변경 후',structure(preview.after),'비활성화할 권한 매핑',...preview.invalidated.map(m=>m.attribute+' → '+m.column)].join('\n');
+        byId('confirm-label').hidden=!preview.resets;
+        byId('confirm-name').value='';
+        byId('alter-dialog').showModal();
+    });
+    action('alter-cancel',()=>byId('alter-dialog').close());
+    action('alter-apply',async()=>{
+        const {id,body}=pending;
+        byId('alter-dialog').close();
+        await request('/api/admin/tables/'+id+'/alter','POST',{...body,confirmation:byId('confirm-name').value});
+        await refresh(id);
+        showMessage('테이블 구조를 변경했습니다.');
+    });
     action('refresh', () => refresh());
     action('inventory-tab', () => setTab(false));
     action('ddl-tab', () => setTab(true));

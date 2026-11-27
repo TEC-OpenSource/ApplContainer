@@ -26,7 +26,12 @@ public interface Dialect {
 
     String returning();
 
+    String type(TableDefinition.DataTypeDefinition type);
+
     String create(TableDefinition table);
+
+    java.util.Map<String, String> constraints(Connection connection, String name)
+            throws SQLException;
 
     long relation(Connection connection, String name) throws SQLException;
 

@@ -123,6 +123,74 @@ public class DataRepository {
         }
     }
 
+    List<Map<String, String>> insertBatch(Connection c, TableInfo table, List<ExcelRows.Input> rows)
+            throws SQLException {
+        var saved = new ArrayList<Map<String, String>>();
+        for (int start = 0; start < rows.size(); ) {
+            var names = List.copyOf(rows.get(start).values().keySet());
+            int end = start + 1;
+            while (end < rows.size()
+                    && end - start < 128
+                    && rows.get(end).values().keySet().equals(rows.get(start).values().keySet()))
+                end++;
+            var batch = rows.subList(start, end);
+            String sql =
+                    "INSERT INTO "
+                            + d.table(table.name())
+                            + " ("
+                            + String.join(",", names.stream().map(d::quote).toList())
+                            + ") VALUES ("
+                            + String.join(",", Collections.nCopies(names.size(), "?"))
+                            + ")";
+            var mark = c.setSavepoint();
+            try (var insert = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+                for (var row : batch) {
+                    for (int i = 0; i < names.size(); i++)
+                        insert.setObject(
+                                i + 1,
+                                table.column(names.get(i)).bind(row.values().get(names.get(i))));
+                    insert.addBatch();
+                }
+                insert.executeBatch();
+                int count = 0;
+                try (var r = insert.getGeneratedKeys()) {
+                    while (r.next()) {
+                        saved.add(values(r));
+                        count++;
+                    }
+                }
+                if (count != batch.size()) throw Problem.conflict();
+            } catch (SQLException failure) {
+                c.rollback(mark);
+                if (failure.getSQLState() == null || !failure.getSQLState().startsWith("23"))
+                    throw failure;
+                var issues = new ArrayList<ExcelRows.Issue>();
+                for (var row : batch) {
+                    var one = c.setSavepoint();
+                    try {
+                        write(c, table, null, row.values(), true);
+                    } catch (SQLException invalid) {
+                        c.rollback(one);
+                        issues.add(
+                                new ExcelRows.Issue(
+                                        row.number(),
+                                        String.join(", ", names),
+                                        null,
+                                        null,
+                                        null,
+                                        "DB 제약조건을 확인하세요 (" + invalid.getSQLState() + ")."));
+                    }
+                    c.releaseSavepoint(one);
+                }
+                if (issues.isEmpty()) throw failure;
+                throw new ExcelRows.Invalid(issues);
+            }
+            c.releaseSavepoint(mark);
+            start = end;
+        }
+        return saved;
+    }
+
     void delete(Connection c, TableInfo t, String key) throws SQLException {
         var pk = t.primary().getFirst();
         try (var p =

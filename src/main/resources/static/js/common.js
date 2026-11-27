@@ -13,15 +13,19 @@ export async function request(path, method = 'GET', body) {
     const headers = {Accept: 'application/json'};
     if (method !== 'GET') {
         headers[document.querySelector('meta[name="csrf-header"]').content] = document.querySelector('meta[name="csrf-token"]').content;
-        headers['Content-Type'] = 'application/json';
+        if (!(body instanceof FormData)) headers['Content-Type'] = 'application/json';
     }
-    const response = await fetch(path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body)});
+    const response = await fetch(path, {method, headers, body: body instanceof FormData ? body : body === undefined ? undefined : JSON.stringify(body)});
     if (response.status === 401 || response.redirected) {
         window.location.assign('/login');
         throw new Error('다시 로그인하세요.');
     }
     const payload = response.headers.get('content-type')?.includes('json') ? await response.json() : null;
-    if (!response.ok) throw new Error(payload?.message || (response.status === 403 ? '요청 권한 또는 로그인 상태를 확인하세요.' : '요청을 완료하지 못했습니다.'));
+    if (!response.ok) {
+        const error = new Error(payload?.message || (response.status === 403 ? '요청 권한 또는 로그인 상태를 확인하세요.' : '요청을 완료하지 못했습니다.'));
+        error.issues = payload?.errors || [];
+        throw error;
+    }
     return payload;
 }
 

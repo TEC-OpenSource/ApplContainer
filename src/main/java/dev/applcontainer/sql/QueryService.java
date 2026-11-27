@@ -14,6 +14,7 @@ import java.util.*;
 import java.util.concurrent.Semaphore;
 
 @Service
+@org.springframework.transaction.annotation.Transactional("policyTransactions")
 public class QueryService {
     public record Column(String name, String type) {}
 
@@ -54,17 +55,39 @@ public class QueryService {
         long start = System.nanoTime();
         try {
             var actor = access.actor();
-            return meta.tx().execute(status -> {
-                var entries = new HashMap<String, Access.Entry>();
-                access.entries(actor).forEach(entry -> entries.put(entry.name(), entry));
-                return reader.transaction(c -> {
-                    dialect.readOnly(c, timeout);
-                    var touched = new HashMap<String, TableInfo>();
-                    var query = new SelectParser(sql, dialect, name -> touched.computeIfAbsent(name,
-                            n -> resolve(actor, entries.get(n)))).parse();
-                    return execute(c, query, start);
-                });
-            });
+            return meta.tx()
+                    .execute(
+                            status -> {
+                                var entries = new HashMap<String, Access.Entry>();
+                                access.entries(actor)
+                                        .forEach(entry -> entries.put(entry.name(), entry));
+                                return reader.transaction(
+                                        c -> {
+                                            dialect.readOnly(c, timeout);
+                                            var touched = new HashMap<String, TableInfo>();
+                                            var query =
+                                                    new SelectParser(
+                                                                    sql,
+                                                                    dialect,
+                                                                    name ->
+                                                                            touched.computeIfAbsent(
+                                                                                    name,
+                                                                                    n ->
+                                                                                            resolve(
+                                                                                                    actor,
+                                                                                                    entries
+                                                                                                            .get(
+                                                                                                                    n))))
+                                                            .parse();
+                                            var result = execute(c, query, start);
+                                            dev.applcontainer.audit.EventContext.event(
+                                                    "QUERY",
+                                                    "SUCCESS",
+                                                    result.rows().size(),
+                                                    result.elapsedMs());
+                                            return result;
+                                        });
+                            });
         } finally {
             permits.release();
         }
@@ -74,22 +97,27 @@ public class QueryService {
         if (entry == null) throw Problem.denied();
         access.entry(actor, entry.id(), false);
         // Jdbc uses the current read-only connection, including during metadata discovery.
-        return Jdbc.connection(reader.pool(), c -> {
-            try (var s = c.createStatement()) {
-                s.executeQuery("SELECT * FROM " + dialect.rows(entry.name()) + " WHERE 1=0").close();
-            }
-            var table = metadata.inspect(c, entry.name());
-            if (table.relation() != entry.relation()) throw Problem.conflict();
-            return table;
-        });
+        return Jdbc.connection(
+                reader.pool(),
+                c -> {
+                    try (var s = c.createStatement()) {
+                        s.executeQuery("SELECT * FROM " + dialect.rows(entry.name()) + " WHERE 1=0")
+                                .close();
+                    }
+                    var table = metadata.inspect(c, entry.name());
+                    if (table.relation() != entry.relation()) throw Problem.conflict();
+                    return table;
+                });
     }
 
-    private Result execute(java.sql.Connection c, SelectParser.Query query, long start) throws java.sql.SQLException {
+    private Result execute(java.sql.Connection c, SelectParser.Query query, long start)
+            throws java.sql.SQLException {
         try (var statement = c.prepareStatement(query.sql())) {
             statement.setQueryTimeout(timeout);
             statement.setMaxRows(limit + 1);
             statement.setFetchSize(Math.min(limit + 1, 256));
-            for (int i = 0; i < query.parameters().size(); i++) statement.setObject(i + 1, query.parameters().get(i));
+            for (int i = 0; i < query.parameters().size(); i++)
+                statement.setObject(i + 1, query.parameters().get(i));
             try (var result = statement.executeQuery()) {
                 var columns = new ArrayList<Column>();
                 var md = result.getMetaData();

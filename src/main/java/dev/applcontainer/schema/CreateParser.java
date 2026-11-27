@@ -74,7 +74,7 @@ public class CreateParser extends Tokens {
         return false;
     }
 
-    private DataTypeDefinition type() {
+    protected DataTypeDefinition type() {
         String token = next().toUpperCase(Locale.ROOT);
         Kind kind =
                 switch (token) {

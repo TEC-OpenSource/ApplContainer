@@ -11,8 +11,14 @@ import java.util.stream.Collectors;
 
 @Component
 public class Postgres implements Dialect {
+    private final SchemaNames names;
+
+    public Postgres(SchemaNames names) {
+        this.names = names;
+    }
+
     public String schema() {
-        return "managed_data";
+        return names.tables();
     }
 
     public String catalog(Connection c) throws SQLException {
@@ -59,19 +65,25 @@ public class Postgres implements Dialect {
         return " RETURNING *";
     }
 
+    public String type(TableDefinition.DataTypeDefinition type) {
+        type.validate();
+        String name = type.kind().name().replace('_', ' ');
+        return type.args().isEmpty()
+                ? name
+                : name
+                        + "("
+                        + type.args().stream()
+                                .map(Object::toString)
+                                .collect(Collectors.joining(","))
+                        + ")";
+    }
+
     public String create(TableDefinition t) {
         t.validate();
         var parts = new ArrayList<String>();
         for (var column : t.columns()) {
             var type = column.type();
-            String sql = quote(column.name()) + " " + type.kind().name().replace('_', ' ');
-            if (!type.args().isEmpty())
-                sql +=
-                        "("
-                                + type.args().stream()
-                                        .map(Object::toString)
-                                        .collect(Collectors.joining(","))
-                                + ")";
+            String sql = quote(column.name()) + " " + type(type);
             if (column.identity())
                 sql +=
                         column.always()
@@ -100,13 +112,30 @@ public class Postgres implements Dialect {
     }
 
     public long register(Connection c, String name, long relation) throws SQLException {
-        try (var p = c.prepareStatement("SELECT app_meta.register_table(?,?)")) {
+        try (var p = c.prepareStatement(names.sql("SELECT {tables}.register_table(?,?)"))) {
             p.setString(1, name);
             p.setLong(2, relation);
             try (var r = p.executeQuery()) {
                 r.next();
                 return r.getLong(1);
             }
+        }
+    }
+
+    public java.util.Map<String, String> constraints(Connection c, String name)
+            throws SQLException {
+        try (var p =
+                c.prepareStatement(
+                        """
+                        SELECT conname,pg_get_constraintdef(oid) FROM pg_catalog.pg_constraint
+                        WHERE conrelid=?::regclass AND contype IN ('p','u') ORDER BY conname
+                        """)) {
+            p.setString(1, table(name));
+            var keys = new java.util.LinkedHashMap<String, String>();
+            try (var r = p.executeQuery()) {
+                while (r.next()) keys.put(r.getString(1), r.getString(2));
+            }
+            return keys;
         }
     }
 

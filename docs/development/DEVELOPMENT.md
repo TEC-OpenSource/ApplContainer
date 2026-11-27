@@ -26,6 +26,7 @@ PostgreSQL의 데이터 디렉터리는 명명된 볼륨 `database`에 저장합
 | 환경변수 | 기본값 | 용도 |
 | --- | --- | --- |
 | `APP_BIND`, `APP_PORT` | `127.0.0.1`, `8080` | 웹 접속 주소 |
+| `EXCEL_FILE_LIMIT`, `EXCEL_REQUEST_LIMIT`, `EXCEL_ROW_LIMIT` | 4MB, 5MB, 10000 | 파일·요청·등록 행 수 한도 |
 | `GRID_LIMIT` | 3000 | Explorer와 CRUD 화면의 최대 조회 행 수 |
 | `QUERY_LIMIT` | 10000 | SQL 결과 최대 행 수 |
 | `QUERY_TIMEOUT` | 10 | 조회 전용 DB 세션의 문장 제한 시간(초) |
@@ -61,37 +62,11 @@ Fixture 계정은 **fixture / fixture**입니다. 이 계정은 `fixture_assets`
 | PostgreSQL | 18.7-trixie | PostgreSQL은 메이저 버전별 5년 지원. 최신 메이저는 19이며 Flyway가 검증한 18 계열의 최신 마이너를 선택. [버전 정책](https://www.postgresql.org/support/versioning/) · [Flyway 검증 범위](https://documentation.red-gate.com/flyway/reference/database-driver-reference/postgresql-database) |
 | PostgreSQL JDBC / Flyway | 42.7.14 / 12.11.0 | Boot BOM과 PostgreSQL 전용 Flyway 모듈 사용. [관리 의존성](https://docs.spring.io/spring-boot/appendix/dependency-versions/coordinates.html) |
 | AG Grid Community / Monaco Editor | 36.3.0 / 0.58.0 | Community 그리드와 SQL 언어 지원이 포함된 정식 브라우저 배포본. [AG Grid 릴리스](https://www.ag-grid.com/documentation-archive/) · [Monaco 릴리스](https://github.com/microsoft/monaco-editor/releases/tag/v0.58.0) |
+| Apache POI | 6.0.0 | xlsx 등록용 정식 버전. [공식 릴리스](https://poi.apache.org/download.html) |
 | Maven / Maven Wrapper | 3.10.2 / 3.3.4 | 공식 정식 배포판과 Wrapper의 SHA-256 검증 사용. [Maven 다운로드](https://maven.apache.org/download.cgi) · [Wrapper](https://maven.apache.org/tools/wrapper/) |
 | JUnit Jupiter / Testcontainers | 6.1.3 / 2.0.5 | Boot BOM이 관리하는 테스트 조합. [관리 의존성](https://docs.spring.io/spring-boot/appendix/dependency-versions/coordinates.html) |
 | Podman / Compose Provider | 6.1.4 / Docker Compose 5.7.1 | 실제 검증에 사용한 호스트 도구. Provider가 Rootless Podman 소켓을 사용. [Podman 릴리스](https://github.com/containers/podman/releases) · [Compose 릴리스](https://github.com/docker/compose/releases) |
 
-SQL 파서는 이 프로젝트의 두 제한 문법만 구현합니다. 검증하지 않은 SQL 문법이 DB로 전달되는 경로를 줄이고 No-Code 입력과 SQL 입력에서 동일한 테이블 정의 모델을 사용할 수 있게 했습니다.
+SQL 파서는 SELECT, CREATE TABLE, ALTER TABLE의 제한 문법만 구현합니다. 검증하지 않은 SQL 문법이 DB로 전달되는 경로를 줄이고 No-Code 입력과 SQL 입력에서 동일한 테이블 정의 모델을 사용할 수 있게 했습니다.
 
-## 검증
-
-Temurin JDK 25와 컨테이너 소켓을 사용할 수 있는 환경에서 실행합니다.
-
-```sh
-./mvnw verify
-```
-
-macOS의 Rootless Podman Machine을 사용하는 경우의 설정입니다.
-
-```sh
-export DOCKER_HOST="unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}')"
-export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
-export TESTCONTAINERS_RYUK_DISABLED=true
-./mvnw verify
-```
-
-Linux Rootless Podman은 사용자 소켓을 활성화한 뒤 `DOCKER_HOST=unix://${XDG_RUNTIME_DIR}/podman/podman.sock`으로 설정할 수 있습니다. 검증용 PostgreSQL은 Testcontainers가 테스트 단위로 생성·종료합니다. [Testcontainers 런타임 문서](https://java.testcontainers.org/supported_docker_environment/)
-
-| 검증 항목 | 결과 |
-| --- | --- |
-| Maven Wrapper 빌드 | 실행 가능한 Spring Boot JAR 생성. 단위 21개, PostgreSQL·HTTP 통합 4개 통과 |
-| 인증·권한 | 실제 로그인·로그아웃, CSRF 누락 요청 거부, 담당 행 수정, 미담당 행 및 미허용 테이블 차단 |
-| 데이터·메타데이터 | 서로 다른 구조, 외부 테이블 등록, 동적 CRUD, 정밀도·NULL·기본값, 생성 키, 충돌 409, 생성 컬럼·PK 수정 제한 |
-| SQL·트랜잭션 | 허용 구문, 중복 컬럼·빈 결과, 최대 행 수, 잠금 대기 시 시간 제한, 동시 실행 429, 감사 기록 실패 시 데이터 및 DDL 롤백 |
-| Rootless Compose | arm64에서 빌드·기동, DB 연결·Flyway, 애플리케이션과 DB 헬스체크, 컨테이너 재생성 후 볼륨 유지 |
-| 브라우저 | Chromium 기반 Whale에서 관리자 테이블 생성, 폼 CRUD, 셀 편집, SQL 실행·초기화, 일반 사용자 3,000행 검색·정렬·컬럼 필터·CSV 확인 |
-| Fixture | 반복 적용 후 자산 3,000행, 관측값 8행, 테이블 권한과 담당 행 매핑 각 1건 유지 |
+테스트 실행과 검증 결과는 [테스트](../test/TEST.md)를 참고합니다.

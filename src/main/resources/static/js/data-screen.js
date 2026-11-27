@@ -10,7 +10,7 @@ function chooseRow(row) {
     selected = row;
     if (isCrud) {
         byId('edit').disabled = !row?.editable || Boolean(details?.readOnlyReason);
-        if (admin) byId('delete').disabled = !row || Boolean(details?.readOnlyReason);
+        byId('delete').disabled = !row?.editable || Boolean(details?.readOnlyReason);
     }
 }
 
@@ -29,7 +29,7 @@ async function saveCell(event) {
     const name = event.column.getColDef().context.column.name;
     try {
         const saved = await request(tablePath(id) + '/rows', 'PATCH', {
-            key: data.key, revision: data.revision, values: {[name]: newValue}
+            version: details.version, key: data.key, revision: data.revision, values: {[name]: newValue}
         });
         if (version === revision) {
             node.setData(saved);
@@ -45,7 +45,7 @@ function configureGrid() {
     const canEditCells = !isCrud && !details.readOnlyReason;
     const columns = details.metadata.columns.map((column, i) => ({
         ...columnOptions(column, i, p => p.data?.values[column.name]),
-        editable: p => canEditCells && column.editable && Boolean(p.data?.editable),
+        editable: p => canEditCells && !details.protectedColumns.includes(column.name) && column.editable && Boolean(p.data?.editable),
         cellEditor: CellEditor
     }));
     grid.setGridOption('columnDefs', columns);
@@ -69,6 +69,7 @@ async function selectTable(id) {
     byId('empty').hidden = true;
     const [info, rows] = await Promise.all([request(tablePath(id)), request(tablePath(id) + '/rows')]);
     if (version !== revision) return;
+    if (info.version !== rows.version) throw new Error('테이블 구조가 변경됐습니다. 새로고침하세요.');
     details = info;
     pageInfo = rows;
     const {name, schema, columns} = info.metadata;
@@ -95,7 +96,7 @@ function openForm(row = null) {
     byId('form-title').textContent = row ? '행 수정' : '행 등록';
     byId('form-error').hidden = true;
     details.metadata.columns.forEach((column, i) => {
-        if (row ? !column.editable : column.generated || column.autoIncrement || column.type === 'OTHER') return;
+        if (row ? !column.editable || details.protectedColumns.includes(column.name) : column.generated || column.autoIncrement || column.type === 'OTHER') return;
         const field = document.createElement('div');
         field.className = 'form-field';
         const label = document.createElement('label');
@@ -133,7 +134,7 @@ async function saveForm(event) {
             byId('row-dialog').close();
             return;
         }
-        await request(tablePath(currentId) + '/rows', editRow ? 'PATCH' : 'POST', {key: editRow?.key, revision: editRow?.revision, values});
+        await request(tablePath(currentId) + '/rows', editRow ? 'PATCH' : 'POST', {version: details.version, key: editRow?.key, revision: editRow?.revision, values});
         byId('row-dialog').close();
         await selectTable(currentId);
         showMessage('저장했습니다.');
@@ -159,13 +160,53 @@ export async function start() {
     action('refresh', refresh);
     action('csv', () => grid.exportDataAsCsv({fileName: details.metadata.name + '.csv'}));
     if (isCrud) {
+        let uploadId, pendingUpload;
+        function excelIssues(error) {
+            byId('excel-summary').textContent=error.message;
+            byId('excel-preview-data').textContent=(error.issues||[]).map(e=>
+                [e.row+'행',e.header,e.column,e.type,e.value,e.reason].filter(v=>v!=null).join(' · ')).join('\n');
+            byId('excel-confirm').disabled=true;
+            if(!byId('excel-dialog').open) byId('excel-dialog').showModal();
+        }
+        action('excel-cancel',()=>byId('excel-dialog').close());
+        action('excel-import',async()=>{
+            const file=byId('xlsx').files[0];
+            if(!file || !currentId) throw new Error('테이블과 xlsx 파일을 선택하세요.');
+            const identity=[currentId,details.version,file.name,file.size,file.lastModified].join('/');
+            if(uploadId?.identity!==identity) {
+                const bytes=crypto.getRandomValues(new Uint8Array(16));
+                bytes[6]=(bytes[6]&15)|64; bytes[8]=(bytes[8]&63)|128;
+                const hex=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+                uploadId={identity,id:[hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-')};
+            }
+            const form=new FormData();
+            form.set('file',file); form.set('requestId',uploadId.id); form.set('version',details.version);
+            pendingUpload={id:currentId,form};
+            try {
+                const preview=await request('/api/admin/tables/'+currentId+'/excel/preview','POST',form);
+                if(preview.errors.length) { excelIssues({message:'입력 오류 (최대 100건)',issues:preview.errors}); return; }
+                byId('excel-summary').textContent=details.metadata.name+' · 등록 예정 '+preview.count+'행 (처음 20행 표시)';
+                byId('excel-preview-data').textContent=preview.sample.map(r=>r.number+'행  '+JSON.stringify(r.values)).join('\n');
+                byId('excel-confirm').disabled=false;
+                byId('excel-dialog').showModal();
+            } catch(e) { excelIssues(e); }
+        });
+        action('excel-confirm', async()=>{
+            try {
+                const {id,form}=pendingUpload;
+                const result=await request('/api/admin/tables/'+id+'/excel','POST',form);
+                byId('excel-dialog').close();
+                await selectTable(id);
+                showMessage(result.count+'행을 등록했습니다.');
+            } catch(e) { excelIssues(e); }
+        });
         action('insert', () => openForm());
         action('edit', () => openForm(selected));
         action('close-form', () => byId('row-dialog').close());
         byId('row-form').onsubmit = saveForm;
         action('delete', async () => {
             if (!selected || !window.confirm('선택한 행을 삭제하시겠습니까?\nPrimary Key: ' + selected.key)) return;
-            await request(tablePath(currentId) + '/rows', 'DELETE', {key: selected.key, revision: selected.revision, values: {}});
+            await request(tablePath(currentId) + '/rows', 'DELETE', {version: details.version, key: selected.key, revision: selected.revision, values: {}});
             await selectTable(currentId);
             showMessage('선택한 행을 삭제했습니다.');
         });

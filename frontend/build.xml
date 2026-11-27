@@ -8,13 +8,14 @@
     <!-- Verify the official npm tarballs before extracting any files into the JAR. -->
     <macrodef name="package-archive">
         <attribute name="name"/>
+        <attribute name="scope" default=""/>
         <attribute name="version"/>
         <attribute name="sha512"/>
         <sequential>
             <local name="archive"/>
             <local name="matches"/>
             <property name="archive" location="${cache.dir}/@{name}-@{version}.tgz"/>
-            <get src="https://registry.npmjs.org/@{name}/-/@{name}-@{version}.tgz"
+            <get src="https://registry.npmjs.org/@{scope}@{name}/-/@{name}-@{version}.tgz"
                  dest="${archive}" skipexisting="true" retries="3"/>
             <checksum file="${archive}" algorithm="SHA-512" property="@{sha512}" verifyproperty="matches"/>
             <fail message="@{name} integrity check failed. Remove ${archive} before retrying.">
@@ -27,6 +28,12 @@
         <mkdir dir="${cache.dir}"/>
         <package-archive name="ag-grid-community" version="${grid.version}"
                          sha512="d0945a23013cd93b8e731faea40dce9d3ca10c02140eaaccc4ba0189beb254e3744b27c809da4e9f00f841d893d00d6582b0bc4a4ccb04546cb7bddb4d1105e9"/>
+        <package-archive name="locale" scope="@ag-grid-community/" version="${grid.version}"
+                         sha512="476e0b4cd8dc3f90dec3469406a252720bd4ad69e7219e50ce6a5b18790d1e8fba1e3ebe41a7f7994b6f957811d782b0e40817ce56c58231b5cdc8734279d1d8"/>
+        <untar src="${cache.dir}/locale-${grid.version}.tgz" dest="${output.dir}/grid" compression="gzip">
+            <patternset includes="package/dist/package/main.esm.min.mjs"/>
+            <flattenmapper/>
+        </untar>
         <package-archive name="monaco-editor" version="${monaco.version}"
                          sha512="2e3e6195f4f8cdd3391921bd5714c7b255a7c226c606f3ba77d32affef7399bd4291366789be3eb806542a5d7383eb4c1d1818d8e19ac7a847299341b65751d6"/>
 

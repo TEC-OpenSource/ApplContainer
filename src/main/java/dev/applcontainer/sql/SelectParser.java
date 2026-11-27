@@ -37,11 +37,18 @@ public class SelectParser extends Tokens {
         } while (take(","));
         expect("FROM");
         var from = new StringBuilder(source());
-        while (at("JOIN") || at("INNER") || at("LEFT")) {
-            String kind = take("LEFT") ? " LEFT JOIN " : " INNER JOIN ";
-            take("INNER");
+        while (at("JOIN")
+                || at("INNER")
+                || at("LEFT")
+                || at("RIGHT")
+                || at("FULL")
+                || at("CROSS")) {
+            if (sources.size() >= 8) throw Problem.invalid("최대 8개 테이블을 조회할 수 있습니다.");
+            String kind = at("JOIN") ? "INNER" : next().toUpperCase(Locale.ROOT);
+            if (Set.of("LEFT", "RIGHT", "FULL").contains(kind)) take("OUTER");
             expect("JOIN");
-            from.append(kind).append(source());
+            from.append(" ").append(kind).append(" JOIN ").append(source());
+            if (kind.equals("CROSS")) continue;
             expect("ON");
             String left = render(field());
             expect("=");
@@ -124,9 +131,20 @@ public class SelectParser extends Tokens {
     private String source() {
         String table = table(d.schema());
         var t = lookup.apply(table);
-        String alias = take("AS") ? name() : table;
+        String alias = alias(table);
         if (sources.putIfAbsent(alias, new Source(alias, t)) != null) throw error();
         return d.rows(t.name()) + " AS " + d.quote(alias);
+    }
+
+    private String alias(String fallback) {
+        if (take("AS")) return name();
+        String token = peek();
+        if ((token.startsWith("\"") || token.matches("[A-Za-z_][A-Za-z_0-9]*"))
+                && !Set.of(
+                                "FROM", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "ON",
+                                "WHERE", "GROUP", "ORDER", "LIMIT", "OFFSET")
+                        .contains(token.toUpperCase(Locale.ROOT))) return name();
+        return fallback;
     }
 
     private Item item() {
@@ -145,7 +163,7 @@ public class SelectParser extends Tokens {
                 expect(")");
             } else f = qualified(name);
         }
-        String alias = take("AS") ? name() : null;
+        String alias = alias(null);
         return new Item(f, agg, alias);
     }
 

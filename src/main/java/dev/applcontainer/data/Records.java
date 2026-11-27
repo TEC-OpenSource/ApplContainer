@@ -11,9 +11,9 @@ public final class Records {
 
     public record Row(Map<String, String> values, String key, String revision, boolean editable) {}
 
-    public record Page(List<Row> rows, boolean limited, int limit, int offset) {}
+    public record Page(List<Row> rows, boolean limited, int limit, int offset, long version) {}
 
-    public record Change(String key, String revision, Map<String, String> values) {}
+    public record Change(long version, String key, String revision, Map<String, String> values) {}
 
     public static String keyPrefix(Column key) {
         var encoder = Base64.getUrlEncoder().withoutPadding();
@@ -23,6 +23,14 @@ public final class Records {
                 + "."
                 + encoder.encodeToString(key.nativeType().getBytes(StandardCharsets.UTF_8))
                 + ":";
+    }
+
+    public static String digest(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException(ex);
+        }
     }
 
     static String revision(long relation, Map<String, String> values) {

@@ -12,6 +12,12 @@ export async function start() {
     if (tables.length) editor.setValue('SELECT *\nFROM "' + tables[0].name.replaceAll('"', '""') + '";');
     else showMessage('조회할 테이블이 없습니다. 테이블 등록 또는 조회 권한을 확인하세요.');
     let generation = 0;
+    function editing(enabled) {
+        byId('query-input').hidden=!enabled;
+        byId('query-results').hidden=enabled;
+        if(enabled) requestAnimationFrame(()=>{editor.layout();editor.focus();});
+    }
+    action('edit-query',()=>editing(true));
     const clear = () => {
         grid.setGridOption('rowData', []);
         grid.setGridOption('columnDefs', []);
@@ -27,6 +33,7 @@ export async function start() {
             if (version !== generation) return;
             // Result labels can repeat. Positional IDs keep every column and NULL intact.
             const columns = result.columns.map((column, index) => columnOptions(column, index, p => p.data?.[index]));
+            editing(false);
             grid.setGridOption('columnDefs', columns);
             grid.setGridOption('rowData', result.rows);
             byId('result-count').textContent = comma(result.rows.length) + '행 · ' + comma(result.elapsedMs) + ' ms'
@@ -37,6 +44,6 @@ export async function start() {
             if (version === generation) showMessage(error.message, true);
         }
     });
-    action('clear-results', () => { generation++; clear(); showMessage(''); });
+    action('clear-results', () => { generation++; clear(); editing(true); showMessage(''); });
     action('csv', () => grid.exportDataAsCsv({fileName: 'query-result.csv'}));
 }

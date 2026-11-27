@@ -4,6 +4,7 @@ const screens = {
     explorer: () => import('./data-screen.js'),
     crud: () => import('./data-screen.js'),
     query: () => import('./query-screen.js'),
+    users: () => import('./user-screen.js'),
     tables: () => import('./table-screen.js')
 };
 try {

@@ -8,3 +8,5 @@ target
 *.iml
 .vscode
 dist/
+.keys/
+.vault/
