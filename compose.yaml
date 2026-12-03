@@ -45,7 +45,7 @@ services:
       - application
 
   application:
-    image: localhost/applcontainer:0.2.0
+    image: localhost/applcontainer:0.3.0
     build:
       context: .
       dockerfile: Containerfile

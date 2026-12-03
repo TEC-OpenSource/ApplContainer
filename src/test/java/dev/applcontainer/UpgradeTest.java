@@ -72,6 +72,7 @@ class UpgradeTest {
                                 AND EXISTS (SELECT 1 FROM business.table_permissions WHERE user_id=2)
                                 AND EXISTS (SELECT 1 FROM business.row_permissions WHERE row_key='legacy-key')
                                 AND NOT EXISTS (SELECT 1 FROM business.attribute_mappings)
+                                AND NOT EXISTS (SELECT 1 FROM business.row_edit_grants)
                                 AND EXISTS (SELECT 1 FROM people.users WHERE username='root' AND main_admin)
                                 AND EXISTS (SELECT 1 FROM events.audit_log WHERE operation='REGISTER')
                                 """)) {

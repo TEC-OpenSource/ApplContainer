@@ -27,15 +27,15 @@ def run(args, data=None):
     return result.stdout
 
 
-def images():
+def images(target):
     found = [line.split()[0] for line in (ROOT / 'IMAGES.txt').read_text().splitlines()
              if line.startswith('localhost/')]
-    if len(found) != 2:
+    if len(found) != (2 if target == 'combined' else 1):
         raise ValueError('Check IMAGES.txt')
     for name in found:
         if subprocess.run(['podman', 'image', 'exists', name]).returncode:
             raise ValueError('Load the local OCI image first: ' + name)
-    return found[1]
+    return found[-1]
 
 
 def openssl(image, group, args, data=None):
@@ -104,7 +104,7 @@ def decrypt(image,group,data):
 
 def initialize(image,groups,upgrade,project):
     existing = subprocess.run(['podman','volume','exists',project+'_database']).returncode == 0
-    if existing and not upgrade:
+    if 'postgres' in groups and existing and not upgrade:
         raise ValueError('Existing database volume. Use upgrade with the original .env.')
     supplied=read_settings()
     values={}
@@ -112,11 +112,12 @@ def initialize(image,groups,upgrade,project):
         for key in GROUPS[group]:
             if key not in values:
                 value=supplied.get(key)
-                if not value and (upgrade or len(groups)==1) and key!='BACKUP_PASSWORD':
+                shared = set(groups) != set(GROUPS) and key in APPLICATION
+                if not value and (upgrade or shared) and key != 'BACKUP_PASSWORD':
                     value=getpass.getpass('Existing '+key+': ') if sys.stdin.isatty() else None
                     if not value: raise ValueError('Original credential required: '+key)
                 values[key]=value or secrets.token_hex(32)
-    if not upgrade:
+    if not upgrade and 'application' in groups:
         admin=supplied.get('ADMIN_PASSWORD') or getpass.getpass('Initial administrator password: ')
         if not admin:
             raise ValueError('Initial administrator password is required')
@@ -126,7 +127,7 @@ def initialize(image,groups,upgrade,project):
         directory.mkdir(mode=0o755,exist_ok=True)
         directory.chmod(0o755)
         seal(image,group,directory/'secrets.cms',{key:values[key] for key in GROUPS[group]})
-    if not upgrade:
+    if not upgrade and 'application' in groups:
         seal(image,'application',VAULT/'application'/'bootstrap.cms',{'ADMIN_PASSWORD':admin})
     atomic(VAULT/'ready',('\n'.join(groups)+'\n').encode())
 
@@ -141,6 +142,15 @@ def verify(image,groups):
     if initial.exists(): decrypt(image,'application',initial.read_bytes())
 
 
+def running_container(project, service):
+    for label in ('io.podman.compose.project', 'com.docker.compose.project'):
+        ids = run(['podman','ps','-q','--filter',f'label={label}={project}',
+                   '--filter','label=com.docker.compose.service='+service]).decode().split()
+        if len(ids) == 1:
+            return ids[0]
+    raise ValueError('Expected one running container: ' + service)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action',choices=['init','upgrade','check','finish','upgrade-db'])
@@ -148,8 +158,15 @@ def main():
     parser.add_argument('--external',action='store_true')
     parser.add_argument('--project',default='applcontainer')
     args=parser.parse_args()
-    image=images()
-    groups=['application'] if args.external else list(GROUPS)
+    marker = ROOT / 'deployment-target'
+    target = marker.read_text().strip() if marker.exists() else 'combined'
+    if target not in ('database', 'application', 'combined') or (args.external and target != 'combined'):
+        raise ValueError('Check deployment-target and installation directory')
+    image = images(target)
+    groups = (['postgres','backup'] if target == 'database' else
+              ['application'] if target == 'application' or args.external else list(GROUPS))
+    if args.action == 'upgrade-db' and 'postgres' not in groups:
+        raise ValueError('Run upgrade-db on the database server')
     os.umask(0o077)
     for path in (KEYS,VAULT):
         path.mkdir(mode=0o700,exist_ok=True)
@@ -168,11 +185,13 @@ def main():
                  'IFS= read -r encoded; BACKUP_PASSWORD=$(printf %s "$encoded" | base64 -d); export BACKUP_PASSWORD; exec psql -X -U "${POSTGRES_USER:-postgres}" -d "$POSTGRES_DB"'],
                 password+b'\n'+sql)
         if args.action=='finish':
-            containers=run(['podman','ps','-q','--filter','label=io.podman.compose.project='+args.project,
-                            '--filter','label=com.docker.compose.service=application']).decode().split()
-            if len(containers)!=1: raise ValueError('Expected one running application container')
-            run(['podman','exec',containers[0],'curl','-fsS','http://127.0.0.1:8080/actuator/health/readiness'])
-            # Called only after the application has created or found its protected administrator.
+            if 'application' in groups:
+                cid = running_container(args.project, 'application')
+                run(['podman','exec',cid,'curl','-fsS','http://127.0.0.1:8080/actuator/health/readiness'])
+            else:
+                cid = running_container(args.project, 'postgres')
+                run(['podman','exec',cid,'pg_isready','-h','127.0.0.1','-U','postgres'])
+                running_container(args.project, 'backup')
             path=ROOT/'.env'
             clean=[line for line in path.read_text().splitlines()
                    if not re.match(r'^[A-Z_]+_PASSWORD=',line)]

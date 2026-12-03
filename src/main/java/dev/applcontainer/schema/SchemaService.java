@@ -107,6 +107,7 @@ public class SchemaService {
             TableInfo after,
             boolean resets,
             List<Access.Mapping> invalidated,
+            long removedRowGrants,
             String token) {}
 
     public Preview alter(long id, AlterRequest request, boolean apply) {
@@ -194,16 +195,22 @@ public class SchemaService {
                                                 mappings.stream()
                                                         .filter(m -> change.invalidates(m.column()))
                                                         .toList();
+                                        boolean clearGrants = reset || !before.primary().stream()
+                                                .map(dev.applcontainer.data.Records::keyPrefix).toList().equals(
+                                                        after.primary().stream().map(dev.applcontainer.data.Records::keyPrefix).toList());
+                                        var lostGrants = clearGrants ? ddl.statement(
+                                                "SELECT user_id,key_type,key_value FROM {tables}.row_edit_grants WHERE table_id=? ORDER BY user_id,key_type,key_value")
+                                                .param(id).query().listOfRows() : List.of();
                                         var fingerprint =
                                                 List.of(
                                                         entry, before, change, count, reset,
-                                                        mappings);
+                                                        mappings, lostGrants);
                                         String token =
                                                 dev.applcontainer.data.Records.digest(
                                                         json.writeValueAsBytes(fingerprint));
                                         var preview =
                                                 new Preview(
-                                                        name, count, before, after, reset, invalid,
+                                                        name, count, before, after, reset, invalid, lostGrants.size(),
                                                         token);
                                         if (!apply) return preview;
                                         if (!token.equals(request.token()))
@@ -253,6 +260,8 @@ public class SchemaService {
                                                         + " "
                                                         + change.clause(
                                                                 dialect, key, reset, false));
+                                        if (clearGrants)
+                                            ddl.statement("DELETE FROM {tables}.row_edit_grants WHERE table_id=?").param(id).update();
                                         for (var m : invalid)
                                             ddl.statement(
                                                             """
@@ -284,6 +293,7 @@ public class SchemaService {
                                                         audit.columns(actual),
                                                         "keys",
                                                         actual.uniqueKeys(),
+                                                        "removedRowGrants", lostGrants.size(),
                                                         "disabledMappings",
                                                         invalid));
                                         return preview;

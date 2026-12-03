@@ -48,12 +48,12 @@ public class DataService {
         if (size < 1 || offset < 0) throw Problem.invalid("조회 범위를 확인하세요.");
         var actor = access.actor();
         var entry = access.entry(actor, id, false);
-        var grants = access.policy(id, actor);
         return crud.transaction(
                 c -> {
                     repo.lockForRead(c, entry.name(), entry.relation());
                     var table = metadata.inspect(c, entry.name());
                     var values = repo.page(c, table, size + 1, offset);
+                    var grants = access.policy(id, actor);
                     var rows =
                             values.stream()
                                     .limit(size)
@@ -69,7 +69,6 @@ public class DataService {
         if (insert) actor.requireAdmin();
         var entry = access.entry(actor, id, false);
         if (change.version() != entry.version()) throw Problem.conflict();
-        var grants = access.policy(id, actor);
         return audit.attempt(
                 actor.id(),
                 id,
@@ -85,8 +84,9 @@ public class DataService {
                                     var pk = table.primary().getFirst();
                                     String key = change.key();
                                     Map<String, String> before = null, after = null;
+                                    if (!insert) before = repo.locked(c, table, key);
+                                    var grants = access.policy(id, actor);
                                     if (!insert) {
-                                        before = repo.locked(c, table, key);
                                         var current = row(table, before, actor, grants);
                                         if (!current.editable()) throw Problem.denied();
                                         if (!current.revision().equals(change.revision()))
@@ -124,6 +124,10 @@ public class DataService {
     }
 
     public ExcelRows.Preview previewExcel(long id, long version, byte[] bytes) {
+        return previewFile(id, version, UploadFormat.XLSX, bytes);
+    }
+
+    public ExcelRows.Preview previewFile(long id, long version, UploadFormat format, byte[] bytes) {
         var actor = access.actor();
         actor.requireAdmin();
         var entry = access.entry(actor, id, false);
@@ -134,11 +138,15 @@ public class DataService {
                     var table = metadata.inspect(c, entry.name());
                     if (!table.readOnlyReason().isEmpty())
                         throw Problem.invalid(table.readOnlyReason());
-                    return ExcelRows.read(bytes, table, excelLimit).preview();
+                    return format.read(bytes, table, excelLimit).preview();
                 });
     }
 
     public int importExcel(long id, long version, UUID requestId, byte[] bytes) {
+        return importFile(id, version, requestId, UploadFormat.XLSX, bytes);
+    }
+
+    public int importFile(long id, long version, UUID requestId, UploadFormat format, byte[] bytes) {
         var actor = access.actor();
         actor.requireAdmin();
         var entry = access.entry(actor, id, false);
@@ -148,7 +156,7 @@ public class DataService {
                 actor.id(),
                 id,
                 null,
-                "EXCEL_IMPORT",
+                format.auditOperation,
                 () ->
                         crud.transaction(
                                 c -> {
@@ -156,7 +164,7 @@ public class DataService {
                                     var table = metadata.inspect(c, entry.name());
                                     if (!table.readOnlyReason().isEmpty())
                                         throw Problem.invalid(table.readOnlyReason());
-                                    var parsed = ExcelRows.read(bytes, table, excelLimit);
+                                    var parsed = format.read(bytes, table, excelLimit);
                                     if (!parsed.errors().isEmpty())
                                         throw new ExcelRows.Invalid(parsed.errors());
                                     var rows = parsed.rows();
@@ -196,7 +204,7 @@ public class DataService {
                                             actor.id(),
                                             id,
                                             null,
-                                            "EXCEL_IMPORT",
+                                            format.auditOperation,
                                             null,
                                             Map.of("count", rows.size()),
                                             requestId);

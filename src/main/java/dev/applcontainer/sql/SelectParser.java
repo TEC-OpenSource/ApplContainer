@@ -1,9 +1,11 @@
 package dev.applcontainer.sql;
 
 import dev.applcontainer.database.Dialect;
+import dev.applcontainer.database.Values;
 import dev.applcontainer.metadata.TableInfo;
 import dev.applcontainer.web.Problem;
 
+import java.sql.JDBCType;
 import java.util.*;
 import java.util.function.Function;
 
@@ -124,7 +126,18 @@ public class SelectParser extends Tokens {
         String op = next().toUpperCase(Locale.ROOT);
         if (!Set.of("=", "!=", "<>", "<", ">", "<=", ">=", "LIKE").contains(op)) throw error();
         String val = literal();
-        args.add(val == null ? null : col.bind(val));
+        try {
+            // A comparison needs a typed parameter, even if it exceeds the column's storage size.
+            args.add(col.type().bind(val, col.jdbcType(), 0, 0, true));
+        } catch (Problem invalid) {
+            if (col.type() == Values.INTEGER)
+                throw Problem.invalid(
+                        "WHERE 조건의 %s 컬럼(%s)에는 정수 값을 입력하세요."
+                                .formatted(col.name(), JDBCType.valueOf(col.jdbcType()).getName()));
+            throw Problem.invalid(
+                    "WHERE 조건의 %s 컬럼(%s) 값을 확인하세요. %s"
+                            .formatted(col.name(), col.nativeType(), invalid.getMessage()));
+        }
         return sql + " " + op + " ?";
     }
 

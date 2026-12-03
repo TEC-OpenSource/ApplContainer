@@ -21,14 +21,17 @@ async function refresh() {
         button.onclick = () => {
             selected = user;
             byId('account-title').textContent = user.username + (user.mainAdmin ? ' · 메인 관리자' : '');
-            byId('account-role').value = user.role;
+            byId('account-admin').checked = user.role === 'ADMIN';
             byId('account-active').checked = user.active;
-            byId('account-role').disabled = byId('account-active').disabled = user.mainAdmin;
+            const mainAdmin = document.body.dataset.mainAdmin === 'true';
+            byId('account-admin').disabled = user.mainAdmin || !mainAdmin;
+            byId('account-active').disabled = user.mainAdmin || (!mainAdmin && user.role === 'ADMIN');
             byId('external-id').value = user.externalId ?? '';
             byId('account-attributes').value = JSON.stringify(user.attributes, null, 2);
+            byId('account-error').hidden = true;
             byId('account-dialog').showModal();
         };
-        return row([user.id,user.username,user.externalId,...keys.map(k=>user.attributes[k]),user.role,
+        return row([user.id,user.username,user.externalId,...keys.map(k=>user.attributes[k]),user.mainAdmin ? '메인 관리자' : user.role,
             user.active ? '활성' : '비활성',new Date(user.updatedAt).toLocaleString('ko-KR'),button]);
     }));
 }
@@ -36,9 +39,19 @@ export async function start() {
     action('refresh',refresh);
     action('account-cancel',()=>byId('account-dialog').close());
     action('account-save',async()=>{
-        await request('/api/admin/users/'+selected.id,'PUT',{updatedAt:selected.updatedAt,
-            active:byId('account-active').checked,role:byId('account-role').value,
-            externalId:byId('external-id').value || null,attributes:JSON.parse(byId('account-attributes').value)});
+        const errorBox = byId('account-error');
+        errorBox.hidden = true;
+        try {
+            const attributes = JSON.parse(byId('account-attributes').value);
+            await request('/api/admin/users/'+selected.id,'PUT',{updatedAt:selected.updatedAt,
+                active:byId('account-active').checked,role:byId('account-admin').checked ? 'ADMIN' : 'USER',
+                externalId:byId('external-id').value || null,attributes});
+        } catch (error) {
+            errorBox.textContent = error instanceof SyntaxError ? '사용자 속성의 JSON 형식을 확인하세요.' : error.message;
+            errorBox.hidden = false;
+            errorBox.scrollIntoView({block:'nearest'});
+            return;
+        }
         byId('account-dialog').close();
         await refresh();
         showMessage('사용자 정보를 저장했습니다.');

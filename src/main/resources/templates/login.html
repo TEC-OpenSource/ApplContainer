@@ -9,7 +9,6 @@
 <main class="login-panel">
     <div class="brand"><span class="brand-icon" aria-hidden="true"></span>ApplContainer</div>
     <h1>로그인</h1>
-    <p>계정으로 데이터 관리 플랫폼에 접속합니다.</p>
     <p class="notice error" th:if="${param.error}" role="alert">아이디 또는 비밀번호를 확인하세요.</p>
     <p class="notice" th:if="${param.logout}" role="status">로그아웃되었습니다.</p>
     <form th:action="@{/login}" method="post" class="stack">

@@ -303,6 +303,47 @@ class PlatformTest {
     }
 
     @Test
+    void whereFiltersRowsByTheColumnType() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long textId = admin.create("CREATE TABLE software (id VARCHAR(2) PRIMARY KEY)");
+        for (String value : List.of("aa", "dd"))
+            admin.api(
+                    "POST",
+                    "/tables/" + textId + "/rows",
+                    Map.of("version", 1, "values", Map.of("id", value)),
+                    200);
+        var match = admin.api("POST", "/query", Map.of("sql", "SELECT * FROM software WHERE id = 'dd';"), 200);
+        assertEquals(1, match.get("rows").size());
+        assertEquals("dd", match.at("/rows/0/0").asString());
+
+        var pattern =
+                admin.api("POST", "/query", Map.of("sql", "SELECT * FROM software WHERE id LIKE '%dd%'"), 200);
+        assertEquals(1, pattern.get("rows").size());
+        assertEquals("dd", pattern.at("/rows/0/0").asString());
+        var missing =
+                admin.api("POST", "/query", Map.of("sql", "SELECT * FROM software WHERE id = 'ddd'"), 200);
+        assertEquals(0, missing.get("rows").size());
+
+        long numericId =
+                admin.create("CREATE TABLE numeric_filter (id BIGINT PRIMARY KEY, amount DECIMAL(4,2))");
+        admin.api(
+                "POST",
+                "/tables/" + numericId + "/rows",
+                Map.of("version", 1, "values", Map.of("id", "42", "amount", "12.34")),
+                200);
+        var numeric =
+                admin.api(
+                        "POST",
+                        "/query",
+                        Map.of("sql", "SELECT id FROM numeric_filter WHERE id = 42 AND amount > 12.339"),
+                        200);
+        assertEquals("42", numeric.at("/rows/0/0").asString());
+        var invalid =
+                admin.api("POST", "/query", Map.of("sql", "SELECT * FROM numeric_filter WHERE id = 'dd'"), 400);
+        assertEquals("WHERE 조건의 id 컬럼(BIGINT)에는 정수 값을 입력하세요.", invalid.get("message").asString());
+    }
+
+    @Test
     void auditFailureRollsBackDataAndDdl() throws Exception {
         var admin = new Browser("admin", "admin");
         long id = admin.create("CREATE TABLE qa_atomic (k INT PRIMARY KEY, label TEXT)");
@@ -491,6 +532,78 @@ class PlatformTest {
     }
 
     @Test
+    void explicitGrantsRequireReadAndExpireWhenTheRowDisappears() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long uid = fixture("row_editor");
+        var user = new Browser("row_editor", "fixture");
+        long id = admin.create("CREATE TABLE assigned_assets(code text PRIMARY KEY, holder text, note text)");
+        String path = "/admin/tables/" + id, rows = "/tables/" + id + "/rows";
+        var grant = Map.of("userId", uid, "key", "001", "version", 1);
+        var view = Map.of("userId", uid, "enabled", true);
+        var first = Map.of("version", 1, "values", Map.of("code", "001", "holder", "other"));
+        var original = admin.api("POST", rows, first, 200);
+        var second = admin.api("POST", rows, Map.of("version", 1, "values", Map.of("code", "1", "holder", "matches")), 200);
+        admin.api("PUT", path + "/row-grants", grant, 400);
+        admin.api("PUT", path + "/permissions", view, 204);
+        user.api("PUT", path + "/row-grants", grant, 403);
+        admin.api("PUT", path + "/row-grants", Map.of("userId", uid, "key", "missing", "version", 1), 409);
+        admin.api("PUT", path + "/row-grants", grant, 200);
+        admin.api("PUT", path + "/row-grants", grant, 200);
+        assertEquals(1, admin.api("GET", path + "/permissions", null, 200).get("rowGrants").size());
+        var edited = user.api("PATCH", rows, patch(original, Map.of("note", "direct")), 200);
+        user.api("PATCH", rows, patch(second, Map.of("note", "no")), 403);
+        admin.api("PUT", "/admin/users/" + uid, account(admin, uid, "USER", true, Map.of("unit", "matches")), 200);
+        admin.api("PUT", path + "/mappings", Map.of("attribute", "unit", "column", "holder", "active", true), 200);
+        user.api("PATCH", rows, patch(second, Map.of("note", "mapped")), 200);
+        user.api("PATCH", rows, patch(edited, Map.of("holder", "matches")), 403);
+        admin.api("DELETE", path + "/row-grants", grant, 200);
+        user.api("DELETE", rows, patch(edited, Map.of()), 403);
+        admin.api("PUT", path + "/row-grants", grant, 200);
+        admin.api("PUT", path + "/permissions", Map.of("userId", uid, "enabled", false), 204);
+        user.api("DELETE", rows, patch(edited, Map.of()), 403);
+        admin.api("PUT", path + "/visibility", Map.of("enabled", true), 200);
+        user.api("DELETE", rows, patch(edited, Map.of()), 204);
+        var replacement = admin.api("POST", rows, first, 200);
+        user.api("PATCH", rows, patch(replacement, Map.of("note", "no")), 403);
+        assertTrue(admin.api("GET", path + "/permissions", null, 200).get("rowGrants").isEmpty());
+        admin.api("PUT", path + "/row-grants", grant, 200);
+        String sql = "ALTER TABLE assigned_assets RENAME COLUMN code TO asset_key";
+        var preview = admin.api("POST", path + "/alter/preview", Map.of("sql", sql), 200);
+        assertEquals(1, preview.get("removedRowGrants").asInt());
+        admin.api("POST", path + "/alter", Map.of("sql", sql, "token", preview.get("token").asString()), 200);
+        assertTrue(admin.api("GET", path + "/permissions", null, 200).get("rowGrants").isEmpty());
+        admin.api("PUT", path + "/row-grants", grant, 409);
+        var newGrant = Map.of("userId", uid, "key", "001", "version", 2);
+        admin.api("PUT", path + "/row-grants", newGrant, 200);
+        try (var c = bootstrap(); var st = c.createStatement()) {
+            st.executeUpdate("UPDATE table_data.assigned_assets SET asset_key='002' WHERE asset_key='001'");
+            assertTrue(admin.api("GET", path + "/permissions", null, 200).get("rowGrants").isEmpty());
+            admin.api("PUT", path + "/row-grants", Map.of("userId", uid, "key", "002", "version", 2), 200);
+            st.execute("TRUNCATE table_data.assigned_assets");
+            assertTrue(admin.api("GET", path + "/permissions", null, 200).get("rowGrants").isEmpty());
+        }
+        user.api("POST", "/query", Map.of("sql", "SELECT * FROM row_edit_grants"), 403);
+    }
+
+    @Test
+    void onlyMainAdministratorCanChangeRoles() throws Exception {
+        var main = new Browser("admin", "admin");
+        long manager = fixture("delegated_manager"), peer = fixture("delegated_peer");
+        long member = fixture("ordinary_member");
+        String users = "/admin/users/";
+        main.api("PUT", users + manager, account(main, manager, "ADMIN", true, Map.of()), 200);
+        main.api("PUT", users + peer, account(main, peer, "ADMIN", true, Map.of()), 200);
+        var delegated = new Browser("delegated_manager", "fixture");
+        delegated.api("PUT", users + member, account(main, member, "ADMIN", true, Map.of()), 403);
+        delegated.api("PUT", users + peer, account(main, peer, "USER", true, Map.of()), 403);
+        delegated.api("PUT", users + peer, account(main, peer, "ADMIN", false, Map.of()), 403);
+        delegated.api("PUT", users + manager, account(main, manager, "USER", true, Map.of()), 403);
+        delegated.api("PUT", users + member, account(main, member, "USER", true, Map.of("unit", "A")), 200);
+        main.api("PUT", users + manager, account(main, manager, "USER", true, Map.of()), 200);
+        delegated.api("GET", "/admin/users", null, 403);
+    }
+
+    @Test
     void existingSessionUsesCurrentAccountAndAllMappings() throws Exception {
         var admin = new Browser("admin", "admin");
         long uid = fixture("policyuser");
@@ -560,7 +673,7 @@ class PlatformTest {
         long main = admin.api("GET", "/admin/users", null, 200).get(0).get("id").asLong();
         admin.api(
                 "PUT", "/admin/users/" + main, account(admin, main, "USER", false, Map.of()), 403);
-        user.api("PUT", who, account(admin, uid, "USER", true, Map.of()), 200);
+        admin.api("PUT", who, account(admin, uid, "USER", true, Map.of()), 200);
         user.api("GET", "/admin/users", null, 403);
         admin.api("PUT", who, account(admin, uid, "USER", false, Map.of()), 200);
         user.api("GET", rows, null, 403);
@@ -1131,6 +1244,45 @@ class PlatformTest {
             importing.get();
             alter.get();
         }
+    }
+
+    private JsonNode uploadCsv(Browser browser, long id, String target, String csv, int status)
+            throws Exception {
+        String body = "--csv-boundary\r\nContent-Disposition: form-data; name=\"file\";"
+                + " filename=\"sample.CSV\"\r\nContent-Type: text/csv\r\n\r\n"
+                + csv + "\r\n--csv-boundary--\r\n";
+        var req = HttpRequest.newBuilder(url("/api/admin/tables/" + id + "/excel" + target))
+                .header("X-CSRF-TOKEN", browser.csrf)
+                .header("Content-Type", "multipart/form-data; boundary=csv-boundary")
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        return json.readTree(browser.send(req, status));
+    }
+
+    @Test
+    void csvPreviewAndAtomicImport() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE csv_assets(code varchar(8) PRIMARY KEY, note text DEFAULT '기본')");
+        String csv = "\uFEFFcode,note\r\n001,\"가, \"\"나\"\"\r\n다\"\r\n002,\r\n003,\"\"\r\n004,#NULL\r\n005,##NULL\r\n";
+        String preview = "/preview?version=1";
+        var sample = uploadCsv(admin, id, preview, csv, 200);
+        assertEquals(5, sample.get("count").asInt());
+        assertEquals("가, \"나\"\r\n다", sample.at("/sample/0/values/note").asString());
+        assertTrue(sample.get("errors").isEmpty());
+        String apply = "?version=1&requestId=" + UUID.randomUUID();
+        assertEquals(5, uploadCsv(admin, id, apply, csv, 200).get("count").asInt());
+        assertEquals(5, uploadCsv(admin, id, apply, csv, 200).get("count").asInt());
+        String broken = "code,note\n006,valid\n001,duplicate";
+        uploadCsv(admin, id, "?version=1&requestId=" + UUID.randomUUID(), broken, 400);
+        var rows = admin.api("GET", "/tables/" + id + "/rows", null, 200).get("rows");
+        assertEquals(5, rows.size());
+        assertEquals("001", rows.at("/0/values/code").asString());
+        assertEquals("기본", rows.at("/1/values/note").asString());
+        assertEquals("", rows.at("/2/values/note").asString());
+        assertTrue(rows.at("/3/values/note").isNull());
+        assertEquals("#NULL", rows.at("/4/values/note").asString());
+        assertEquals(2, uploadCsv(admin, id, preview, "code,note\n006,x,y", 200).at("/errors/0/row").asInt());
+        assertEquals(1, uploadCsv(admin, id, preview, "code,\n006,x", 200).at("/errors/0/row").asInt());
+        uploadCsv(admin, id, preview, "code,note\n006,\"open", 400);
     }
 
     @Test

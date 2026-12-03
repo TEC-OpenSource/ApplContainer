@@ -80,7 +80,8 @@ public class Api {
             @RequestParam long version,
             @RequestParam org.springframework.web.multipart.MultipartFile file)
             throws java.io.IOException {
-        return data.previewExcel(id, version, file.getBytes());
+        var format = UploadFormat.fromFilename(file.getOriginalFilename());
+        return data.previewFile(id, version, format, file.getBytes());
     }
 
     @PostMapping("/admin/tables/{id}/excel")
@@ -90,7 +91,8 @@ public class Api {
             @RequestParam UUID requestId,
             @RequestParam org.springframework.web.multipart.MultipartFile file)
             throws java.io.IOException {
-        return Map.of("count", data.importExcel(id, version, requestId, file.getBytes()));
+        var format = UploadFormat.fromFilename(file.getOriginalFilename());
+        return Map.of("count", data.importFile(id, version, requestId, format, file.getBytes()));
     }
 
     @PostMapping("/query")
@@ -151,6 +153,16 @@ public class Api {
     @PutMapping("/admin/tables/{id}/visibility")
     void visibility(@PathVariable long id, @RequestBody Toggle body) {
         permissions.visibility(id, body.enabled());
+    }
+
+    @PutMapping("/admin/tables/{id}/row-grants")
+    void assignRow(@PathVariable long id, @RequestBody PermissionService.RowChange body) {
+        permissions.assignRow(id, body, false);
+    }
+
+    @DeleteMapping("/admin/tables/{id}/row-grants")
+    void revokeRow(@PathVariable long id, @RequestBody PermissionService.RowChange body) {
+        permissions.assignRow(id, body, true);
     }
 
     @PutMapping("/admin/tables/{id}/mappings")

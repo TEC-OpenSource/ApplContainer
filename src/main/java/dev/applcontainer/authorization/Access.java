@@ -1,5 +1,6 @@
 package dev.applcontainer.authorization;
 
+import dev.applcontainer.data.Records;
 import dev.applcontainer.database.Stores.Store;
 import dev.applcontainer.metadata.TableInfo;
 import dev.applcontainer.web.Problem;
@@ -11,7 +12,7 @@ import java.util.*;
 
 @Service
 public class Access {
-    public record Actor(long id, String name, boolean admin) {
+    public record Actor(long id, String name, boolean admin, boolean mainAdmin) {
         public void requireAdmin() {
             if (!admin) throw Problem.denied();
         }
@@ -21,8 +22,12 @@ public class Access {
 
     public record Mapping(String attribute, String column, boolean active) {}
 
-    public record Policy(List<Mapping> mappings, Map<String, String> attributes) {
+    public record Policy(List<Mapping> mappings, Map<String, String> attributes, Set<String> assignedKeys) {
         public boolean permits(TableInfo table, Map<String, String> values) {
+            if (!assignedKeys.isEmpty() && table.primary().size() == 1) {
+                var pk = table.primary().getFirst();
+                if (assignedKeys.contains(Records.keyPrefix(pk) + values.get(pk.name()))) return true;
+            }
             if (mappings.isEmpty()) return false;
             for (var mapping : mappings) {
                 String expected = attributes.get(mapping.attribute());
@@ -64,7 +69,7 @@ public class Access {
         String name = SecurityContextHolder.getContext().getAuthentication().getName();
         var actor =
                 meta.statement(
-                                "SELECT id,username,role FROM {users}.users WHERE username=? AND"
+                                "SELECT id,username,role,main_admin FROM {users}.users WHERE username=? AND"
                                         + " active")
                         .param(name)
                         .query(
@@ -72,7 +77,8 @@ public class Access {
                                         new Actor(
                                                 r.getLong(1),
                                                 r.getString(2),
-                                                "ADMIN".equals(r.getString(3))))
+                                                "ADMIN".equals(r.getString(3)),
+                                                r.getBoolean(4)))
                         .optional()
                         .orElseThrow(Problem::denied);
         dev.applcontainer.audit.EventContext.actor(actor);
@@ -133,6 +139,11 @@ public class Access {
     }
 
     public Policy policy(long table, Actor actor) {
-        return new Policy(mappings(table), actor.admin() ? Map.of() : attributes(actor.id()));
+        if (actor.admin()) return new Policy(List.of(), Map.of(), Set.of());
+        var keys = meta.statement("SELECT key_type,key_value FROM {tables}.row_edit_grants WHERE table_id=? AND user_id=?")
+                .params(table, actor.id())
+                .query((r, i) -> r.getString(1) + r.getString(2))
+                .list();
+        return new Policy(mappings(table), attributes(actor.id()), Set.copyOf(keys));
     }
 }

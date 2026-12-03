@@ -28,6 +28,7 @@ public class Pages {
             actor.requireAdmin();
         model.addAttribute("username", actor.name());
         model.addAttribute("admin", actor.admin());
+        model.addAttribute("mainAdmin", actor.mainAdmin());
         model.addAttribute(
                 "page",
                 switch (request.getServletPath()) {

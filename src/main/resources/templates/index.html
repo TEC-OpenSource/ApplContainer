@@ -8,7 +8,7 @@
     <link rel="stylesheet" th:href="@{/css/workspace.css}">
     <script type="module" th:src="@{/js/app.js}"></script>
 </head>
-<body th:attr="data-page=${page},data-admin=${admin}" class="application">
+<body th:attr="data-page=${page},data-admin=${admin},data-main-admin=${mainAdmin}" class="application">
 <aside class="sidebar">
     <a class="brand" th:href="@{/}"><span class="brand-icon" aria-hidden="true"></span>ApplContainer</a>
     <nav aria-label="주 메뉴">
@@ -31,11 +31,11 @@
             <div>
                 <h1 th:text="${page == 'query' ? 'SQL Query' : page == 'crud' ? 'CRUD Management' : page == 'users' ? 'User Management' : page == 'tables' ? 'Table Management' : 'Table Explorer'}">Table Explorer</h1>
                 <p th:switch="${page}">
-                    <span th:case="'users'">사용자 속성, 계정 상태와 관리자 권한을 관리합니다.</span>
-                    <span th:case="'query'">접근 권한이 있는 테이블에 SELECT 문을 실행합니다.</span>
-                    <span th:case="'crud'">테이블에서 행을 선택해 데이터를 확인하고 관리합니다.</span>
-                    <span th:case="'tables'">업무 테이블의 구조와 등록 상태, 접근 권한을 관리합니다.</span>
-                    <span th:case="*">테이블의 데이터를 조회하고 편집 가능한 셀을 더블클릭해 수정합니다.</span>
+                    <span th:case="'users'">사용자 정보를 바꾸려면 목록에서 수정을 누르세요.</span>
+                    <span th:case="'query'">테이블을 선택해 컬럼 이름을 확인하고 SELECT 문을 입력하세요.</span>
+                    <span th:case="'crud'">수정하거나 삭제할 행을 선택하세요.</span>
+                    <span th:case="'tables'">테이블을 선택하면 컬럼과 사용자 권한을 확인할 수 있습니다.</span>
+                    <span th:case="*">값을 바꾸려면 셀을 두 번 클릭하세요.</span>
                 </p>
             </div>
             <button id="refresh" th:if="${page != 'query'}" type="button">새로고침</button>
@@ -62,12 +62,16 @@
                 <div class="actions">
                     <input type="search" id="search" aria-label="현재 테이블 데이터 검색" placeholder="현재 데이터 검색">
                     <button type="button" id="csv">CSV 다운로드</button>
-                    <label th:if="${admin && page == 'crud'}">Excel 파일<input type="file" id="xlsx" accept=".xlsx"></label>
-                    <button th:if="${admin && page == 'crud'}" id="excel-import">Excel 등록</button>
                     <button type="button" id="insert" class="primary" th:if="${admin && page == 'crud'}">행 등록</button>
                     <button type="button" id="edit" th:if="${page == 'crud'}" disabled>행 수정</button>
                     <button type="button" id="delete" class="danger" th:if="${page == 'crud'}" disabled>행 삭제</button>
                 </div>
+            </div>
+            <div class="upload-bar" th:if="${admin && page == 'crud'}">
+                <input type="file" id="xlsx" accept=".xlsx,.csv" hidden>
+                <button type="button" id="choose-xlsx" aria-describedby="xlsx-name">Excel·CSV 파일 선택</button>
+                <span class="hint" id="xlsx-name" role="status">선택한 파일 없음</span>
+                <button type="button" id="excel-import" disabled>등록 미리보기</button>
             </div>
             <p class="context-note" id="data-hint" hidden></p>
             <div id="grid" class="grid" aria-label="테이블 데이터"></div>
@@ -75,15 +79,27 @@
 
         <section class="card" th:if="${page == 'users'}">
             <div class="table-scroll"><table><thead id="account-head"></thead><tbody id="account-list"></tbody></table></div>
-            <dialog id="account-dialog"><h2 id="account-title"></h2>
-            <div class="form-fields"><label>Role<select id="account-role"><option>ADMIN</option><option>USER</option></select></label>
-            <label><input type="checkbox" id="account-active">계정 활성</label><label>외부 식별자<input id="external-id"></label>
-            <label>사용자 속성 (JSON)<textarea id="account-attributes" rows="8"></textarea></label></div>
-            <button id="account-cancel">취소</button><button id="account-save">저장</button></dialog>
+            <dialog id="account-dialog" aria-labelledby="account-heading" aria-describedby="account-title">
+                <header class="panel-bar"><h2 id="account-heading">사용자 수정</h2><span id="account-title" class="hint"></span></header>
+                <div class="form-fields">
+                    <label class="check-field"><input type="checkbox" id="account-admin">관리자 권한</label>
+                    <p class="hint" th:unless="${mainAdmin}">관리자 권한은 메인 관리자만 변경할 수 있습니다.</p>
+                    <label class="check-field"><input type="checkbox" id="account-active">계정 활성</label>
+                    <label class="stacked-field">외부 식별자<input id="external-id"></label>
+                    <label class="stacked-field">사용자 속성 (JSON)<textarea id="account-attributes" rows="6" spellcheck="false"></textarea></label>
+                    <p id="account-error" class="notice error" role="alert" hidden></p>
+                </div>
+                <footer class="dialog-actions"><button type="button" id="account-cancel">취소</button><button type="button" id="account-save" class="primary">저장</button></footer>
+            </dialog>
         </section>
         <th:block th:if="${page == 'query'}">
             <section class="card" id="query-input">
                 <div class="panel-bar"><h2>SQL 편집기</h2><button class="primary" type="button" id="run-query">SQL 실행</button></div>
+                <div class="column-guide">
+                    <div class="actions"><label for="table-selector">테이블 목록</label><select id="table-selector" disabled><option>불러오는 중…</option></select></div>
+                    <p class="hint" id="columns-status" role="status"></p>
+                    <ul id="query-columns" aria-label="선택한 테이블의 컬럼" hidden></ul>
+                </div>
                 <div class="editor" id="sql-editor" aria-label="조회 SQL 입력"></div>
             </section>
             <section class="data-panel" id="query-results" hidden>
@@ -111,33 +127,63 @@
                 <div class="table-scroll"><table><thead><tr><th>순서</th><th>컬럼</th><th>자료형</th><th>논리 타입</th><th>길이</th><th>정밀도</th><th>소수 자릿수</th><th>NULL</th><th>기본값</th><th>키 제약조건</th><th>생성 컬럼</th><th>자동 증가</th><th>수정</th></tr></thead><tbody id="metadata-body"></tbody></table></div>
             </section>
             <section id="permission-panel" class="card" hidden>
-                <div class="panel-bar"><h2>사용자 권한</h2></div>
+                <div class="panel-bar"><h2>조회 권한</h2></div>
+                <div class="option-bar"><label class="check-field"><input type="checkbox" id="public-read">모든 활성 사용자 조회 허용</label></div>
                 <div class="permission-form">
-                    <label><input type="checkbox" id="public-read">모든 활성 사용자 조회 허용</label>
                     <label>사용자 검색<input type="search" id="user-search"></label>
                     <label>사용자<select id="user"></select></label>
-                    <div class="actions"><button id="grant">조회 허용</button><button id="revoke">조회 권한 해제</button></div>
+                    <button type="button" id="grant">조회 허용</button>
                 </div>
-                <p class="context-note" id="permission-state"></p>
-                <div class="permission-form"><label>사용자 속성<select id="attribute"></select></label>
-                    <label>업무 컬럼<select id="mapped-column"></select></label><button id="add-mapping">매핑 저장</button></div>
-                <p class="context-note">동명이인을 구분할 수 있는 고유한 사번을 사용하세요. 모든 매핑이 일치해야 수정·삭제할 수 있습니다.</p>
-                <ul id="mapping-list"></ul>
+                <div class="grant-section">
+                    <h3>개별 조회 허용 <span class="metric" id="read-count"></span></h3>
+                    <p id="read-note" class="hint"></p>
+                    <ul class="grant-list" id="read-list"></ul>
+                </div>
+            </section>
+            <section id="edit-permission-panel" class="card" hidden>
+                <div class="panel-bar"><h2>수정·삭제 권한</h2></div>
+                <div class="grant-section">
+                    <h3>사용자 속성 매핑</h3>
+                    <p class="hint">사용자 속성과 행의 값이 모두 일치하면 수정할 수 있습니다. 동명이인을 구분하려면 사번을 사용하세요.</p>
+                    <div class="permission-form"><label>사용자 속성<select id="attribute"></select></label>
+                        <label>업무 컬럼<select id="mapped-column"></select></label><button id="add-mapping">매핑 저장</button></div>
+                    <ul id="mapping-list"></ul>
+                </div>
+                <div class="grant-section">
+                    <h3>특정 행 지정</h3>
+                    <p class="hint" id="row-grant-note"></p>
+                    <div class="permission-form">
+                        <label>사용자<select id="row-user"></select></label>
+                        <label><span id="row-key-label">기본 키</span><input id="row-key" list="row-options" autocomplete="off"></label>
+                        <datalist id="row-options"></datalist>
+                        <button type="button" id="grant-row">행 권한 부여</button>
+                    </div>
+                    <ul class="grant-list" id="row-grants"></ul>
+                    <p class="hint" id="legacy-note" hidden></p>
+                </div>
             </section>
             <section class="card" id="alter-panel" hidden>
-                <div class="panel-bar"><h2>테이블 구조 변경</h2><button id="alter-preview">변경 전후 비교</button></div>
+                <div class="panel-bar"><h2>테이블 구조 변경</h2></div>
                 <div class="editor" id="alter-sql" aria-label="ALTER TABLE SQL"></div>
-                <label><input type="checkbox" id="reset-data">기존 데이터 초기화 요청</label>
-                <dialog id="alter-dialog"><h2>테이블 구조 변경 확인</h2><pre id="alter-details"></pre>
-                <label id="confirm-label">초기화할 테이블 이름<input id="confirm-name" autocomplete="off"></label>
-                <button id="alter-cancel">취소</button><button id="alter-apply">적용</button></dialog>
+                <div class="option-bar alter-actions">
+                    <label class="check-field"><input type="checkbox" id="reset-data">기존 데이터 초기화 요청</label>
+                    <button type="button" id="alter-preview">변경 전후 비교</button>
+                </div>
+                <dialog id="alter-dialog" aria-labelledby="alter-title">
+                    <header class="panel-bar"><h2 id="alter-title">테이블 구조 변경 확인</h2></header>
+                    <div class="form-fields"><pre id="alter-details"></pre>
+                        <label class="stacked-field" id="confirm-label">초기화할 테이블 이름<input id="confirm-name" autocomplete="off"></label>
+                    </div>
+                    <footer class="dialog-actions"><button id="alter-cancel">취소</button><button id="alter-apply" class="primary">적용</button></footer>
+                </dialog>
             </section>
         </th:block>
     </main>
 </div>
-<dialog th:if="${page == 'crud' && admin}" id="excel-dialog">
-    <h2>Excel 등록 확인</h2><p id="excel-summary"></p><pre id="excel-preview-data"></pre>
-    <button id="excel-cancel">닫기</button><button id="excel-confirm" class="primary">등록</button>
+<dialog th:if="${page == 'crud' && admin}" id="excel-dialog" aria-labelledby="excel-title">
+    <header class="panel-bar"><h2 id="excel-title">파일 등록 확인</h2></header>
+    <div class="form-fields"><p id="excel-summary"></p><pre id="excel-preview-data"></pre></div>
+    <footer class="dialog-actions"><button id="excel-cancel">닫기</button><button id="excel-confirm" class="primary">등록</button></footer>
 </dialog>
 <dialog th:if="${page == 'crud'}" id="row-dialog">
     <form id="row-form">

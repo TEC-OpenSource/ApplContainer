@@ -41,7 +41,7 @@ public final class ExcelRows {
         public final List<Issue> errors;
 
         public Invalid(List<Issue> errors) {
-            super("Excel 입력값을 확인하세요.");
+            super("파일의 입력값을 확인하세요.");
             this.errors = List.copyOf(errors);
         }
     }
@@ -70,10 +70,7 @@ public final class ExcelRows {
 
     private static String value(XSSFCell cell, TableInfo.Column col) {
         return switch (cell.getCellType()) {
-            case STRING -> {
-                var text = cell.getStringCellValue();
-                yield text.equals("#NULL") ? null : text.equals("##NULL") ? "#NULL" : text;
-            }
+            case STRING -> textValue(cell.getStringCellValue());
             case BOOLEAN -> Boolean.toString(cell.getBooleanCellValue());
             case NUMERIC -> {
                 if (col.type() == Values.TEXT) throw Problem.invalid("식별자와 문자 컬럼은 텍스트 셀로 입력하세요.");
@@ -109,7 +106,7 @@ public final class ExcelRows {
             String value,
             String reason) {
         if (issues.size() >= 100) return;
-        String visible = Audit.sensitive(header) || col == null ? null : value;
+        String visible = col == null || Audit.sensitive(header) ? null : value;
         issues.add(
                 new Issue(
                         row,
@@ -120,6 +117,70 @@ public final class ExcelRows {
                                 : visible.substring(0, Math.min(120, visible.length())),
                         col == null ? null : col.type().name(),
                         reason));
+    }
+
+    private static String textValue(String text) {
+        return text.equals("#NULL") ? null : text.equals("##NULL") ? "#NULL" : text;
+    }
+
+    private static List<TableInfo.Column> columns(TableInfo table, List<String> headers, List<Issue> issues) {
+        var cols = new ArrayList<TableInfo.Column>();
+        for (String name : headers) {
+            var col = table.columns().stream().filter(c -> c.name().equals(name)).findFirst().orElse(null);
+            if (col == null || cols.contains(col) || col.generated() || col.autoIncrement()
+                    || col.type() == Values.OTHER)
+                issue(issues, 1, name, col, null, "컬럼명, 중복 및 자동 생성 여부를 확인하세요.");
+            cols.add(col);
+        }
+        for (var col : table.columns())
+            if (required(col) && !cols.contains(col))
+                issue(issues, 1, col.name(), col, null, "필수 헤더가 없습니다.");
+        return cols;
+    }
+
+    private static void addRow(int line, List<TableInfo.Column> cols, Map<String, String> values,
+            List<Input> rows, List<Issue> issues) {
+        if (values.isEmpty()) return;
+        for (var col : cols)
+            if (required(col) && !values.containsKey(col.name()))
+                issue(issues, line, col.name(), col, null, "필수 값이 없습니다.");
+        rows.add(new Input(line, values));
+    }
+
+    static Parsed readCsv(byte[] file, TableInfo table, int maxRows) {
+        var reader = new CsvReader(file);
+        var header = reader.next();
+        if (header == null) throw Problem.invalid("첫 행에 컬럼 이름을 입력하세요.");
+        var issues = new ArrayList<Issue>();
+        var cols = columns(table, header, issues);
+        var rows = new ArrayList<Input>();
+        if (!issues.isEmpty()) return new Parsed(rows, issues);
+        int records = 0;
+        List<String> fields;
+        while ((fields = reader.next()) != null) {
+            if (++records > maxRows) throw Problem.invalid("CSV 최대 행 수를 초과했습니다.");
+            int line = records + 1;
+            if (fields.size() == 1 && fields.getFirst() == null) continue;
+            if (fields.size() != cols.size()) {
+                issue(issues, line, "", null, null, "첫 행과 필드 수가 다릅니다.");
+                continue;
+            }
+            var values = new LinkedHashMap<String, String>();
+            for (int i = 0; i < cols.size(); i++) {
+                if (fields.get(i) == null) continue;
+                var col = cols.get(i);
+                String raw = textValue(fields.get(i));
+                values.put(col.name(), raw);
+                try {
+                    col.bind(raw);
+                } catch (Problem ex) {
+                    issue(issues, line, col.name(), col, raw, ex.getMessage());
+                }
+            }
+            addRow(line, cols, values, rows, issues);
+        }
+        if (rows.isEmpty() && issues.isEmpty()) throw Problem.invalid("등록할 데이터가 없습니다.");
+        return new Parsed(rows, issues);
     }
 
     public static Parsed read(byte[] file, TableInfo table, int maxRows) {
@@ -134,30 +195,14 @@ public final class ExcelRows {
                         || header.getLastCellNum() > 256
                         || sheet.getLastRowNum() > maxRows)
                     throw Problem.invalid("첫 행의 컬럼 이름과 최대 행 수를 확인하세요.");
-                var cols = new ArrayList<TableInfo.Column>();
-                var issues = new ArrayList<Issue>();
+                var headers = new ArrayList<String>();
                 for (int i = 0; i < header.getLastCellNum(); i++) {
                     var cell = header.getCell(i);
-                    String name =
-                            cell != null && cell.getCellType() == CellType.STRING
-                                    ? cell.getStringCellValue()
-                                    : "";
-                    var col =
-                            table.columns().stream()
-                                    .filter(c -> c.name().equals(name))
-                                    .findFirst()
-                                    .orElse(null);
-                    if (col == null
-                            || cols.contains(col)
-                            || col.generated()
-                            || col.autoIncrement()
-                            || col.type() == Values.OTHER)
-                        issue(issues, 1, name, col, null, "컬럼명, 중복 및 자동 생성 여부를 확인하세요.");
-                    cols.add(col);
+                    headers.add(cell != null && cell.getCellType() == CellType.STRING
+                            ? cell.getStringCellValue() : "");
                 }
-                for (var col : table.columns())
-                    if (required(col) && !cols.contains(col))
-                        issue(issues, 1, col.name(), col, null, "필수 헤더가 없습니다.");
+                var issues = new ArrayList<Issue>();
+                var cols = columns(table, headers, issues);
                 var rows = new ArrayList<Input>();
                 if (!issues.isEmpty()) return new Parsed(rows, issues);
                 for (var row : sheet) {
@@ -181,12 +226,7 @@ public final class ExcelRows {
                             issue(issues, line, col.name(), col, raw, ex.getMessage());
                         }
                     }
-                    if (!values.isEmpty()) {
-                        for (var col : cols)
-                            if (required(col) && !values.containsKey(col.name()))
-                                issue(issues, line, col.name(), col, null, "필수 값이 없습니다.");
-                        rows.add(new Input(line, values));
-                    }
+                    addRow(line, cols, values, rows, issues);
                 }
                 if (rows.isEmpty() && issues.isEmpty()) throw Problem.invalid("등록할 데이터가 없습니다.");
                 return new Parsed(rows, issues);

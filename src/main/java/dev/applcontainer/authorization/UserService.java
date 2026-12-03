@@ -83,6 +83,9 @@ public class UserService {
                                                 || e.getValue() != null
                                                         && e.getValue().length() > 4096))
             throw Problem.invalid("사용자 정보 형식을 확인하세요.");
+        if (!actor.mainAdmin() && (!old.role().equals(update.role())
+                || old.role().equals("ADMIN") && old.active() != update.active()))
+            throw Problem.denied();
         if (old.mainAdmin() && (!update.active() || !update.role().equals("ADMIN")))
             throw Problem.denied();
         meta.statement(

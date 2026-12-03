@@ -6,6 +6,14 @@ let grid, details, currentId, selected, revision = 0, pageInfo, editRow;
 const isCrud = page === 'crud';
 const formControls = new Map();
 
+function updateUpload() {
+    const file = byId('xlsx').files[0], name = byId('xlsx-name');
+    name.textContent = file?.name || '선택한 파일 없음';
+    name.title = file?.name || '';
+    byId('choose-xlsx').disabled = !details || Boolean(details.readOnlyReason);
+    byId('excel-import').disabled = byId('choose-xlsx').disabled || !file;
+}
+
 function chooseRow(row) {
     selected = row;
     if (isCrud) {
@@ -55,6 +63,7 @@ function configureGrid() {
 
 async function selectTable(id) {
     const version = ++revision;
+    if (isCrud && admin && String(id) !== String(currentId)) byId('xlsx').value = '';
     currentId = id;
     details = pageInfo = null;
     chooseRow(null);
@@ -75,7 +84,10 @@ async function selectTable(id) {
     const {name, schema, columns} = info.metadata;
     byId('table-summary').textContent = schema + '.' + name + ' · ' + columns.length + '개 컬럼';
     byId('data-panel').hidden = false;
-    if (isCrud && admin) byId('insert').disabled = Boolean(info.readOnlyReason);
+    if (isCrud && admin) {
+        byId('insert').disabled = Boolean(info.readOnlyReason);
+        updateUpload();
+    }
     configureGrid();
     showMessage(info.readOnlyReason || '');
 }
@@ -161,6 +173,10 @@ export async function start() {
     action('csv', () => grid.exportDataAsCsv({fileName: details.metadata.name + '.csv'}));
     if (isCrud) {
         let uploadId, pendingUpload;
+        if (admin) {
+            byId('choose-xlsx').onclick = () => byId('xlsx').click();
+            byId('xlsx').onchange = updateUpload;
+        }
         function excelIssues(error) {
             byId('excel-summary').textContent=error.message;
             byId('excel-preview-data').textContent=(error.issues||[]).map(e=>
@@ -171,7 +187,8 @@ export async function start() {
         action('excel-cancel',()=>byId('excel-dialog').close());
         action('excel-import',async()=>{
             const file=byId('xlsx').files[0];
-            if(!file || !currentId) throw new Error('테이블과 xlsx 파일을 선택하세요.');
+            if(!file || !currentId) throw new Error('테이블과 Excel 또는 CSV 파일을 선택하세요.');
+            const version=revision;
             const identity=[currentId,details.version,file.name,file.size,file.lastModified].join('/');
             if(uploadId?.identity!==identity) {
                 const bytes=crypto.getRandomValues(new Uint8Array(16));
@@ -181,15 +198,16 @@ export async function start() {
             }
             const form=new FormData();
             form.set('file',file); form.set('requestId',uploadId.id); form.set('version',details.version);
-            pendingUpload={id:currentId,form};
             try {
                 const preview=await request('/api/admin/tables/'+currentId+'/excel/preview','POST',form);
+                if(version!==revision || file!==byId('xlsx').files[0]) return;
+                pendingUpload={id:currentId,form};
                 if(preview.errors.length) { excelIssues({message:'입력 오류 (최대 100건)',issues:preview.errors}); return; }
                 byId('excel-summary').textContent=details.metadata.name+' · 등록 예정 '+preview.count+'행 (처음 20행 표시)';
                 byId('excel-preview-data').textContent=preview.sample.map(r=>r.number+'행  '+JSON.stringify(r.values)).join('\n');
                 byId('excel-confirm').disabled=false;
                 byId('excel-dialog').showModal();
-            } catch(e) { excelIssues(e); }
+            } catch(e) { if(version===revision && file===byId('xlsx').files[0]) excelIssues(e); }
         });
         action('excel-confirm', async()=>{
             try {

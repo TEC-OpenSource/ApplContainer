@@ -1,6 +1,9 @@
 package dev.applcontainer.authorization;
 
 import dev.applcontainer.audit.Audit;
+import dev.applcontainer.data.DataRepository;
+import dev.applcontainer.data.Records;
+import dev.applcontainer.database.Dialect;
 import dev.applcontainer.database.Stores.Store;
 import dev.applcontainer.metadata.MetadataRepository;
 import dev.applcontainer.web.Problem;
@@ -15,7 +18,11 @@ import java.util.*;
 public class PermissionService {
     public record Grant(long userId, String key, boolean enabled) {}
 
-    public record UserItem(long id, String name) {}
+    public record UserItem(long id, String name, boolean active, String role) {}
+
+    public record RowGrant(long userId, String key) {}
+
+    public record RowChange(long userId, String key, long version) {}
 
     public record Permissions(
             List<UserItem> users,
@@ -23,14 +30,22 @@ public class PermissionService {
             boolean publicRead,
             List<Access.Mapping> mappings,
             List<String> attributes,
+            List<RowGrant> rowGrants,
             long legacyAssignments) {}
 
     private final Store meta;
+    private final Store ddl;
+    private final DataRepository rows;
+    private final Dialect dialect;
     private final Access access;
     private final Audit audit;
     private final MetadataRepository metadata;
 
-    public PermissionService(Store meta, Access access, Audit audit, MetadataRepository metadata) {
+    public PermissionService(Store meta, Store ddl, DataRepository rows, Dialect dialect,
+            Access access, Audit audit, MetadataRepository metadata) {
+        this.ddl = ddl;
+        this.rows = rows;
+        this.dialect = dialect;
         this.meta = meta;
         this.access = access;
         this.audit = audit;
@@ -43,9 +58,9 @@ public class PermissionService {
         var entry = access.entry(actor, id, false);
         return new Permissions(
                 meta.statement(
-                                "SELECT id,username FROM {users}.users WHERE active ORDER BY"
+                                "SELECT id,username,active,role FROM {users}.users ORDER BY"
                                         + " username")
-                        .query((r, i) -> new UserItem(r.getLong(1), r.getString(2)))
+                        .query((r, i) -> new UserItem(r.getLong(1), r.getString(2), r.getBoolean(3), r.getString(4)))
                         .list(),
                 meta.statement(
                                 "SELECT user_id FROM {tables}.table_permissions WHERE table_id=?"
@@ -60,10 +75,64 @@ public class PermissionService {
                                         + " BY attribute_key")
                         .query(String.class)
                         .list(),
+                rowGrants(id),
                 meta.statement("SELECT count(*) FROM {tables}.row_permissions WHERE table_id=?")
                         .param(id)
                         .query(Long.class)
                         .single());
+    }
+
+    private List<RowGrant> rowGrants(long id) {
+        return meta.statement("SELECT user_id,key_value FROM {tables}.row_edit_grants WHERE table_id=? ORDER BY user_id,key_value")
+                .param(id).query((r, i) -> new RowGrant(r.getLong(1), r.getString(2))).list();
+    }
+
+    public void assignRow(long id, RowChange change, boolean remove) {
+        access.fence(true);
+        var actor = access.actor();
+        actor.requireAdmin();
+        var entry = access.entry(actor, id, true);
+        if (change.version() != entry.version()) throw Problem.conflict();
+        if (change.key() == null) throw Problem.invalid("행의 기본 키를 입력하세요.");
+        if (!remove) {
+            boolean eligible = meta.statement("""
+                    SELECT EXISTS(SELECT 1 FROM {users}.users u WHERE u.id=? AND u.active AND u.role='USER'
+                      AND (? OR EXISTS (SELECT 1 FROM {tables}.table_permissions p WHERE p.table_id=? AND p.user_id=u.id)))
+                    """).params(change.userId(), entry.publicRead(), id).query(Boolean.class).single();
+            if (!eligible) throw Problem.invalid("조회 권한이 있는 활성 사용자를 선택하세요.");
+        }
+        ddl.transaction(c -> {
+            rows.lockForRead(c, entry.name(), entry.relation());
+            var table = metadata.inspect(c, entry.name());
+            if (!table.readOnlyReason().isEmpty()) throw Problem.invalid(table.readOnlyReason());
+            var pk = table.primary().getFirst();
+            String key = change.key();
+            int changed;
+            if (remove) {
+                changed = ddl.statement("DELETE FROM {tables}.row_edit_grants WHERE table_id=? AND user_id=? AND key_type=? AND key_value=?")
+                        .params(id, change.userId(), Records.keyPrefix(pk), key).update();
+            } else {
+                key = rows.locked(c, table, key).get(pk.name());
+                ddl.statement("SELECT {tables}.attach_row_grant_triggers(CAST(? AS oid)::regclass)")
+                        .param(entry.relation()).query((r, i) -> true).single();
+                try (var st = c.createStatement()) {
+                    st.execute("SET LOCAL TIME ZONE 'UTC'");
+                }
+                String column = dialect.quote(pk.name());
+                String sql = ddl.names().sql("INSERT INTO {tables}.row_edit_grants(table_id,user_id,key_type,key_name,key_value,db_key)")
+                        + " SELECT ?,?,?,?,?,to_jsonb(" + column + ") FROM " + dialect.rows(entry.name())
+                        + " WHERE " + column + "=? ON CONFLICT DO NOTHING";
+                changed = ddl.sql().sql(sql).params(id, change.userId(), Records.keyPrefix(pk),
+                        pk.name(), key, pk.bind(key)).update();
+            }
+            if (changed > 0) {
+                var assignee = Map.of("userId", change.userId());
+                audit.record(ddl, actor.id(), id, audit.rowKey(pk.name(), key),
+                        remove ? "REVOKE_ROW_EDIT" : "GRANT_ROW_EDIT",
+                        remove ? assignee : null, remove ? null : assignee);
+            }
+            return null;
+        });
     }
 
     public void change(long id, Grant g) {

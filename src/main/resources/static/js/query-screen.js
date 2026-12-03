@@ -1,6 +1,32 @@
-import {action, byId, comma, request, showMessage} from './common.js';
+import {action, byId, comma, fillSelector, request, showMessage, showNote, tablePath} from './common.js';
 import {columnOptions} from './fields.js';
 import {createGrid, createSqlEditor} from './widgets.js';
+
+async function showColumns() {
+    const selector = byId('table-selector'), id = selector.value, list = byId('query-columns');
+    list.replaceChildren();
+    list.hidden = true;
+    showNote('columns-status', id ? '컬럼을 불러오는 중…' : '조회할 테이블이 없습니다.');
+    if (!id) return;
+    try {
+        const {metadata} = await request(tablePath(id));
+        if (selector.value !== id) return;
+        const items = metadata.columns.map(column => {
+            const item = document.createElement('li');
+            const name = document.createElement('code');
+            name.textContent = column.name;
+            const type = document.createElement('span');
+            type.textContent = column.nativeType + (column.primary ? ' · PK' : '');
+            item.append(name, type);
+            return item;
+        });
+        list.replaceChildren(...items);
+        list.hidden = !items.length;
+        showNote('columns-status', items.length ? '' : '표시할 컬럼이 없습니다.');
+    } catch (error) {
+        if (selector.value === id) showNote('columns-status', error.message);
+    }
+}
 
 export async function start() {
     const [grid, editor, tables] = await Promise.all([
@@ -11,6 +37,9 @@ export async function start() {
     ]);
     if (tables.length) editor.setValue('SELECT *\nFROM "' + tables[0].name.replaceAll('"', '""') + '";');
     else showMessage('조회할 테이블이 없습니다. 테이블 등록 또는 조회 권한을 확인하세요.');
+    fillSelector(tables.map(t => ({name: t.name, value: t.id})));
+    byId('table-selector').onchange = showColumns;
+    showColumns();
     let generation = 0;
     function editing(enabled) {
         byId('query-input').hidden=!enabled;

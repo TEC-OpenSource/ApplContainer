@@ -1,22 +1,26 @@
-# 빌드와 반입 파일 생성
+# 폐쇄망 반입 파일 준비
 
-## 1. 인터넷 구간에서 배포 파일 생성
+인터넷에 연결된 빌드 장비에서 Podman과 Python 3.9 이상을 사용합니다. 대상 서버의 CPU는 `uname -m`으로 확인합니다. x86_64는 `linux/amd64`, aarch64는 `linux/arm64`입니다.
 
-서버에서 `uname -m`으로 CPU 종류를 확인합니다. `x86_64`는 `linux/amd64`, `aarch64`는 `linux/arm64`를 선택합니다. 기본 대상은 x86_64 Linux 서버입니다.
+## DB와 WAS를 다른 서버에 설치할 때
 
-빌드 장비에 Podman과 Python 3.9 이상을 준비하고 저장소 루트에서 실행합니다. macOS에서는 Podman Machine이 실행 중이어야 합니다. 다른 CPU용 이미지를 빌드할 경우 해당 아키텍처의 실행을 지원하는 빌드 환경이 필요합니다.
+아래 명령은 `dist/`에 담당자별 tar와 SHA-256 파일을 만듭니다.
 
 ```sh
-python3 scripts/package-deploy.py --platform linux/amd64
+python3 scripts/package-deploy.py --target split --platform linux/amd64
 ```
 
-기본 산출물 경로입니다.
+| 전달 대상 | 파일명 | 포함 내용 |
+| --- | --- | --- |
+| DB 담당자 | `applcontainer-database-{버전}-linux-{아키텍처}.tar` | PostgreSQL 이미지, 계정 초기화 SQL, 백업 서비스와 복구 문서 |
+| WAS 담당자 | `applcontainer-application-{버전}-linux-{아키텍처}.tar` | 앱 이미지, 외부 PostgreSQL 연결 설정과 기동 안내 |
 
-```text
-dist/applcontainer-0.2.0-linux-amd64.tar
-dist/applcontainer-0.2.0-linux-amd64.tar.sha256
+각 패키지에는 해당 서버의 `.env.example`, `compose.yaml`, `README.txt`가 있습니다. 빌드 장비의 비밀번호, 개인 키와 업무 데이터는 포함하지 않습니다. DB와 WAS의 CPU가 다르면 `--target database`와 `--target application`으로 각 서버에 맞는 아키텍처를 지정하세요.
+
+## 한 서버에 함께 설치할 때
+
+```sh
+python3 scripts/package-deploy.py --target combined --platform linux/amd64
 ```
 
-다른 경로에 저장할 때는 `--output-dir /원하는/산출물/경로`를 지정합니다. ARM 서버에는 `--platform linux/arm64`로 생성한 tar를 사용합니다. 패키지에는 두 OCI 이미지, 이미지 ID·플랫폼 목록, 빌드 항목이 없는 Compose 파일, DB 초기화 SQL, 서버용 `.env.example`, 문서와 파일별 체크섬이 들어갑니다. 로컬 `.env`, 업무 데이터와 DB 볼륨은 반입 대상에서 제외합니다.
-
-배포 장비의 작업은 [폐쇄망 배포](../deployment/README.txt)를 참고합니다.
+통합 파일명은 `applcontainer-{버전}-linux-{아키텍처}.tar`입니다. 산출물 경로는 모든 방식에서 `--output-dir`로 변경할 수 있습니다. [설치 순서](../deployment/DEPLOYMENT.md)

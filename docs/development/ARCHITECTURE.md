@@ -30,11 +30,13 @@ Spring MVC 컨트롤러는 화면과 요청 DTO를 처리합니다. 셀 편집�
 | --- | --- |
 | `hr_data.users`, `user_attributes` | 내부 ID, 로그인·BCrypt 해시, Role, 보호·활성 상태, 외부 ID, 문자열 Key-Value 속성 |
 | `table_data.table_registry`, `table_permissions` | 물리 테이블 OID와 구조 버전, 전체·개별 조회 권한 |
-| `table_data.attribute_mappings`, `row_permissions` | 활성 속성 매핑과 v0.1에서 보존한 읽기 전용 기록 |
+| `table_data.attribute_mappings`, `row_edit_grants`, `row_permissions` | 활성 속성 매핑, 사용자와 기본 키별 수정·삭제 권한, v0.1에서 보존한 읽기 전용 기록 |
 | `table_data.import_requests` | Excel 요청 ID, 파일 SHA-256, 등록 행 수 |
 | `log_data.audit_log` | 사건 ID, 요청 ID, 작업자·Role, 테이블·행, 변경 전후 값과 결과 |
 | `log_data.table_backups`, `table_backup_rows` | 초기화 직전 메타데이터와 행 전체를 작업 ID로 연결한 백업 |
 | `log_data.flyway_schema_history` | v0.1 이후 마이그레이션 이력 |
+
+개별 행 권한은 사용자 ID, 테이블 ID, 기본 키의 이름·타입·값으로 식별합니다. 업무 테이블에 처음 행 권한을 부여하면 PostgreSQL 트리거를 설치합니다. 이후 행 삭제, 기본 키 값 변경, 테이블 초기화 시 같은 트랜잭션에서 해당 지정을 해제합니다. 애플리케이션에서 기본 키 정의를 바꿀 때도 기존 지정을 해제합니다.
 
 요청은 DB에서 활성 계정과 현재 Role을 다시 조회합니다. 조회와 데이터 변경은 정책 트랜잭션의 공유 advisory lock을 획득합니다. 관리 설정 변경과 DDL은 같은 키에 배타 잠금을 획득합니다. 먼저 승인된 작업은 완료까지 진행하며 정책 변경이 커밋된 후 시작한 요청은 새 정책을 봅니다. 사용자 계정·속성의 직접 DB 변경에도 트리거로 같은 잠금을 적용합니다. 관리자 설정은 여러 테이블을 일괄 보호하기 위해 DB당 하나의 잠금을 사용합니다. 운영자가 업무 테이블을 직접 변경하는 동안에는 WAS 쓰기를 중지합니다.
 
@@ -73,4 +75,6 @@ MySQL 적용 시에는 다음 항목을 변경하고 같은 통합 테스트로 
 
 현재 단일 WAS에서 세션과 동시 SQL 실행 수를 관리합니다. SQL 하나에 테이블 별칭을 포함해 최대 8개 소스를 허용합니다. 업무 데이터, 정책 잠금, 구조 버전과 Excel 요청 ID는 DB에 저장합니다. 로그인·거절·충돌·SQL 결과·마이그레이션은 운영 로그에서 확인합니다. SQL 원문과 바인딩 값은 운영 이벤트에 기록하지 않습니다. 사용자 속성 변경 이력에는 속성 값 대신 변경된 키를 남깁니다.
 
-외부 PostgreSQL 이관은 [배포용 안내](../deployment/README.txt)를 따릅니다. HR 동기화, Redis, 사내 SSO, No-Code UI, 등록 승인, 다른 DBMS 실행과 감사 이력 조회 UI는 이번 범위에서 제외합니다.
+외부 PostgreSQL 이관은 별도 절차를 따릅니다. [PostgreSQL 서버 이관](../deployment/SERVER-MIGRATION.txt)
+
+HR 동기화, Redis, 사내 SSO, No-Code UI, 등록 승인, 다른 DBMS 실행과 감사 이력 조회 UI는 이번 범위에서 제외합니다.

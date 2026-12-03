@@ -1,0 +1,54 @@
+SQL Query에서 JOIN 테스트
+
+준비
+
+개발용 DB에서 fixtures/join.sql을 한 번 실행합니다. 기본 DB 이름은 applcontainer입니다.
+서버를 나누어 설치했다면 DB 담당자가 DB 서버의 설치 디렉터리에서 아래 명령을 실행합니다. 통합 설치에서는 통합 패키지 디렉터리를 사용합니다. 이미 등록한 예제 행은 그대로 유지합니다.
+
+  podman compose exec -T postgres psql -U postgres -d applcontainer < fixtures/join.sql
+
+SQL Query 상단의 테이블 목록에서 두 테이블의 구조를 확인합니다.
+아래 SELECT 문을 한 번에 하나씩 실행합니다. 일반 사용자는 참조하는 테이블 모두에 조회 권한이 필요합니다.
+
+1. INNER JOIN · 담당 팀이 있는 자산 2건 (LAB-A, LAB-B)
+
+SELECT a.asset_code, t.team_name
+FROM fixture_join_assets AS a
+INNER JOIN fixture_join_teams AS t ON a.team_code = t.team_code
+ORDER BY a.asset_code;
+
+2. LEFT JOIN · 전체 자산 3건 (LAB-C의 team_name은 NULL)
+
+SELECT a.asset_code, t.team_name
+FROM fixture_join_assets AS a
+LEFT JOIN fixture_join_teams AS t ON a.team_code = t.team_code
+ORDER BY a.asset_code;
+
+3. RIGHT JOIN · 전체 팀 3건 (검증팀의 asset_code는 NULL)
+
+SELECT a.asset_code, t.team_name
+FROM fixture_join_assets AS a
+RIGHT JOIN fixture_join_teams AS t ON a.team_code = t.team_code
+ORDER BY t.team_code;
+
+4. FULL OUTER JOIN · 담당 팀이 없는 자산과 자산이 없는 팀을 포함한 4건
+
+SELECT a.asset_code, t.team_name
+FROM fixture_join_assets AS a
+FULL OUTER JOIN fixture_join_teams AS t ON a.team_code = t.team_code
+ORDER BY a.asset_code, t.team_code;
+
+5. CROSS JOIN · 자산 3건과 팀 3건의 조합 9건
+
+SELECT a.asset_code, t.team_code
+FROM fixture_join_assets AS a
+CROSS JOIN fixture_join_teams AS t
+ORDER BY a.asset_code, t.team_code;
+
+6. Self Join과 WHERE · 운영팀 산하 2개 팀 (DB팀, 검증팀)
+
+SELECT child.team_name, parent.team_name AS parent_name
+FROM fixture_join_teams AS child
+INNER JOIN fixture_join_teams AS parent ON child.parent_code = parent.team_code
+WHERE parent.team_code = 'OPS'
+ORDER BY child.team_code;

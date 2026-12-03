@@ -24,6 +24,7 @@ public class MetadataRepository {
                     "table_registry",
                     "table_permissions",
                     "row_permissions",
+                    "row_edit_grants",
                     "attribute_mappings",
                     "import_requests");
 
