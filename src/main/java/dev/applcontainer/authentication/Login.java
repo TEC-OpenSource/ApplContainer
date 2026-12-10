@@ -6,7 +6,6 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.*;
 import org.springframework.core.env.Environment;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
-import org.springframework.security.core.userdetails.*;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 
@@ -15,23 +14,6 @@ public class Login {
     @Bean
     BCryptPasswordEncoder passwords() {
         return new BCryptPasswordEncoder();
-    }
-
-    @Bean
-    UserDetailsService users(Store meta) {
-        return name ->
-                meta.statement(
-                                "SELECT username,password_hash,role FROM {users}.users WHERE"
-                                        + " username=? AND active")
-                        .param(name)
-                        .query(
-                                (r, i) ->
-                                        User.withUsername(r.getString(1))
-                                                .password(r.getString(2))
-                                                .roles(r.getString(3))
-                                                .build())
-                        .optional()
-                        .orElseThrow(() -> new UsernameNotFoundException("Unknown account"));
     }
 
     @Bean
@@ -48,7 +30,7 @@ public class Login {
                                 : env.getProperty("ADMIN_PASSWORD", "admin");
                 meta.statement(
                                 "INSERT INTO {users}.users(username,password_hash,role,main_admin)"
-                                        + " VALUES (?,?,'ADMIN',true) ON CONFLICT DO NOTHING")
+                                        + " VALUES (?,?,'ADMIN',true)" + (meta.names().mysql() ? "" : " ON CONFLICT DO NOTHING"))
                         .params(
                                 env.getProperty("ADMIN_USERNAME", "admin"),
                                 passwords.encode(password))
@@ -73,9 +55,11 @@ public class Login {
     }
 
     @Bean
-    SecurityFilterChain security(HttpSecurity http, dev.applcontainer.authorization.Access access)
+    SecurityFilterChain security(HttpSecurity http, dev.applcontainer.authorization.Access access,
+            EaiAuthentication provider, EaiClient client)
             throws Exception {
-        return http.authorizeHttpRequests(
+        return http.authenticationManager(new org.springframework.security.authentication.ProviderManager(provider))
+                .authorizeHttpRequests(
                         auth ->
                                 auth.requestMatchers(
                                                 "/login",
@@ -84,7 +68,7 @@ public class Login {
                                                 "/actuator/health/readiness",
                                                 "/error")
                                         .permitAll()
-                                        .requestMatchers("/tables", "/users", "/api/admin/**")
+                                        .requestMatchers("/tables", "/users", "/history", "/api/admin/**")
                                         .access(
                                                 (session, context) ->
                                                         new org.springframework.security
@@ -99,7 +83,18 @@ public class Login {
                                 form.loginPage("/login")
                                         .successHandler(
                                                 (req, res, a) -> {
-                                                    access.actor();
+                                                    if (a.getPrincipal() instanceof EaiAuthentication.Employee employee) {
+                                                        var session = req.getSession();
+                                                        session.setAttribute("eaiLogout", new EaiAuthentication.Logout(client, employee));
+                                                        try { access.actor(); }
+                                                        catch (dev.applcontainer.web.Problem denied) {
+                                                            session.invalidate();
+                                                            org.springframework.security.core.context.SecurityContextHolder.clearContext();
+                                                            res.sendRedirect(req.getContextPath() + "/login?error");
+                                                            return;
+                                                        }
+                                                        session.setAttribute("eaiMessage", employee.message());
+                                                    } else access.actor();
                                                     dev.applcontainer.audit.EventContext.event(
                                                             "LOGIN", "SUCCESS", 0, 0);
                                                     res.sendRedirect(req.getContextPath() + "/");
@@ -108,8 +103,10 @@ public class Login {
                                                 (req, res, e) -> {
                                                     dev.applcontainer.audit.EventContext.event(
                                                             "LOGIN", "FAILURE", 0, 0);
-                                                    res.sendRedirect(
-                                                            req.getContextPath() + "/login?error");
+                                                    if (e instanceof org.springframework.security.authentication.BadCredentialsException
+                                                            || e.getClass() == org.springframework.security.authentication.AuthenticationServiceException.class)
+                                                        req.getSession().setAttribute("loginMessage", e.getMessage());
+                                                    res.sendRedirect(req.getContextPath() + "/login?error");
                                                 })
                                         .permitAll())
                 .logout(logout -> logout.logoutSuccessUrl("/login?logout"))

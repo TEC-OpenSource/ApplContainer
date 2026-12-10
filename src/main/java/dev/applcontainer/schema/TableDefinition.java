@@ -103,7 +103,7 @@ public record TableDefinition(
                                 + " "
                                 + d.type(type)
                                 + (required ? " NOT NULL" : "")
-                                + (hasDefault ? " DEFAULT " + d.literal(value) : "");
+                                + (hasDefault ? " DEFAULT " + d.defaultValue(type,value) : "");
                 case DROP -> "DROP COLUMN " + col + " RESTRICT";
                 case RENAME -> "RENAME COLUMN " + col + " TO " + d.quote(target);
                 case TYPE ->

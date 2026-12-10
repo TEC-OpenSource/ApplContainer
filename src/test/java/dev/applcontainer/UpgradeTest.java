@@ -23,7 +23,6 @@ class UpgradeTest {
                         .withEnv("QUERY_PASSWORD", "test-query")
                         .withEnv("DDL_PASSWORD", "test-ddl")
                         .withEnv("MIGRATION_PASSWORD", "test-migration")
-                        .withEnv("BACKUP_PASSWORD", "test-backup")
                         .withCopyFileToContainer(
                                 MountableFile.forHostPath(
                                         Path.of("db/init/01-roles.sql").toAbsolutePath()),
@@ -62,7 +61,29 @@ class UpgradeTest {
                         new dev.applcontainer.database.Migrations(
                                 new dev.applcontainer.database.SchemaNames(
                                         "business", "people", "events"));
+                migration.migrate(config.target("5").load());
+                for (String name : new String[]{"row_only", "both_modes"}) {
+                    s.execute("SET ROLE app_ddl");
+                    s.execute("CREATE TABLE business." + name + "(id text PRIMARY KEY)");
+                    s.execute("SELECT business.register_table('" + name + "','business." + name + "'::regclass::oid::bigint)");
+                    s.execute("RESET ROLE");
+                }
+                s.execute("""
+                        INSERT INTO business.row_edit_grants(table_id,user_id,key_type,key_name,key_value,db_key)
+                        SELECT id,2,'TEXT','id','001','"001"'::jsonb FROM business.table_registry
+                        WHERE table_name IN ('row_only','both_modes')
+                        """);
+                s.execute("""
+                        INSERT INTO business.attribute_mappings(table_id,attribute_key,column_name,active)
+                        SELECT id,'unit','id',true FROM business.table_registry WHERE table_name='both_modes'
+                        """);
                 migration.migrate(config.target("latest").load());
+                try (var modes = s.executeQuery("SELECT table_name,edit_mode FROM business.table_registry ORDER BY table_name")) {
+                    for (String expected : new String[]{"ATTRIBUTE", "ROW", "ATTRIBUTE"}) {
+                        assertTrue(modes.next());
+                        assertEquals(expected, modes.getString("edit_mode"));
+                    }
+                }
                 migration.migrate(config.load());
                 try (var r =
                         s.executeQuery(
@@ -71,8 +92,8 @@ class UpgradeTest {
                                 (SELECT 1 FROM business.table_registry WHERE relation_id='business.upgrade_test'::regclass::oid AND NOT public_read)
                                 AND EXISTS (SELECT 1 FROM business.table_permissions WHERE user_id=2)
                                 AND EXISTS (SELECT 1 FROM business.row_permissions WHERE row_key='legacy-key')
-                                AND NOT EXISTS (SELECT 1 FROM business.attribute_mappings)
-                                AND NOT EXISTS (SELECT 1 FROM business.row_edit_grants)
+                                AND (SELECT count(*) FROM business.attribute_mappings)=1
+                                AND (SELECT count(*) FROM business.row_edit_grants)=2
                                 AND EXISTS (SELECT 1 FROM people.users WHERE username='root' AND main_admin)
                                 AND EXISTS (SELECT 1 FROM events.audit_log WHERE operation='REGISTER')
                                 """)) {

@@ -28,6 +28,7 @@ public class PermissionService {
             List<UserItem> users,
             List<Long> tableUsers,
             boolean publicRead,
+            Access.EditMode editMode,
             List<Access.Mapping> mappings,
             List<String> attributes,
             List<RowGrant> rowGrants,
@@ -69,6 +70,7 @@ public class PermissionService {
                         .query(Long.class)
                         .list(),
                 entry.publicRead(),
+                entry.editMode(),
                 access.mappings(id),
                 meta.statement(
                                 "SELECT DISTINCT attribute_key FROM {users}.user_attributes ORDER"
@@ -83,8 +85,12 @@ public class PermissionService {
     }
 
     private List<RowGrant> rowGrants(long id) {
-        return meta.statement("SELECT user_id,key_value FROM {tables}.row_edit_grants WHERE table_id=? ORDER BY user_id,key_value")
-                .param(id).query((r, i) -> new RowGrant(r.getLong(1), r.getString(2))).list();
+        return meta.statement(
+                        "SELECT user_id,key_value FROM {tables}.row_edit_grants WHERE table_id=?"
+                            + " ORDER BY user_id,key_value")
+                .param(id)
+                .query((r, i) -> new RowGrant(r.getLong(1), r.getString(2)))
+                .list();
     }
 
     public void assignRow(long id, RowChange change, boolean remove) {
@@ -92,47 +98,95 @@ public class PermissionService {
         var actor = access.actor();
         actor.requireAdmin();
         var entry = access.entry(actor, id, true);
+        if (entry.editMode() != Access.EditMode.ROW) throw Problem.conflict();
         if (change.version() != entry.version()) throw Problem.conflict();
         if (change.key() == null) throw Problem.invalid("행의 기본 키를 입력하세요.");
         if (!remove) {
-            boolean eligible = meta.statement("""
-                    SELECT EXISTS(SELECT 1 FROM {users}.users u WHERE u.id=? AND u.active AND u.role='USER'
-                      AND (? OR EXISTS (SELECT 1 FROM {tables}.table_permissions p WHERE p.table_id=? AND p.user_id=u.id)))
-                    """).params(change.userId(), entry.publicRead(), id).query(Boolean.class).single();
+            boolean eligible =
+                    meta.statement(
+                                    """
+                                    SELECT EXISTS(SELECT 1 FROM {users}.users u WHERE u.id=? AND u.active AND u.role='USER'
+                                      AND (? OR EXISTS (SELECT 1 FROM {tables}.table_permissions p WHERE p.table_id=? AND p.user_id=u.id)))
+                                    """)
+                            .params(change.userId(), entry.publicRead(), id)
+                            .query(Boolean.class)
+                            .single();
             if (!eligible) throw Problem.invalid("조회 권한이 있는 활성 사용자를 선택하세요.");
         }
-        ddl.transaction(c -> {
-            rows.lockForRead(c, entry.name(), entry.relation());
-            var table = metadata.inspect(c, entry.name());
-            if (!table.readOnlyReason().isEmpty()) throw Problem.invalid(table.readOnlyReason());
-            var pk = table.primary().getFirst();
-            String key = change.key();
-            int changed;
-            if (remove) {
-                changed = ddl.statement("DELETE FROM {tables}.row_edit_grants WHERE table_id=? AND user_id=? AND key_type=? AND key_value=?")
-                        .params(id, change.userId(), Records.keyPrefix(pk), key).update();
-            } else {
-                key = rows.locked(c, table, key).get(pk.name());
-                ddl.statement("SELECT {tables}.attach_row_grant_triggers(CAST(? AS oid)::regclass)")
-                        .param(entry.relation()).query((r, i) -> true).single();
-                try (var st = c.createStatement()) {
-                    st.execute("SET LOCAL TIME ZONE 'UTC'");
-                }
-                String column = dialect.quote(pk.name());
-                String sql = ddl.names().sql("INSERT INTO {tables}.row_edit_grants(table_id,user_id,key_type,key_name,key_value,db_key)")
-                        + " SELECT ?,?,?,?,?,to_jsonb(" + column + ") FROM " + dialect.rows(entry.name())
-                        + " WHERE " + column + "=? ON CONFLICT DO NOTHING";
-                changed = ddl.sql().sql(sql).params(id, change.userId(), Records.keyPrefix(pk),
-                        pk.name(), key, pk.bind(key)).update();
-            }
-            if (changed > 0) {
-                var assignee = Map.of("userId", change.userId());
-                audit.record(ddl, actor.id(), id, audit.rowKey(pk.name(), key),
-                        remove ? "REVOKE_ROW_EDIT" : "GRANT_ROW_EDIT",
-                        remove ? assignee : null, remove ? null : assignee);
-            }
-            return null;
-        });
+        ddl.transaction(
+                c -> {
+                    rows.lockForRead(c, entry.name(), entry.relation());
+                    var table = metadata.inspect(c, entry.name());
+                    if (!table.readOnlyReason().isEmpty())
+                        throw Problem.invalid(table.readOnlyReason());
+                    var pk = table.primary().getFirst();
+                    String key = change.key();
+                    int changed;
+                    if (remove) {
+                        changed =
+                                ddl.statement(
+                                                "DELETE FROM {tables}.row_edit_grants WHERE"
+                                                    + " table_id=? AND user_id=? AND key_type=? AND"
+                                                    + " key_value=?")
+                                        .params(id, change.userId(), Records.keyPrefix(pk), key)
+                                        .update();
+                    } else {
+                        key = rows.locked(c, table, key).get(pk.name());
+                        if (!dialect.mysql()) {
+                            ddl.statement(
+                                            "SELECT {tables}.attach_row_grant_triggers(CAST(? AS"
+                                                    + " oid)::regclass)")
+                                    .param(entry.relation())
+                                    .query((r, i) -> true)
+                                    .single();
+                            try (var st = c.createStatement()) {
+                                st.execute("SET LOCAL TIME ZONE 'UTC'");
+                            }
+                        }
+                        String column = dialect.quote(pk.name());
+                        String sql =
+                                ddl.names()
+                                                .sql(
+                                                        "INSERT INTO"
+                                                            + " {tables}.row_edit_grants(table_id,user_id,key_type,key_name,key_value,db_key)")
+                                        + " SELECT ?,?,?,?,?,"
+                                        + (dialect.mysql()
+                                                ? "CAST(" + column + " AS BINARY)"
+                                                : "to_jsonb(" + column + ")")
+                                        + " FROM "
+                                        + dialect.rows(entry.name())
+                                        + " WHERE "
+                                        + column
+                                        + "=?"
+                                        + (dialect.mysql()
+                                                ? " ON DUPLICATE KEY UPDATE"
+                                                        + " key_name=row_edit_grants.key_name"
+                                                : " ON CONFLICT DO NOTHING");
+                        changed =
+                                ddl.sql()
+                                        .sql(sql)
+                                        .params(
+                                                id,
+                                                change.userId(),
+                                                Records.keyPrefix(pk),
+                                                pk.name(),
+                                                key,
+                                                pk.bind(key))
+                                        .update();
+                    }
+                    if (changed > 0) {
+                        var assignee = Map.of("userId", change.userId());
+                        audit.record(
+                                ddl,
+                                actor.id(),
+                                id,
+                                audit.rowKey(pk.name(), key),
+                                remove ? "REVOKE_ROW_EDIT" : "GRANT_ROW_EDIT",
+                                remove ? assignee : null,
+                                remove ? null : assignee);
+                    }
+                    return null;
+                });
     }
 
     public void change(long id, Grant g) {
@@ -144,7 +198,10 @@ public class PermissionService {
         String sql =
                 g.enabled()
                         ? "INSERT INTO {tables}.table_permissions(table_id,user_id) VALUES (?,?)"
-                                + " ON CONFLICT DO NOTHING"
+                                + (dialect.mysql()
+                                        ? " ON DUPLICATE KEY UPDATE"
+                                              + " user_id=table_permissions.user_id"
+                                        : " ON CONFLICT DO NOTHING")
                         : "DELETE FROM {tables}.table_permissions WHERE table_id=? AND user_id=?";
         meta.statement(sql).params(id, g.userId()).update();
         audit.record(
@@ -175,11 +232,28 @@ public class PermissionService {
                 Map.of("publicRead", enabled));
     }
 
+    public record ModeChange(Access.EditMode previous, Access.EditMode mode) {}
+
+    public void editMode(long id, ModeChange change) {
+        access.fence(true);
+        var actor = access.actor();
+        actor.requireAdmin();
+        var entry = access.entry(actor, id, true);
+        if (change.mode() == null) throw Problem.invalid("수정·삭제 권한 방식을 선택하세요.");
+        if (change.previous() != entry.editMode()) throw Problem.conflict();
+        if (change.mode() == entry.editMode()) return;
+        meta.statement("UPDATE {tables}.table_registry SET edit_mode=? WHERE id=?")
+                .params(change.mode().name(), id).update();
+        audit.record(meta, actor.id(), id, null, "EDIT_POLICY",
+                Map.of("mode", entry.editMode()), Map.of("mode", change.mode()));
+    }
+
     public void mapping(long id, Access.Mapping m, boolean remove) {
         access.fence(true);
         var actor = access.actor();
         actor.requireAdmin();
         var entry = access.entry(actor, id, true);
+        if (entry.editMode() != Access.EditMode.ATTRIBUTE) throw Problem.conflict();
         var old =
                 access.mappings(id).stream()
                         .filter(
@@ -206,9 +280,19 @@ public class PermissionService {
             meta.statement(
                             """
                             INSERT INTO {tables}.attribute_mappings(table_id,attribute_key,column_name,active) VALUES (?,?,?,?)
-                            ON CONFLICT (table_id,attribute_key,column_name) DO UPDATE SET active=excluded.active,updated_at=now()
-                            """)
-                    .params(id, m.attribute(), m.column(), m.active())
+                            """
+                                    + (dialect.mysql()
+                                            ? " ON DUPLICATE KEY UPDATE"
+                                                    + " active=?,updated_at=CURRENT_TIMESTAMP(6)"
+                                            : " ON CONFLICT (table_id,attribute_key,column_name) DO"
+                                                    + " UPDATE SET"
+                                                    + " active=excluded.active,updated_at=now()"))
+                    .params(
+                            dialect.mysql()
+                                    ? new Object[] {
+                                        id, m.attribute(), m.column(), m.active(), m.active()
+                                    }
+                                    : new Object[] {id, m.attribute(), m.column(), m.active()})
                     .update();
         }
         audit.record(

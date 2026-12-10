@@ -4,9 +4,11 @@
 
 ```text
 Containerfile, compose.yaml         애플리케이션과 PostgreSQL 실행
+compose.mysql*.yaml                 MySQL 통합·DB 전용·WAS 전용 소스 설치
 .mvn/wrapper, mvnw, mvnw.cmd       Maven 배포판과 체크섬
-db/init/                            최초 DB 계정 및 스키마 생성
-fixtures/                           선택적으로 적용하는 합성 데이터
+db/init/, db/mysql/                 PostgreSQL 및 MySQL 계정과 DB 초기화
+example/                            화면에서 사용할 테이블 생성문, CSV, 조회 예제
+example/fixtures/                   개발 DB에 직접 적용하는 테스트 데이터
 frontend/build.xml                  로컬 브라우저 라이브러리 패키징
 src/main/java/dev/applcontainer/
   authentication, authorization     로그인, 초기 계정, 테이블·행 권한
@@ -17,7 +19,7 @@ src/main/java/dev/applcontainer/
   audit, database                   감사 기록, 연결 풀, JDBC 타입과 방언
   web                               페이지 및 JSON API, 오류 응답
 src/main/resources/
-  db/migration/postgresql/          Flyway 시스템 스키마
+  db/migration/postgresql/, mysql/  DB별 Flyway 마이그레이션
   templates/, static/               Thymeleaf, 화면별 JS 모듈, 공통 CSS
 src/test/java/                      JUnit 단위·HTTP 통합 테스트
 ```
@@ -26,15 +28,20 @@ Spring MVC 컨트롤러는 화면과 요청 DTO를 처리합니다. 셀 편집�
 
 ### 데이터베이스
 
+아래 표는 PostgreSQL 구성입니다. MySQL은 업무 테이블과 권한 테이블을 서로 다른 DB에 저장합니다. [MySQL 구성](../deployment/MYSQL.md)
+
 | 영역 | 저장 정보 |
 | --- | --- |
 | `hr_data.users`, `user_attributes` | 내부 ID, 로그인·BCrypt 해시, Role, 보호·활성 상태, 외부 ID, 문자열 Key-Value 속성 |
-| `table_data.table_registry`, `table_permissions` | 물리 테이블 OID와 구조 버전, 전체·개별 조회 권한 |
+| `table_data.table_registry`, `table_permissions` | 물리 테이블 OID와 구조 버전, 전체·개별 조회 권한, 수정·삭제 권한 방식 |
 | `table_data.attribute_mappings`, `row_edit_grants`, `row_permissions` | 활성 속성 매핑, 사용자와 기본 키별 수정·삭제 권한, v0.1에서 보존한 읽기 전용 기록 |
 | `table_data.import_requests` | Excel 요청 ID, 파일 SHA-256, 등록 행 수 |
 | `log_data.audit_log` | 사건 ID, 요청 ID, 작업자·Role, 테이블·행, 변경 전후 값과 결과 |
-| `log_data.table_backups`, `table_backup_rows` | 초기화 직전 메타데이터와 행 전체를 작업 ID로 연결한 백업 |
+| `log_data.update_undo` | 사용자·테이블별 최근 UPDATE의 작업 ID, 검증용 해시와 행 식별 정보 |
+| `log_data.bulk_update_previews` | 사용자·테이블별 최근 일괄 UPDATE 확인 ID와 검증용 해시 |
 | `log_data.flyway_schema_history` | v0.1 이후 마이그레이션 이력 |
+
+기존 DB에 V6을 적용하면 개별 행 지정만 있던 테이블은 특정 행 지정 방식을 유지합니다. 두 설정이 함께 있거나 설정이 없는 테이블은 사용자 속성 매핑을 적용합니다. 선택하지 않은 방식의 설정도 보관합니다.
 
 개별 행 권한은 사용자 ID, 테이블 ID, 기본 키의 이름·타입·값으로 식별합니다. 업무 테이블에 처음 행 권한을 부여하면 PostgreSQL 트리거를 설치합니다. 이후 행 삭제, 기본 키 값 변경, 테이블 초기화 시 같은 트랜잭션에서 해당 지정을 해제합니다. 애플리케이션에서 기본 키 정의를 바꿀 때도 기존 지정을 해제합니다.
 
@@ -42,17 +49,18 @@ Spring MVC 컨트롤러는 화면과 요청 DTO를 처리합니다. 셀 편집�
 
 CRUD는 별도의 CRUD 연결에서 행을 잠그고 현재 값 전체, 조회 당시 SHA-256, 요청의 구조 버전을 확인합니다. 수정·삭제와 감사 기록은 같은 트랜잭션입니다. PostgreSQL 잠금 대기는 5초로 제한하며 데드락과 오래된 행·구조는 HTTP 409로 응답합니다. SQL 조회는 실행이 끝날 때까지 정책 공유 잠금을 유지합니다. Excel 등록은 같은 DB에서 요청 ID를 선점하고 모든 행과 감사 기록을 함께 커밋합니다.
 
-구조 변경은 같은 연결의 세이브포인트에서 빈 복제 테이블로 미리보기를 생성한 뒤 되돌립니다. 실제 적용 시 구조 버전과 건수, 매핑, 구조 정의를 다시 대조합니다. 초기화가 필요하면 대상 이름을 확인하고 배타 테이블 잠금 아래 행을 백업합니다. 백업 건수를 확인한 뒤 TRUNCATE RESTRICT, ALTER, 매핑 비활성화, 메타데이터 버전 증가와 감사 기록을 한 트랜잭션에서 수행합니다. 외래키 등 복제되지 않는 의존 관계는 실제 적용 단계에서 PostgreSQL이 검사합니다.
+구조 변경은 같은 연결의 세이브포인트에서 빈 복제 테이블로 미리보기를 생성한 뒤 되돌립니다. 실제 적용 시 구조 버전과 건수, 매핑, 구조 정의를 다시 대조합니다. 초기화가 필요하면 대상 이름을 확인하고 배타 잠금을 획득한 뒤 TRUNCATE RESTRICT, ALTER, 매핑 비활성화, 메타데이터 버전 증가와 감사 기록을 한 트랜잭션에서 수행합니다. 외래키 등 복제되지 않는 의존 관계는 실제 적용 단계에서 PostgreSQL이 검사합니다.
+
+Data Editor에서 수정할 때 서버는 바뀐 컬럼의 이전 값과 작업 ID를 해당 화면에 반환합니다. 화면은 이 정보를 메모리에만 보관합니다. DB에는 사용자·테이블별로 작업 ID와 요청을 검증할 해시, 행을 대조할 값만 남깁니다. 되돌리기는 현재 권한과 기본 키로 잠근 행을 다시 검사합니다. PostgreSQL은 행의 xmin과 ctid를 비교하고, MySQL은 UPDATE·DELETE 트리거로 해당 행의 되돌리기 자격을 만료시킵니다. 한 행과 일괄 수정 모두 원래 수정과 복원 이력을 같은 operation_id로 연결합니다. 일괄 수정에서는 대상 행 수와 기본 키 순서까지 해시로 검증합니다. 전체 요청 중 일부 행만 골라 복원할 수 없습니다. 되돌리기 요청 사용 처리, 행 변경과 감사 기록은 같은 트랜잭션에서 커밋합니다.
 
 ## SQL 실행과 보안
 
 | DB 계정 | 사용 범위 |
 | --- | --- |
-| `app_meta_user` | 로그인과 시스템 레지스트리·권한 관리 |
+| `app_meta_user` | 로그인, 시스템 레지스트리·권한 관리, 관리자 화면의 감사 이력 조회 |
 | `app_crud` | 등록된 테이블의 데이터 조작, Excel 요청 중복 검사, 감사 기록 추가 |
 | `app_query` | 등록 시 SELECT가 부여된 업무 테이블 조회. 사용자별 허용 목록은 매 요청에서 추가 검증 |
 | `app_ddl` | 업무 스키마 생성 작업, 등록 함수 실행 및 감사 기록 추가 |
-| `app_backup` | 백업 대상 스키마의 테이블과 시퀀스 읽기 |
 | `app_migration` | Flyway 시스템 스키마 마이그레이션 |
 
 각 용도에 독립된 연결을 사용합니다. 상위 네 용도는 별도 HikariCP 풀을 사용하고 Flyway는 마이그레이션 전용 계정으로 접속합니다. DB 초기화에 사용하는 PostgreSQL 슈퍼유저 비밀번호는 애플리케이션 컨테이너에 전달하지 않습니다.
@@ -64,17 +72,14 @@ CRUD는 별도의 CRUD 연결에서 행을 잠그고 현재 값 전체, 조회 �
 
 ## 이식성과 범위
 
-DB 접근은 JDBC와 `DatabaseMetaData`를 사용합니다. PostgreSQL 전용 처리는 `database`의 방언과 값 변환, DB 계정 초기화, Flyway 스크립트에 모았습니다. 시스템 관리 데이터의 중복 방지 INSERT는 PostgreSQL의 `ON CONFLICT`를 사용합니다.
-
-MySQL 적용 시에는 다음 항목을 변경하고 같은 통합 테스트로 검증해야 합니다.
-
-- 스키마·카탈로그 선택, 식별자 인용·길이, 물리 테이블의 교체 감지 및 재등록 방식을 MySQL에 맞춥니다.
-- Identity·시퀀스와 `RETURNING`을 AUTO_INCREMENT 및 JDBC 생성 키 조회로 교체합니다. 숫자·Boolean·날짜와 시간대·생성 컬럼·고유 키의 메타데이터를 다시 매핑합니다.
-- 부분 조회, 행과 테이블 잠금, 격리 수준, 읽기 전용 세션·실행 시간 제한, 중복 방지 INSERT 및 역할별 권한을 검증합니다.
-- MySQL용 마이그레이션과 초기화 스크립트를 분리합니다. DDL의 암시적 커밋을 고려해 생성 상태를 기록하고 실물 테이블·권한·레지스트리를 대조하는 복구 절차를 구현해야 합니다.
+JDBC URL로 방언과 Flyway 스크립트를 선택합니다. 테이블 정의, SQL 검증, 사용자 권한 및 감사 서비스는 공통입니다. PostgreSQL은 물리 OID, 트랜잭션 DDL과 advisory lock을 사용합니다. MySQL은 InnoDB 테이블 ID, 정책 행 잠금, JDBC 생성 키 및 원자적 테이블 이름 교체를 사용합니다. DB별 설치 계정은 배포 프로필에서 관리합니다. [MySQL 설치와 구조 변경](../deployment/MYSQL.md)
 
 현재 단일 WAS에서 세션과 동시 SQL 실행 수를 관리합니다. SQL 하나에 테이블 별칭을 포함해 최대 8개 소스를 허용합니다. 업무 데이터, 정책 잠금, 구조 버전과 Excel 요청 ID는 DB에 저장합니다. 로그인·거절·충돌·SQL 결과·마이그레이션은 운영 로그에서 확인합니다. SQL 원문과 바인딩 값은 운영 이벤트에 기록하지 않습니다. 사용자 속성 변경 이력에는 속성 값 대신 변경된 키를 남깁니다.
 
 외부 PostgreSQL 이관은 별도 절차를 따릅니다. [PostgreSQL 서버 이관](../deployment/SERVER-MIGRATION.txt)
 
-HR 동기화, Redis, 사내 SSO, No-Code UI, 등록 승인, 다른 DBMS 실행과 감사 이력 조회 UI는 이번 범위에서 제외합니다.
+IM 동기화는 외부 Oracle을 읽고 기존 정책 잠금 안에서 사용자와 속성, 감사 이력을 함께 반영합니다. EAI 인증과 로컬 관리자 인증은 같은 웹 세션을 사용합니다. 일일 동기화의 감사 이력에는 시스템 작업자 ID 0을 사용합니다.
+
+## 향후 개선
+
+SQL Query에서 한국어 질문으로 SELECT 초안을 작성하는 폐쇄망 LLM 연동을 검토합니다.

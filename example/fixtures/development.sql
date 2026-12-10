@@ -36,7 +36,7 @@ VALUES ('fixture','$2y$10$wkmAGobW7lLPRSbrkvtwMu9oqtEHANb6LFuaLlos8KDS9YnVF8xDC'
 ON CONFLICT (username) DO NOTHING;
 SELECT id AS fixture_id FROM hr_data.users WHERE username='fixture' AND role='USER' \gset
 INSERT INTO table_data.table_permissions(table_id,user_id) VALUES (:assets,:fixture_id) ON CONFLICT DO NOTHING;
-INSERT INTO hr_data.user_attributes VALUES (:fixture_id,'사번','LAB-0001'),(:fixture_id,'이름','테스트 사용자') ON CONFLICT DO NOTHING;
+INSERT INTO hr_data.user_attributes VALUES (:fixture_id,'사번','LAB-0001'),(:fixture_id,'이름','테스트 사용자'),(:fixture_id,'팀','운영팀') ON CONFLICT DO NOTHING;
 INSERT INTO table_data.attribute_mappings(table_id,attribute_key,column_name,active)
 VALUES (:assets,'사번','asset_code',true) ON CONFLICT DO NOTHING;
 COMMIT;

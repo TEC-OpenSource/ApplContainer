@@ -1,0 +1,1325 @@
+package dev.applcontainer;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.test.context.*;
+import org.testcontainers.junit.jupiter.*;
+
+import tools.jackson.databind.*;
+
+import java.net.*;
+import java.net.http.*;
+import java.sql.*;
+import java.util.*;
+import java.util.regex.Pattern;
+
+@org.springframework.context.annotation.Import({dev.applcontainer.authentication.EaiFixture.class, dev.applcontainer.im.DirectoryFixture.class})
+@org.springframework.test.context.TestPropertySource(properties = {"IM_DB_PASSWORD=directory-test",
+        "IM_SETTINGS_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="})
+abstract class DatabaseContract {
+    @org.springframework.beans.factory.annotation.Autowired dev.applcontainer.authentication.EaiFixture eai;
+
+    void enableTestEai() throws SQLException {
+        try (var c = bootstrap(); var p = c.prepareStatement("UPDATE hr_data.eai_settings SET enabled=true,endpoint=?,"
+                + "system_id='test',login_id='login',logout_id='logout' WHERE id=1")) {
+            p.setString(1,eai.url()); p.executeUpdate();
+        }
+    }
+
+    abstract Connection bootstrap() throws SQLException;
+
+    abstract void awaitRowLock() throws Exception;
+
+    abstract long fixture(String name) throws SQLException;
+
+    @LocalServerPort int port;
+    final ObjectMapper json = new ObjectMapper();
+
+    URI url(String path) {
+        return URI.create("http://127.0.0.1:" + port + path);
+    }
+
+    class Browser {
+        final HttpClient http =
+                HttpClient.newBuilder()
+                        .cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL))
+                        .build();
+        String csrf;
+
+        Browser(String name, String password) throws Exception {
+            String login = send(HttpRequest.newBuilder(url("/login")).GET().build(), 200);
+            var field = Pattern.compile("name=\"_csrf\"[^>]*value=\"([^\"]+)\"").matcher(login);
+            assertTrue(field.find(), "login CSRF field");
+            var post =
+                    HttpRequest.newBuilder(url("/login"))
+                            .header("Content-Type", "application/x-www-form-urlencoded")
+                            .POST(
+                                    HttpRequest.BodyPublishers.ofString(
+                                            "username="
+                                                    + name
+                                                    + "&password="
+                                                    + password
+                                                    + "&_csrf="
+                                                    + field.group(1)))
+                            .build();
+            send(post, 302);
+            String page = send(HttpRequest.newBuilder(url("/")).GET().build(), 200);
+            var token =
+                    Pattern.compile("name=\"csrf-token\"[^>]*content=\"([^\"]+)\"").matcher(page);
+            assertTrue(token.find(), "page CSRF token");
+            csrf = token.group(1);
+        }
+
+        String send(HttpRequest req, int status) throws Exception {
+            var res = http.send(req, HttpResponse.BodyHandlers.ofString());
+            assertEquals(
+                    status,
+                    res.statusCode(),
+                    () ->
+                            req.method()
+                                    + " "
+                                    + req.uri()
+                                    + " "
+                                    + res.body().substring(0, Math.min(250, res.body().length())));
+            return res.body();
+        }
+
+        JsonNode api(String method, String path, Object body, int expected) throws Exception {
+            var request =
+                    HttpRequest.newBuilder(url("/api" + path))
+                            .timeout(java.time.Duration.ofSeconds(15))
+                            .header("X-CSRF-TOKEN", csrf)
+                            .header("Content-Type", "application/json");
+            request.method(
+                    method,
+                    body == null
+                            ? HttpRequest.BodyPublishers.noBody()
+                            : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+            String response = send(request.build(), expected);
+            return response.isBlank() ? null : json.readTree(response);
+        }
+
+        long create(String ddl) throws Exception {
+            return api("POST", "/admin/tables", Map.of("sql", ddl), 200).get("id").longValue();
+        }
+    }
+
+    private String refusedLogin(String name, String password) throws Exception {
+        var client = HttpClient.newBuilder().cookieHandler(new CookieManager(null,CookiePolicy.ACCEPT_ALL)).build();
+        var page = client.send(HttpRequest.newBuilder(url("/login")).GET().build(),HttpResponse.BodyHandlers.ofString());
+        var csrf = Pattern.compile("name=\"_csrf\"[^>]*value=\"([^\"]+)\"").matcher(page.body());
+        assertTrue(csrf.find());
+        var result = client.send(HttpRequest.newBuilder(url("/login"))
+                .header("Content-Type","application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString("username="+name+"&password="+password+"&_csrf="+csrf.group(1)))
+                .build(),HttpResponse.BodyHandlers.discarding());
+        assertEquals(302,result.statusCode());
+        return result.headers().firstValue("location").orElseThrow();
+    }
+
+    @Test
+    void onlyMainAdministratorControlsEaiAndUnbindingNotifiesTheGateway() throws Exception {
+        var admin = new Browser("admin","admin");
+        long uid = fixture("eai_manager");
+        admin.api("PUT","/admin/users/"+uid,account(admin,uid,"ADMIN",true,Map.of()),200);
+        var employee = new Browser("eai_manager","fixture");
+        String base = "/admin/users/integrations";
+        employee.api("GET",base+"/eai",null,403);
+        employee.api("GET",base+"/im",null,403);
+        employee.api("POST",base+"/im/test",Map.of("connection",Map.of()),403);
+        employee.api("POST",base+"/im/run",Map.of("mode","FULL"),403);
+        assertTrue(refusedLogin("eai_manager","wrong").endsWith("/login?error"));
+        var config = admin.api("GET",base+"/eai",null,200);
+        var disabled = (tools.jackson.databind.node.ObjectNode)config.deepCopy();
+        disabled.put("enabled",false);
+        employee.api("PUT",base+"/eai",disabled,403);
+        admin.api("PUT",base+"/eai",disabled,200);
+        employee.api("GET","/tables",null,403);
+        assertTrue(refusedLogin("eai_manager","fixture").endsWith("/login?error"));
+        new Browser("admin","admin");
+        int before = eai.logouts("eai_manager");
+        var release = eai.holdLogoutReply("eai_manager");
+        try {
+            var logout = HttpRequest.newBuilder(url("/logout")).header("X-CSRF-TOKEN",employee.csrf)
+                    .timeout(java.time.Duration.ofSeconds(5)).POST(HttpRequest.BodyPublishers.noBody()).build();
+            var response = employee.http.send(logout,HttpResponse.BodyHandlers.discarding());
+            assertEquals(302,response.statusCode());
+            assertTrue(response.headers().firstValue("location").orElseThrow().endsWith("/login?logout"));
+            for (int i=0; i<100 && eai.logouts("eai_manager")==before; i++) Thread.sleep(20);
+            assertEquals(before+1,eai.logouts("eai_manager"));
+            employee.send(HttpRequest.newBuilder(url("/api/tables")).GET().build(),401);
+        } finally {
+            release.countDown();
+        }
+        var invalid = (tools.jackson.databind.node.ObjectNode)admin.api("GET",base+"/eai",null,200);
+        invalid.put("enabled",true).put("loginId","");
+        admin.api("PUT",base+"/eai",invalid,400);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired dev.applcontainer.im.ImSync imSync;
+
+    @Test
+    void syncUsesBoundEmployeeAndTimeFiltersAndPreservesRolesAndAudit() throws Exception {
+        var admin = new Browser("admin","admin");
+        enableTestEai();
+        String base = "/admin/users/integrations/im";
+        try (var c = bootstrap(); var sql = c.createStatement()) {
+            sql.execute("CREATE TABLE hr_data.im_fixture(emp varchar(50), label varchar(50), team varchar(12),"
+                    +"employed varchar(4),changed_at timestamp)");
+            sql.executeUpdate("INSERT INTO hr_data.im_fixture VALUES('00123','Employee','OPS','Y','2025-01-01'),"
+                    +"('00456','Second','DEV','Y','2025-01-01'),('admin','Untrusted','DEV','Y','2025-01-01')");
+            String query = "SELECT * FROM hr_data.im_fixture";
+            var config = new LinkedHashMap<String,Object>();
+            config.putAll(Map.of("host","directory.invalid","port",1521,"service","fixture","username","reader","query",query,
+                    "dailyQuery",query,"idColumn","emp","employmentColumn","employed","updatedColumn","changed_at"));
+            config.put("attributes",Map.of("사번","emp","이름","label","팀","team"));
+            config.put("time","00:00"); config.put("scheduled",true);
+            var settings = admin.api("GET",base,null,200);
+            var draft = Map.of("host","draft.invalid","port",1522,"service","preview","username","tester");
+            var saved = Map.of("host","directory.invalid","port",1521,"service","fixture","username","reader");
+            admin.api("POST",base+"/test",Map.of("connection",draft,"password","draft-only"),200);
+            admin.api("POST",base+"/test",Map.of("connection",draft,"password","wrong"),400);
+            assertEquals(settings,admin.api("GET",base,null,200));
+            config.put("scheduled",false);
+            for (var mapping : List.of(Map.of("팀","team"), Map.of("사번","label"))) {
+                config.put("attributes",mapping);
+                admin.api("PUT",base,Map.of("revision",settings.get("revision"),"config",config,"password","directory-test"),400);
+            }
+            config.put("attributes",Map.of("사번","EMP","이름","label","팀","team"));
+            config.put("scheduled",true);
+            admin.api("PUT",base,Map.of("revision",settings.get("revision"),"config",config,"password","directory-test"),200);
+            settings = admin.api("GET",base,null,200);
+            assertFalse(settings.toString().contains("directory-test"));
+            try (var r = sql.executeQuery("SELECT sealed_password FROM hr_data.im_settings WHERE id=1")) {
+                assertTrue(r.next()); assertFalse(r.getString(1).contains("directory-test"));
+            }
+            admin.api("POST",base+"/test",Map.of("connection",draft,"password","draft-only"),200);
+            admin.api("POST",base+"/test",Map.of("connection",draft,"password",""),400);
+            admin.api("POST",base+"/test",Map.of("connection",saved,"password","wrong"),400);
+            admin.api("POST",base+"/test",Map.of("connection",saved,"password",""),200);
+            assertEquals(settings,admin.api("GET",base,null,200));
+            admin.api("POST",base+"/test",null,200);
+            var single = admin.api("POST",base+"/run",Map.of("mode","SINGLE","target","00123"),200);
+            assertEquals(1,single.get("updated").asInt());
+            var employee = new Browser("00123","fixture");
+            long uid;
+            try (var r = sql.executeQuery("SELECT id FROM hr_data.users WHERE username='00123'")) {
+                assertTrue(r.next()); uid=r.getLong(1);
+            }
+            admin.api("PUT","/admin/users/"+uid,account(admin,uid,"ADMIN",true,
+                    Map.of("사번","00123","이름","Employee","팀","OPS","manual","keep")),200);
+            sql.executeUpdate("UPDATE hr_data.im_fixture SET team='SEC' WHERE emp='00123'");
+            var full = admin.api("POST",base+"/run",Map.of("mode","FULL"),200);
+            assertEquals(2,full.get("updated").asInt());
+            var list = employee.api("GET","/admin/users",null,200);
+            for (var user : list) {
+                if ("00123".equals(user.get("username").asString())) {
+                    assertEquals("SEC",user.at("/attributes/팀").asString());
+                    assertEquals("keep",user.at("/attributes/manual").asString());
+                    assertEquals("ADMIN",user.get("role").asString());
+                }
+                if (user.get("mainAdmin").asBoolean()) assertFalse(user.get("imManaged").asBoolean());
+            }
+            config.put("attributes",Map.of("사번","emp"));
+            admin.api("PUT",base,Map.of("revision",settings.get("revision"),"config",config),200);
+            settings = admin.api("GET",base,null,200);
+            assertEquals(json.valueToTree(List.of("사번")),employee.api("GET",base+"/attribute-keys",null,200));
+            admin.api("POST",base+"/run",Map.of("mode","SINGLE","target","00123"),200);
+            var attrs = admin.api("GET","/admin/users",null,200).valueStream()
+                    .filter(u -> u.get("id").asLong()==uid).findFirst().orElseThrow().get("attributes");
+            assertEquals("00123",attrs.get("사번").asString());
+            assertFalse(attrs.has("팀"));
+            assertFalse(attrs.has("이름"));
+            assertEquals("keep",attrs.get("manual").asString());
+            imSync.daily();
+            String watermark = admin.api("GET",base,null,200).get("watermark").asString();
+            assertFalse(watermark.isBlank());
+            sql.executeUpdate("UPDATE hr_data.im_settings SET last_success=NULL,last_attempt=NULL");
+            boolean mysql = c.getMetaData().getDatabaseProductName().equals("MySQL");
+            sql.executeUpdate(mysql ? "RENAME TABLE hr_data.im_fixture TO hr_data.im_unavailable"
+                    : "ALTER TABLE hr_data.im_fixture RENAME TO im_unavailable");
+            try {
+                imSync.daily();
+                var failed = admin.api("GET",base,null,200);
+                assertTrue(failed.hasNonNull("lastFailure"));
+                assertEquals(watermark,failed.get("watermark").asString());
+                imSync.daily();
+                assertEquals(failed.get("lastFailure"),admin.api("GET",base,null,200).get("lastFailure"));
+            } finally {
+                sql.executeUpdate(mysql ? "RENAME TABLE hr_data.im_unavailable TO hr_data.im_fixture"
+                        : "ALTER TABLE hr_data.im_unavailable RENAME TO im_fixture");
+            }
+            imSync.daily();
+            assertEquals(watermark,admin.api("GET",base,null,200).get("watermark").asString());
+            sql.executeUpdate("INSERT INTO hr_data.im_fixture VALUES('00123','Duplicate','SEC','Y','2025-01-01')");
+            admin.api("POST",base+"/run",Map.of("mode","FULL"),400);
+            sql.executeUpdate("DELETE FROM hr_data.im_fixture WHERE label='Duplicate'");
+            sql.executeUpdate("DELETE FROM hr_data.im_fixture WHERE emp='00456'");
+            sql.executeUpdate("UPDATE hr_data.im_fixture SET employed='N' WHERE emp='00123'");
+            assertEquals(2,admin.api("POST",base+"/run",Map.of("mode","FULL"),200).get("blocked").asInt());
+            employee.api("GET","/admin/users",null,403);
+            assertTrue(refusedLogin("00456","fixture").endsWith("/login?error"));
+            sql.executeUpdate("UPDATE hr_data.im_fixture SET employed='Y' WHERE emp='00123'");
+            admin.api("POST",base+"/run",Map.of("mode","SINGLE","target","00123"),200);
+            employee.api("GET","/admin/users",null,403);
+            new Browser("00123","fixture").api("GET","/admin/users",null,200);
+            var history = admin.api("GET","/admin/history?operation=IM_BLOCK",null,200);
+            assertTrue(history.get("events").size()>=2);
+            sql.executeUpdate("DELETE FROM hr_data.im_fixture");
+            admin.api("POST",base+"/run",Map.of("mode","FULL"),400);
+            new Browser("00123","fixture");
+            config.put("scheduled",false);
+            admin.api("PUT",base,Map.of("revision",settings.get("revision"),"config",config),200);
+        }
+    }
+
+    @Test
+    void historyUsesCurrentAdminRoleForPageListAndDetail() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long uid = fixture("history_reader");
+        var member = new Browser("history_reader", "fixture");
+        var page = HttpRequest.newBuilder(url("/history")).GET().build();
+        assertFalse(member.send(HttpRequest.newBuilder(url("/")).GET().build(), 200).contains("History Management"));
+        member.send(page, 403);
+        member.api("GET", "/admin/history", null, 403);
+        member.api("GET", "/admin/history/1", null, 403);
+        member.api("GET", "/admin/history/tables", null, 403);
+        String user = "/admin/users/" + uid;
+        admin.api("PUT", user, account(admin, uid, "ADMIN", true, Map.of()), 200);
+        assertTrue(member.send(page, 200).contains("History Management"));
+        var grants = member.api("GET", "/admin/history?operation=GRANT_ADMIN", null, 200).get("events");
+        var grant = grants.get(0);
+        assertEquals(String.valueOf(uid), grant.get("rowKey").asString());
+        String item = "/admin/history/" + grant.get("id").asString();
+        assertEquals("ADMIN", json.readTree(member.api("GET", item, null, 200)
+                .get("afterValue").asString()).get("role").asString());
+        admin.api("PUT", user, account(admin, uid, "USER", true, Map.of()), 200);
+        member.send(page, 403);
+        member.api("GET", "/admin/history", null, 403);
+        member.api("GET", item, null, 403);
+        try (var root = bootstrap(); var meta = DriverManager.getConnection(
+                root.getMetaData().getURL(), "app_meta_user", "test-meta"); var sql = meta.createStatement()) {
+            assertThrows(SQLException.class, () -> sql.executeUpdate("DELETE FROM log_data.audit_log WHERE 1=0"));
+            assertThrows(SQLException.class, () -> sql.executeUpdate("UPDATE log_data.audit_log SET result='SUCCESS' WHERE 1=0"));
+        }
+    }
+
+    @Test
+    void historyTableSearchFindsPartialAndHistoricalNames() throws Exception {
+        var admin = new Browser("admin", "admin");
+        String history = "/admin/history";
+        long table = admin.create("CREATE TABLE picker_logs(k int PRIMARY KEY)");
+        admin.create("CREATE TABLE picker_logs_archive(k int PRIMARY KEY)");
+        try (var root = bootstrap(); var insert = root.prepareStatement(
+                "INSERT INTO log_data.audit_log(actor_id,target_name,operation,result) VALUES (1,?,'CREATE_TABLE','FAILURE')")) {
+            insert.setString(1, "picker_retired");
+            insert.executeUpdate();
+        }
+        var names = admin.api("GET", history + "/tables", null, 200);
+        for (String name : List.of("picker_logs", "picker_logs_archive", "picker_retired"))
+            assertEquals(1, names.valueStream().filter(n -> n.asString().equals(name)).count());
+        var exact = admin.api("GET", history + "?table=picker_logs&operation=REGISTER", null, 200).get("events");
+        assertEquals(1, exact.size());
+        assertEquals(String.valueOf(table), exact.get(0).get("tableId").asString());
+        String partial = history + "?partialTable=true&table=";
+        assertEquals(2, admin.api("GET", partial + "KER_LOG&operation=REGISTER", null, 200).get("events").size());
+        assertEquals(1, admin.api("GET", partial + "RETIR&result=FAILURE", null, 200).get("events").size());
+        for (String literal : List.of("pick_r", "pick%25r"))
+            assertEquals(0, admin.api("GET", partial + literal, null, 200).get("events").size());
+    }
+
+    @Test
+    void historyFiltersAndPagesWithoutExposingStoredSecrets() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE history_filter(k int PRIMARY KEY, note varchar(40))");
+        String url = "/admin/history?table=history_filter";
+        String rows = "/tables/" + id + "/rows";
+        var start = java.time.Instant.now().minusSeconds(2);
+        var change = Map.of("version", 1, "values", Map.of("k", "1", "note", "<example>"));
+        admin.api("POST", rows, change, 200);
+        admin.api("POST", rows, change, 400);
+        var page = admin.api("GET", url + "&operation=INSERT&limit=1", null, 200);
+        var failed = page.at("/events/0");
+        var failedAt = java.time.Instant.parse(failed.get("occurredAt").asString());
+        assertTrue(failedAt.isAfter(start) && failedAt.isBefore(java.time.Instant.now().plusSeconds(2)));
+        assertEquals("FAILURE", failed.get("result").asString());
+        assertEquals("admin", failed.get("username").asString());
+        assertEquals("history_filter", failed.get("tableName").asString());
+        assertFalse(failed.has("beforeValue"));
+        var next = admin.api("GET", url + "&operation=INSERT&limit=1&beforeId=" + page.get("nextBeforeId").asString(), null, 200);
+        assertEquals("SUCCESS", next.at("/events/0/result").asString());
+        assertTrue(Long.parseLong(next.at("/events/0/id").asString()) < Long.parseLong(failed.get("id").asString()));
+        assertFalse(next.hasNonNull("nextBeforeId"));
+        assertEquals(1, admin.api("GET", url + "&result=FAILURE", null, 200).get("events").size());
+        assertEquals(0, admin.api("GET", url + "&operation=DELETE", null, 200).get("events").size());
+        assertEquals("<example>", json.readTree(admin.api("GET", "/admin/history/" + next.at("/events/0/id").asString(), null, 200)
+                .get("afterValue").asString()).get("note").asString());
+        admin.api("GET", "/admin/history/9223372036854775807", null, 404);
+        for (String invalid : List.of("limit=101", "limit=0", "beforeId=-1", "tableId=1", "result=UNKNOWN"))
+            admin.api("GET", url + "&" + invalid, null, 400);
+
+        try (var root = bootstrap(); var insert = root.prepareStatement(
+                "INSERT INTO log_data.audit_log(actor_id,table_id,row_key,operation,before_value,after_value)"
+                        + " VALUES (?,?,'old-secret-value','LEGACY_EVENT',?,?)")) {
+            insert.setLong(1, Long.parseLong(failed.get("actorId").asString()));
+            insert.setLong(2, id);
+            insert.setString(3, "unreadable-secret-value");
+            insert.setString(4, json.writeValueAsString(Map.of("entries", List.of(Map.of(
+                    "note", "public-value", "private_key", "old-secret-value")))));
+            insert.executeUpdate();
+        }
+        var legacyList = admin.api("GET", url + "&operation=LEGACY_EVENT", null, 200);
+        assertFalse(legacyList.toString().contains("secret-value"));
+        var legacy = legacyList.at("/events/0/id").asString();
+        var detail = admin.api("GET", "/admin/history/" + legacy, null, 200);
+        assertTrue(detail.toString().contains("public-value"));
+        assertFalse(detail.toString().contains("secret-value"));
+        assertFalse(detail.toString().contains("private_key"));
+    }
+
+    private Map<String, Object> confirmBulk(Browser user, String path, String sql) throws Exception {
+        var bulk = user.api("POST", path + "/preview", Map.of("version", 1, "sql", sql), 200).get("bulk");
+        return Map.of("version", 1, "sql", sql, "confirmation", bulk.get("confirmation").asString());
+    }
+
+    @Test
+    void conditionalUpdatePreviewsAndCommits990RowsWithLinkedAudit() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE bulk_assets (id int PRIMARY KEY, team_code varchar(8), note varchar(50))");
+        try (var c = bootstrap(); var p = c.prepareStatement("INSERT INTO table_data.bulk_assets VALUES (?,?,?)")) {
+            c.setAutoCommit(false);
+            for (int i = 1; i <= 991; i++) {
+                p.setInt(1, i);
+                p.setString(2, i == 991 ? "DEV" : "OPS");
+                p.setString(3, "untouched");
+                p.addBatch();
+            }
+            p.executeBatch();
+            c.commit();
+        }
+        String path = "/tables/" + id + "/rows/sql";
+        String sql = "UPDATE bulk_assets SET team_code='OOPS' WHERE team_code='OPS';";
+        var bulk = admin.api("POST", path + "/preview", Map.of("version", 1, "sql", sql), 200).get("bulk");
+        assertEquals(990, bulk.get("count").asInt());
+        assertEquals(990, bulk.get("rows").size());
+        assertEquals("1", bulk.at("/rows/0/id").asString());
+        assertEquals("990", bulk.at("/rows/989/id").asString());
+        assertEquals("OPS", bulk.at("/rows/989/team_code").asString());
+        assertFalse(bulk.at("/rows/0").has("note"));
+        assertEquals("OOPS", bulk.at("/values/team_code").asString());
+        String token = bulk.get("confirmation").asString();
+        var apply = Map.of("version", 1, "sql", sql, "confirmation", token);
+        admin.api("POST", path + "/apply", Map.of("version", 1, "sql", sql.replace("OOPS", "NO"), "confirmation", token), 409);
+        var result = admin.api("POST", path + "/apply", apply, 200);
+        assertEquals(990, result.get("count").asInt());
+        admin.api("POST", path + "/apply", apply, 409);
+        var empty = admin.api("POST", path + "/preview", Map.of("version", 1, "sql", sql), 200).get("bulk");
+        assertEquals(0, empty.get("count").asInt());
+        assertFalse(empty.hasNonNull("confirmation"));
+        try (var c = bootstrap(); var check = c.createStatement()) {
+            try (var r = check.executeQuery("SELECT team_code,count(*) FROM table_data.bulk_assets GROUP BY team_code ORDER BY team_code")) {
+                assertTrue(r.next()); assertEquals("DEV", r.getString(1)); assertEquals(1, r.getInt(2));
+                assertTrue(r.next()); assertEquals("OOPS", r.getString(1)); assertEquals(990, r.getInt(2));
+                assertFalse(r.next());
+            }
+            try (var p = c.prepareStatement("SELECT operation,count(*) FROM log_data.audit_log"
+                    + " WHERE table_id=? AND CAST(operation_id AS CHAR(36))=? GROUP BY operation ORDER BY operation")) {
+                p.setLong(1, id); p.setString(2, token);
+                try (var r = p.executeQuery()) {
+                    assertTrue(r.next()); assertEquals("BULK_UPDATE", r.getString(1)); assertEquals(1, r.getInt(2));
+                    assertTrue(r.next()); assertEquals("BULK_UPDATE_ROW", r.getString(1)); assertEquals(990, r.getInt(2));
+                    assertFalse(r.next());
+                }
+            }
+            check.executeUpdate("INSERT INTO table_data.bulk_assets VALUES (992,'OOPS','late arrival')");
+            var receipt = result.get("undo");
+            assertEquals(990, admin.api("POST", path + "/undo", receipt, 200).get("count").asInt());
+            admin.api("POST", path + "/undo", receipt, 409);
+            try (var r = check.executeQuery("SELECT count(*) FROM table_data.bulk_assets WHERE team_code='OPS'")) {
+                assertTrue(r.next()); assertEquals(990, r.getInt(1));
+            }
+            try (var r = check.executeQuery("SELECT team_code FROM table_data.bulk_assets WHERE id=992")) {
+                assertTrue(r.next()); assertEquals("OOPS", r.getString(1));
+            }
+            try (var p = c.prepareStatement("SELECT operation,count(*) FROM log_data.audit_log WHERE table_id=?"
+                    + " AND CAST(operation_id AS CHAR(36))=? AND operation LIKE 'UNDO%' GROUP BY operation ORDER BY operation")) {
+                p.setLong(1, id); p.setString(2, token);
+                try (var r = p.executeQuery()) {
+                    assertTrue(r.next()); assertEquals("UNDO_BULK_UPDATE", r.getString(1)); assertEquals(1, r.getInt(2));
+                    assertTrue(r.next()); assertEquals("UNDO_BULK_UPDATE_ROW", r.getString(1)); assertEquals(990, r.getInt(2));
+                    assertFalse(r.next());
+                }
+            }
+        }
+    }
+
+    @Test
+    void conditionalUpdateRejectsChangedSelectionOrValuesAndRollsBackEveryRow() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE bulk_conflict(k int PRIMARY KEY, grp int, note varchar(20) UNIQUE)");
+        String path = "/tables/" + id + "/rows/sql", sql = "UPDATE bulk_conflict SET grp=2 WHERE grp=1";
+        try (var c = bootstrap(); var s = c.createStatement()) {
+            s.executeUpdate("INSERT INTO table_data.bulk_conflict VALUES (1,1,'one'),(2,1,'two')");
+            var stale = confirmBulk(admin, path, sql);
+            s.executeUpdate("UPDATE table_data.bulk_conflict SET note='changed' WHERE k=2");
+            admin.api("POST", path + "/apply", stale, 409);
+            var added = confirmBulk(admin, path, sql);
+            s.executeUpdate("INSERT INTO table_data.bulk_conflict VALUES (3,1,'three')");
+            admin.api("POST", path + "/apply", added, 409);
+            var removed = confirmBulk(admin, path, sql);
+            s.executeUpdate("DELETE FROM table_data.bulk_conflict WHERE k=3");
+            admin.api("POST", path + "/apply", removed, 409);
+            var duplicate = confirmBulk(admin, path, "UPDATE bulk_conflict SET note='same' WHERE grp=1");
+            admin.api("POST", path + "/apply", duplicate, 400);
+            try (var r = s.executeQuery("SELECT count(*) FROM table_data.bulk_conflict WHERE grp=1 AND note IN ('one','changed')")) {
+                assertTrue(r.next()); assertEquals(2, r.getInt(1));
+            }
+            try (var p = c.prepareStatement("SELECT count(*) FROM log_data.audit_log WHERE table_id=? AND operation='BULK_UPDATE_ROW'")) {
+                p.setLong(1, id);
+                try (var r = p.executeQuery()) { assertTrue(r.next()); assertEquals(0, r.getInt(1)); }
+            }
+            var retry = confirmBulk(admin, path, sql);
+            s.execute("REVOKE INSERT ON log_data.audit_log FROM app_crud");
+            try {
+                admin.api("POST", path + "/apply", retry, 400);
+                try (var r = s.executeQuery("SELECT count(*) FROM table_data.bulk_conflict WHERE grp=1")) {
+                    assertTrue(r.next()); assertEquals(2, r.getInt(1));
+                }
+            } finally {
+                s.execute("GRANT INSERT ON log_data.audit_log TO app_crud");
+            }
+            assertEquals(2, admin.api("POST", path + "/apply", retry, 200).get("count").asInt());
+        }
+        for (String invalid : List.of("UPDATE bulk_conflict SET grp=2", "UPDATE bulk_conflict SET k=4 WHERE grp=1",
+                "UPDATE bulk_conflict SET grp=2 WHERE grp=1 OR grp=2", "UPDATE bulk_conflict SET grp=2 WHERE missing=1",
+                "DELETE FROM bulk_conflict WHERE grp=1"))
+            admin.api("POST", path + "/preview", Map.of("version", 1, "sql", invalid), 400);
+    }
+
+    @Test
+    void conditionalUpdateWaitsForConcurrentChangesBeforeAcceptingThePreview() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE bulk_wait(k int PRIMARY KEY, grp int, n int)");
+        String path = "/tables/" + id + "/rows/sql";
+        try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+                var c = bootstrap(); var s = c.createStatement()) {
+            s.executeUpdate("INSERT INTO table_data.bulk_wait VALUES (1,1,0),(2,1,0)");
+            var preview = confirmBulk(admin, path, "UPDATE bulk_wait SET n=1 WHERE grp=1");
+            c.setAutoCommit(false);
+            s.executeUpdate("UPDATE table_data.bulk_wait SET n=2 WHERE k=2");
+            var applying = pool.submit(() -> admin.api("POST", path + "/apply", preview, 409));
+            awaitRowLock();
+            assertFalse(applying.isDone());
+            c.commit();
+            applying.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            try (var r = s.executeQuery("SELECT n FROM table_data.bulk_wait ORDER BY k")) {
+                assertTrue(r.next()); assertEquals(0, r.getInt(1));
+                assertTrue(r.next()); assertEquals(2, r.getInt(1));
+            }
+        }
+    }
+
+    @Test
+    void conditionalUpdateNeverAppliesATruncatedPreview() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE bulk_limit(k int PRIMARY KEY, grp int)");
+        String path = "/tables/" + id + "/rows/sql";
+        try (var c = bootstrap(); var p = c.prepareStatement("INSERT INTO table_data.bulk_limit VALUES (?,1)")) {
+            c.setAutoCommit(false);
+            for (int i = 1; i <= 3000; i++) {
+                p.setInt(1, i);
+                p.addBatch();
+            }
+            p.executeBatch();
+            c.commit();
+            String sql = "UPDATE bulk_limit SET grp=2 WHERE grp=1";
+            var preview = confirmBulk(admin, path, sql);
+            p.setInt(1, 3001);
+            p.executeUpdate();
+            c.commit();
+            admin.api("POST", path + "/apply", preview, 409);
+            admin.api("POST", path + "/preview", Map.of("version", 1, "sql", sql), 400);
+            try (var s = c.createStatement(); var r = s.executeQuery("SELECT count(*) FROM table_data.bulk_limit WHERE grp=1")) {
+                assertTrue(r.next()); assertEquals(3001, r.getInt(1));
+            }
+        }
+    }
+
+    @Test
+    void conditionalUpdateRechecksEveryRowAndMappedColumnForTheCurrentUser() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long uid = fixture("bulk_member");
+        var member = new Browser("bulk_member", "fixture");
+        long id = admin.create("CREATE TABLE bulk_policy(k int PRIMARY KEY, grp int, holder varchar(16), note varchar(32))");
+        String path = "/tables/" + id + "/rows/sql", table = "/admin/tables/" + id;
+        String sql = "UPDATE bulk_policy SET note='new' WHERE grp=1";
+        var request = Map.of("version", 1, "sql", sql);
+        admin.api("PUT", "/admin/users/" + uid, account(admin, uid, "USER", true, Map.of("unit", "A")), 200);
+        admin.api("PUT", table + "/mappings", Map.of("attribute", "unit", "column", "holder", "active", true), 200);
+        try (var c = bootstrap(); var s = c.createStatement()) {
+            s.executeUpdate("INSERT INTO table_data.bulk_policy VALUES (1,1,'A','old'),(2,1,'B','old')");
+            member.api("POST", path + "/preview", request, 403);
+            admin.api("PUT", table + "/permissions", Map.of("userId", uid, "enabled", true), 204);
+            member.api("POST", path + "/preview", request, 403);
+            s.executeUpdate("UPDATE table_data.bulk_policy SET holder='A' WHERE k=2");
+            member.api("POST", path + "/preview", Map.of("version", 1, "sql", "UPDATE bulk_policy SET holder='B' WHERE grp=1"), 403);
+            var guarded = confirmBulk(member, path, sql);
+            admin.api("POST", path + "/apply", guarded, 409);
+            s.executeUpdate("UPDATE table_data.bulk_policy SET holder='B' WHERE k=2");
+            member.api("POST", path + "/apply", guarded, 403);
+            s.executeUpdate("UPDATE table_data.bulk_policy SET holder='A' WHERE k=2");
+            admin.api("PUT", table + "/permissions", Map.of("userId", uid, "enabled", false), 204);
+            member.api("POST", path + "/apply", guarded, 403);
+            try (var r = s.executeQuery("SELECT count(*) FROM table_data.bulk_policy WHERE note='old'")) {
+                assertTrue(r.next()); assertEquals(2,r.getInt(1));
+            }
+            admin.api("PUT", table + "/permissions", Map.of("userId", uid, "enabled", true), 204);
+            var fresh = confirmBulk(member, path, sql);
+            var receipt = member.api("POST", path + "/apply", fresh, 200).get("undo");
+            admin.api("POST", path + "/undo", receipt, 409);
+            admin.api("PUT", table + "/permissions", Map.of("userId", uid, "enabled", false), 204);
+            member.api("POST", path + "/undo", receipt, 403);
+            admin.api("PUT", table + "/permissions", Map.of("userId", uid, "enabled", true), 204);
+            s.executeUpdate("UPDATE table_data.bulk_policy SET holder='B' WHERE k=2");
+            member.api("POST", path + "/undo", receipt, 403);
+            try (var r = s.executeQuery("SELECT count(*) FROM table_data.bulk_policy WHERE note='new'")) {
+                assertTrue(r.next()); assertEquals(2, r.getInt(1));
+            }
+        }
+    }
+
+    @Test
+    void bulkUndoRejectsPartialReceiptsAndConcurrentChangesToTheLastRow() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE undo_batch(k int PRIMARY KEY, grp int, note varchar(12))");
+        String path = "/tables/" + id + "/rows/sql";
+        try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+                var c = bootstrap(); var s = c.createStatement()) {
+            s.executeUpdate("INSERT INTO table_data.undo_batch VALUES(1,1,NULL),(2,1,'')");
+            var apply = confirmBulk(admin, path, "UPDATE undo_batch SET note='new' WHERE grp=1");
+            var receipt = admin.api("POST", path + "/apply", apply, 200).get("undo");
+            var first = receipt.at("/rows/0");
+            admin.api("POST", path + "/undo", Map.of("version", 1, "operationId", receipt.get("operationId"),
+                    "rows", List.of(first)), 409);
+            admin.api("POST", "/tables/" + id + "/rows/undo", first, 409);
+            s.execute("REVOKE INSERT ON log_data.audit_log FROM app_crud");
+            try {
+                admin.api("POST", path + "/undo", receipt, 400);
+            } finally {
+                s.execute("GRANT INSERT ON log_data.audit_log TO app_crud");
+            }
+            admin.api("POST", path + "/undo", receipt, 200);
+            try (var r = s.executeQuery("SELECT note FROM table_data.undo_batch ORDER BY k")) {
+                assertTrue(r.next()); assertNull(r.getString(1)); assertTrue(r.next()); assertEquals("", r.getString(1));
+            }
+
+            apply = confirmBulk(admin, path, "UPDATE undo_batch SET note='new' WHERE grp=1");
+            var second = admin.api("POST", path + "/apply", apply, 200).get("undo");
+            c.setAutoCommit(false);
+            s.executeUpdate("UPDATE table_data.undo_batch SET note='other' WHERE k=2");
+            s.executeUpdate("UPDATE table_data.undo_batch SET note='new' WHERE k=2");
+            var pending = pool.submit(() -> admin.api("POST", path + "/undo", second, 409));
+            try {
+                awaitRowLock();
+            } finally {
+                c.commit();
+            }
+            assertEquals("UNDO_STALE", pending.get(10, java.util.concurrent.TimeUnit.SECONDS).get("code").asString());
+            try (var r = s.executeQuery("SELECT count(*) FROM table_data.undo_batch WHERE note='new'")) {
+                assertTrue(r.next()); assertEquals(2, r.getInt(1));
+            }
+            try (var p = c.prepareStatement("SELECT count(*) FROM log_data.audit_log WHERE CAST(operation_id AS CHAR(36))=?"
+                    + " AND operation='UNDO_BULK_UPDATE_ROW'")) {
+                p.setString(1, second.get("operationId").asString());
+                try (var r = p.executeQuery()) { assertTrue(r.next()); assertEquals(0, r.getInt(1)); }
+            }
+        }
+    }
+
+    @Test
+    void replacingOneBulkRowWithIdenticalValuesPreventsTheEntireUndo() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE bulk_replace(k int PRIMARY KEY, grp int, note varchar(12))");
+        String path = "/tables/" + id + "/rows/sql";
+        try (var c = bootstrap(); var s = c.createStatement()) {
+            s.executeUpdate("INSERT INTO table_data.bulk_replace VALUES(1,1,'a'),(2,1,'b')");
+            var apply = confirmBulk(admin, path, "UPDATE bulk_replace SET note='new' WHERE grp=1");
+            var receipt = admin.api("POST", path + "/apply", apply, 200).get("undo");
+            s.executeUpdate("DELETE FROM table_data.bulk_replace WHERE k=2");
+            admin.api("POST", path + "/undo", receipt, 409);
+            s.executeUpdate("INSERT INTO table_data.bulk_replace VALUES(2,1,'new')");
+            admin.api("POST", path + "/undo", receipt, 409);
+            try (var r = s.executeQuery("SELECT count(*) FROM table_data.bulk_replace WHERE note='new'")) {
+                assertTrue(r.next()); assertEquals(2, r.getInt(1));
+            }
+        }
+    }
+
+    @Test
+    void editorUndoRestoresTheOriginalValuesOnceAndLinksTheAudit() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE undo_audit(k int PRIMARY KEY, note varchar(32), api_token varchar(32))");
+        String rows = "/tables/" + id + "/rows";
+        admin.api("POST", rows, Map.of("version", 1, "values", Map.of("k", "1", "api_token", "private-old")), 200);
+        var preview = admin.api("POST", rows + "/sql/preview", Map.of("version", 1, "sql",
+                "UPDATE undo_audit SET note = '', api_token = 'private-new' WHERE k = 1"), 200);
+        var saved = admin.api("PATCH", rows + "?undoable=true", preview.get("change"), 200);
+        var receipt = saved.get("undo");
+        String history = "/admin/history?tableId=" + id + "&operationId=" + receipt.get("operationId").asString();
+        var single = admin.api("GET", history, null, 200).at("/events/0/id").asString();
+        assertFalse(admin.api("GET", "/admin/history/" + single, null, 200).get("hasRelated").asBoolean());
+        assertEquals("", saved.at("/values/note").asString());
+        assertTrue(receipt.at("/change/values/note").isNull());
+        var changedReceipt = (tools.jackson.databind.node.ObjectNode) receipt.deepCopy();
+        ((tools.jackson.databind.node.ObjectNode) changedReceipt.at("/change/values")).put("api_token", "fake");
+        admin.api("POST", rows + "/undo", changedReceipt, 409);
+        var restored = admin.api("POST", rows + "/undo", receipt, 200);
+        assertTrue(restored.at("/values/note").isNull());
+        assertEquals("private-old", restored.at("/values/api_token").asString());
+        assertFalse(restored.has("undo"));
+        admin.api("POST", rows + "/undo", receipt, 409);
+        var events = admin.api("GET", history, null, 200).get("events");
+        assertEquals(2, events.size());
+        assertEquals("UNDO_UPDATE", events.get(0).get("operation").asString());
+        assertEquals("UPDATE", events.get(1).get("operation").asString());
+        assertEquals(0, admin.api("GET", history.replace("tableId=" + id, "tableId=" + (id + 1)), null, 200)
+                .get("events").size());
+        var detail = admin.api("GET", "/admin/history/" + events.get(0).get("id").asString(), null, 200);
+        assertTrue(detail.get("hasRelated").asBoolean());
+        assertEquals("", json.readTree(detail.get("beforeValue").asString()).get("note").asString());
+        assertTrue(json.readTree(detail.get("afterValue").asString()).get("note").isNull());
+        assertFalse(detail.toString().contains("private-"));
+        try (var c = bootstrap(); var p = c.prepareStatement(
+                "SELECT operation,operation_id,before_value,after_value,actor_id FROM log_data.audit_log"
+                        + " WHERE table_id=? AND operation IN ('UPDATE','UNDO_UPDATE') AND result='SUCCESS' ORDER BY id")) {
+            p.setLong(1, id);
+            try (var r = p.executeQuery()) {
+                for (String action : List.of("UPDATE", "UNDO_UPDATE")) {
+                    assertTrue(r.next());
+                    assertEquals(action, r.getString(1));
+                    assertEquals(receipt.get("operationId").asString(), r.getString(2));
+                    assertTrue(r.getLong(5) > 0);
+                    for (int col : List.of(3, 4)) assertFalse(json.readTree(r.getString(col)).has("api_token"));
+                    assertEquals(action.equals("UNDO_UPDATE"), json.readTree(r.getString(4)).get("note").isNull());
+                }
+                assertFalse(r.next());
+            }
+        }
+    }
+
+    @Test
+    void editorUndoRechecksOwnershipVisibilityRowGrantAndProtectedColumns() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long uid = fixture("undo_member");
+        var member = new Browser("undo_member", "fixture");
+        long id = admin.create("CREATE TABLE undo_access(k int PRIMARY KEY, owner_code varchar(16))");
+        String rows = "/tables/" + id + "/rows", policy = "/admin/tables/" + id;
+        var original = admin.api("POST", rows, Map.of("version", 1, "values", Map.of("k", "1", "owner_code", "A")), 200);
+        admin.api("PUT", policy + "/edit-mode", Map.of("previous", "ATTRIBUTE", "mode", "ROW"), 200);
+        var grant = Map.of("userId", uid, "key", "1", "version", 1);
+        admin.api("PUT", policy + "/permissions", Map.of("userId", uid, "enabled", true), 204);
+        admin.api("PUT", policy + "/row-grants", grant, 200);
+        var receipt = member.api("PATCH", rows + "?undoable=true", patch(original, Map.of("owner_code", "B")), 200).get("undo");
+        admin.api("POST", rows + "/undo", receipt, 409);
+        admin.api("DELETE", policy + "/row-grants", grant, 200);
+        member.api("POST", rows + "/undo", receipt, 403);
+        admin.api("PUT", policy + "/row-grants", grant, 200);
+        admin.api("PUT", policy + "/permissions", Map.of("userId", uid, "enabled", false), 204);
+        member.api("POST", rows + "/undo", receipt, 403);
+        admin.api("PUT", policy + "/permissions", Map.of("userId", uid, "enabled", true), 204);
+        admin.api("PUT", "/admin/users/" + uid, account(admin, uid, "USER", true, Map.of("code", "B")), 200);
+        admin.api("PUT", policy + "/edit-mode", Map.of("previous", "ROW", "mode", "ATTRIBUTE"), 200);
+        admin.api("PUT", policy + "/mappings", Map.of("attribute", "code", "column", "owner_code", "active", true), 200);
+        member.api("POST", rows + "/undo", receipt, 403);
+        assertEquals("B", admin.api("GET", rows, null, 200).at("/rows/0/values/owner_code").asString());
+    }
+
+    @Test
+    void editorUndoRejectsInterveningWritesEvenWhenValuesMatchAgain() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE undo_changes(k int PRIMARY KEY, label varchar(20))");
+        String rows = "/tables/" + id + "/rows";
+        var first = admin.api("POST", rows, Map.of("version", 1, "values", Map.of("k", "1", "label", "A")), 200);
+        admin.api("POST", rows, Map.of("version", 1, "values", Map.of("k", "2", "label", "X")), 200);
+        var saved = admin.api("PATCH", rows + "?undoable=true", patch(first, Map.of("label", "B")), 200);
+        try (var c = bootstrap(); var sql = c.createStatement()) {
+            sql.executeUpdate("UPDATE table_data.undo_changes SET label='Y' WHERE k=2");
+            var reverted = admin.api("POST", rows + "/undo", saved.get("undo"), 200);
+            saved = admin.api("PATCH", rows + "?undoable=true", patch(reverted, Map.of("label", "B")), 200);
+            c.setAutoCommit(false);
+            sql.executeUpdate("UPDATE table_data.undo_changes SET label='C' WHERE k=1");
+            sql.executeUpdate("UPDATE table_data.undo_changes SET label='B' WHERE k=1");
+            c.commit();
+            admin.api("POST", rows + "/undo", saved.get("undo"), 409);
+            saved = admin.api("PATCH", rows + "?undoable=true", patch(saved, Map.of("label", "C")), 200);
+            sql.executeUpdate("DELETE FROM table_data.undo_changes WHERE k=1");
+            sql.executeUpdate("INSERT INTO table_data.undo_changes(k,label) VALUES (1,'C')");
+            c.commit();
+            admin.api("POST", rows + "/undo", saved.get("undo"), 409);
+            assertEquals("C", admin.api("GET", rows, null, 200).at("/rows/0/values/label").asString());
+        }
+    }
+
+    @Test
+    void editorUndoAndItsReceiptRollBackWhenAuditFails() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE undo_atomic(k int PRIMARY KEY, n int)");
+        String rows = "/tables/" + id + "/rows";
+        var original = admin.api("POST", rows, Map.of("version", 1, "values", Map.of("k", "1", "n", "7")), 200);
+        var saved = admin.api("PATCH", rows + "?undoable=true", patch(original, Map.of("n", "9")), 200);
+        try (var c = bootstrap(); var sql = c.createStatement()) {
+            sql.execute("REVOKE INSERT ON log_data.audit_log FROM app_crud");
+            try {
+                admin.api("POST", rows + "/undo", saved.get("undo"), 400);
+            } finally {
+                sql.execute("GRANT INSERT ON log_data.audit_log TO app_crud");
+            }
+        }
+        assertEquals("9", admin.api("GET", rows, null, 200).at("/rows/0/values/n").asString());
+        assertEquals("7", admin.api("POST", rows + "/undo", saved.get("undo"), 200).at("/values/n").asString());
+    }
+
+    @Test
+    void twoUndoRequestsCannotBothCommit() throws Exception {
+        var admin = new Browser("admin", "admin");
+        var second = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE undo_race(k int PRIMARY KEY, n int)");
+        String rows = "/tables/" + id + "/rows";
+        var row = admin.api("POST", rows, Map.of("version", 1, "values", Map.of("k", "1", "n", "0")), 200);
+        var receipt = admin.api("PATCH", rows + "?undoable=true", patch(row, Map.of("n", "1")), 200).get("undo");
+        var start = new java.util.concurrent.CyclicBarrier(2);
+        try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var results = List.of(admin, second).stream().map(client -> pool.submit(() -> {
+                var req = HttpRequest.newBuilder(url("/api" + rows + "/undo"))
+                        .header("X-CSRF-TOKEN", client.csrf).header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(receipt))).build();
+                start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                return client.http.send(req, HttpResponse.BodyHandlers.discarding()).statusCode();
+            })).toList();
+            var codes = new ArrayList<Integer>();
+            for (var result : results) codes.add(result.get(15, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(List.of(200, 409), codes.stream().sorted().toList());
+        }
+        assertEquals("0", admin.api("GET", rows, null, 200).at("/rows/0/values/n").asString());
+    }
+
+    @Test
+    void editorUndoWaitsForTheCurrentWriterAndRejectsItsCommittedChange() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE undo_wait(k int PRIMARY KEY, n int)");
+        String rows = "/tables/" + id + "/rows";
+        var row = admin.api("POST", rows, Map.of("version", 1, "values", Map.of("k", "1", "n", "0")), 200);
+        var receipt = admin.api("PATCH", rows + "?undoable=true", patch(row, Map.of("n", "1")), 200).get("undo");
+        try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+                var c = bootstrap(); var sql = c.createStatement()) {
+            c.setAutoCommit(false);
+            sql.executeUpdate("UPDATE table_data.undo_wait SET n=2 WHERE k=1");
+            var pending = pool.submit(() -> admin.api("POST", rows + "/undo", receipt, 409));
+            awaitRowLock();
+            c.commit();
+            assertEquals("UNDO_STALE", pending.get(10, java.util.concurrent.TimeUnit.SECONDS).get("code").asString());
+        }
+        assertEquals("2", admin.api("GET", rows, null, 200).at("/rows/0/values/n").asString());
+    }
+
+    static Map<String, Object> patch(JsonNode row, Map<String, String> values) {
+        return Map.of(
+                "version",
+                1,
+                "key",
+                row.get("key").asString(),
+                "revision",
+                row.get("revision").asString(),
+                "values",
+                values);
+    }
+
+    @Test
+    void whereFiltersRowsByTheColumnType() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long textId = admin.create("CREATE TABLE software (id VARCHAR(2) PRIMARY KEY)");
+        for (String value : List.of("aa", "dd"))
+            admin.api(
+                    "POST",
+                    "/tables/" + textId + "/rows",
+                    Map.of("version", 1, "values", Map.of("id", value)),
+                    200);
+        var match =
+                admin.api(
+                        "POST",
+                        "/query",
+                        Map.of("sql", "SELECT * FROM software WHERE id = 'dd';"),
+                        200);
+        assertEquals(1, match.get("rows").size());
+        assertEquals("dd", match.at("/rows/0/0").asString());
+
+        var pattern =
+                admin.api(
+                        "POST",
+                        "/query",
+                        Map.of("sql", "SELECT * FROM software WHERE id LIKE '%dd%'"),
+                        200);
+        assertEquals(1, pattern.get("rows").size());
+        assertEquals("dd", pattern.at("/rows/0/0").asString());
+        var missing =
+                admin.api(
+                        "POST",
+                        "/query",
+                        Map.of("sql", "SELECT * FROM software WHERE id = 'ddd'"),
+                        200);
+        assertEquals(0, missing.get("rows").size());
+
+        long numericId =
+                admin.create(
+                        "CREATE TABLE numeric_filter (id BIGINT PRIMARY KEY, amount DECIMAL(4,2))");
+        admin.api(
+                "POST",
+                "/tables/" + numericId + "/rows",
+                Map.of("version", 1, "values", Map.of("id", "42", "amount", "12.34")),
+                200);
+        var numeric =
+                admin.api(
+                        "POST",
+                        "/query",
+                        Map.of(
+                                "sql",
+                                "SELECT id FROM numeric_filter WHERE id = 42 AND amount > 12.339"),
+                        200);
+        assertEquals("42", numeric.at("/rows/0/0").asString());
+        var invalid =
+                admin.api(
+                        "POST",
+                        "/query",
+                        Map.of("sql", "SELECT * FROM numeric_filter WHERE id = 'dd'"),
+                        400);
+        assertEquals("WHERE 조건의 id 컬럼(BIGINT)에는 정수 값을 입력하세요.", invalid.get("message").asString());
+    }
+
+    Map<String, Object> account(
+            Browser admin, long id, String role, boolean active, Map<String, String> attrs)
+            throws Exception {
+        for (var user : admin.api("GET", "/admin/users", null, 200))
+            if (user.get("id").asLong() == id)
+                return Map.of(
+                        "role",
+                        role,
+                        "active",
+                        active,
+                        "attributes",
+                        attrs,
+                        "updatedAt",
+                        user.get("updatedAt").asString());
+        throw new AssertionError("No fixture user");
+    }
+
+    @Test
+    void sqlMutationsUseTheSameRowPermissionsAndRevisionAsForms() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long uid = fixture("mutation_user");
+        var user = new Browser("mutation_user", "fixture");
+        long id =
+                admin.create(
+                        "CREATE TABLE mutation_test(code varchar(64) PRIMARY KEY, holder text, note"
+                                + " text)");
+        String rows = "/tables/" + id + "/rows", preview = rows + "/sql/preview";
+        String policy = "/admin/tables/" + id;
+        var insert =
+                Map.of(
+                        "version",
+                        1,
+                        "sql",
+                        "INSERT INTO table_data.mutation_test (code, holder, note) VALUES"
+                                + " ('001','A','it''s ready');");
+        var update =
+                Map.of("version", 1, "sql", "UPDATE mutation_test SET note=NULL WHERE code='001'");
+        var delete = Map.of("version", 1, "sql", "DELETE FROM mutation_test WHERE code='001'");
+        var newRow = admin.api("POST", preview, insert, 200).get("change");
+        assertEquals(
+                "it's ready", admin.api("POST", rows, newRow, 200).at("/values/note").asString());
+        for (String invalid :
+                List.of(
+                        "DELETE FROM mutation_test",
+                        "DELETE FROM mutation_test WHERE holder='A'",
+                        "UPDATE mutation_test SET note='x' WHERE code='001'; DELETE FROM"
+                                + " mutation_test",
+                        "DELETE FROM other_table WHERE code='001'",
+                        "UPDATE mutation_test SET note=upper(note) WHERE code='001'",
+                        "DELETE FROM hr_data.users WHERE code='001'",
+                        "INSERT INTO mutation_test(code,code) VALUES ('1','2')"))
+            admin.api("POST", preview, Map.of("version", 1, "sql", invalid), 400);
+
+        user.api("POST", preview, update, 403);
+        admin.api("PUT", policy + "/permissions", Map.of("userId", uid, "enabled", true), 204);
+        user.api("POST", preview, insert, 403);
+        user.api("POST", preview, update, 403);
+        admin.api(
+                "PUT",
+                "/admin/users/" + uid,
+                account(admin, uid, "USER", true, Map.of("unit", "A")),
+                200);
+        admin.api(
+                "PUT",
+                policy + "/mappings",
+                Map.of("attribute", "unit", "column", "holder", "active", true),
+                200);
+        user.api(
+                "POST",
+                preview,
+                Map.of("version", 1, "sql", "UPDATE mutation_test SET holder='B' WHERE code='001'"),
+                403);
+        var change = user.api("POST", preview, update, 200).get("change");
+        assertTrue(user.api("PATCH", rows, change, 200).at("/values/note").isNull());
+        user.api("PATCH", rows, change, 409);
+        var removal = user.api("POST", preview, delete, 200).get("change");
+        admin.api(
+                "PUT", policy + "/edit-mode", Map.of("previous", "ATTRIBUTE", "mode", "ROW"), 200);
+        user.api("DELETE", rows, removal, 403);
+        user.api("POST", preview, delete, 403);
+        admin.api(
+                "PUT",
+                policy + "/row-grants",
+                Map.of("userId", uid, "key", "001", "version", 1),
+                200);
+        removal = user.api("POST", preview, delete, 200).get("change");
+        user.api("DELETE", rows, removal, 204);
+        assertTrue(admin.api("GET", rows, null, 200).get("rows").isEmpty());
+    }
+
+    @Test
+    void attributeColumnsAreGlobalAndKeepAccountValues() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long member = fixture("columns_member");
+        var user = new Browser("columns_member", "fixture");
+        String path = "/admin/user-attribute-columns";
+        var initial = List.of("사번", "이름", "팀");
+        var revised = List.of("팀", "사번", "직무");
+        var change = Map.of("previous", initial, "columns", revised);
+        assertEquals(json.valueToTree(initial), admin.api("GET", path, null, 200));
+        user.api("GET", path, null, 403);
+        user.api("PUT", path, change, 403);
+        admin.api("PUT", path, Map.of("previous", initial, "columns", List.of("팀")), 400);
+        assertEquals(json.valueToTree(initial), admin.api("GET", path, null, 200));
+        admin.api("PUT", path, Map.of("previous", initial, "columns", List.of("팀", "팀")), 400);
+        admin.api(
+                "PUT",
+                "/admin/users/" + member,
+                account(admin, member, "USER", true, Map.of("사번", "001")),
+                200);
+        admin.api("PUT", path, change, 200);
+        assertEquals(
+                json.valueToTree(revised),
+                new Browser("admin", "admin").api("GET", path, null, 200));
+        admin.api("PUT", path, change, 409);
+        admin.api("PUT", path, Map.of("previous", revised, "columns", initial), 200);
+        assertEquals(
+                "001",
+                admin.api("GET", "/admin/users", null, 200)
+                        .valueStream()
+                        .filter(a -> a.get("id").asLong() == member)
+                        .findFirst()
+                        .orElseThrow()
+                        .at("/attributes/사번")
+                        .asString());
+    }
+
+    @Test
+    void onlyMainAdministratorCanChangeRoles() throws Exception {
+        var main = new Browser("admin", "admin");
+        long manager = fixture("delegated_manager"), peer = fixture("delegated_peer");
+        long member = fixture("ordinary_member");
+        String users = "/admin/users/";
+        main.api("PUT", users + manager, account(main, manager, "ADMIN", true, Map.of()), 200);
+        main.api("PUT", users + peer, account(main, peer, "ADMIN", true, Map.of()), 200);
+        var delegated = new Browser("delegated_manager", "fixture");
+        delegated.api("PUT", users + member, account(main, member, "ADMIN", true, Map.of()), 403);
+        delegated.api("PUT", users + peer, account(main, peer, "USER", true, Map.of()), 403);
+        delegated.api("PUT", users + peer, account(main, peer, "ADMIN", false, Map.of()), 403);
+        delegated.api("PUT", users + manager, account(main, manager, "USER", true, Map.of()), 403);
+        delegated.api(
+                "PUT",
+                users + member,
+                account(main, member, "USER", true, Map.of("unit", "A")),
+                200);
+        main.api("PUT", users + manager, account(main, manager, "USER", true, Map.of()), 200);
+        delegated.api("GET", "/admin/users", null, 403);
+    }
+
+    @Test
+    void existingSessionUsesCurrentAccountAndAllMappings() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long uid = fixture("policyuser");
+        var user = new Browser("policyuser", "fixture");
+        long a =
+                admin.create(
+                        "CREATE TABLE policy_a (id int PRIMARY KEY, owner text, dept varchar(10),"
+                                + " note text)");
+        long b = admin.create("CREATE TABLE policy_b (id int PRIMARY KEY)");
+        String policy = "/admin/tables/" + a,
+                rows = "/tables/" + a + "/rows",
+                who = "/admin/users/" + uid;
+        admin.api(
+                "PUT",
+                who,
+                account(admin, uid, "USER", true, Map.of("code", "001", "unit", "T")),
+                200);
+        admin.api("PUT", policy + "/permissions", Map.of("userId", uid, "enabled", true), 204);
+        admin.api("PUT", policy + "/visibility", Map.of("enabled", true), 200);
+        admin.api("PUT", policy + "/visibility", Map.of("enabled", false), 200);
+        var row =
+                admin.api(
+                        "POST",
+                        rows,
+                        Map.of(
+                                "version",
+                                1,
+                                "values",
+                                Map.of("id", "1", "owner", "001", "dept", "T")),
+                        200);
+        user.api("DELETE", rows, patch(row, Map.of()), 403);
+        for (var pair : Map.of("code", "owner", "unit", "dept").entrySet())
+            admin.api(
+                    "PUT",
+                    policy + "/mappings",
+                    Map.of("attribute", pair.getKey(), "column", pair.getValue(), "active", true),
+                    200);
+        user.api("PATCH", rows, patch(row, Map.of("owner", "001")), 403);
+        row = user.api("PATCH", rows, patch(row, Map.of("note", "ok")), 200);
+        admin.api(
+                "PUT",
+                who,
+                account(admin, uid, "USER", true, Map.of("code", "1", "unit", "T")),
+                200);
+        user.api("DELETE", rows, patch(row, Map.of()), 403);
+        for (String value : List.of("", " ")) {
+            admin.api("PUT", who, account(admin, uid, "USER", true, Map.of("code", value)), 200);
+            user.api("PATCH", rows, patch(row, Map.of("note", "x")), 403);
+        }
+        for (String kind : List.of("LEFT", "RIGHT", "FULL OUTER", "INNER", "CROSS")) {
+            String sql =
+                    "SELECT x.id AS first FROM policy_a AS x "
+                            + kind
+                            + " JOIN policy_b y"
+                            + (kind.equals("CROSS") ? "" : " ON x.id=y.id");
+            user.api("POST", "/query", Map.of("sql", sql), 403);
+            admin.api("POST", "/query", Map.of("sql", sql), 200);
+        }
+        user.api(
+                "POST",
+                "/query",
+                Map.of("sql", "SELECT x.id FROM policy_a x JOIN policy_a y ON x.id=y.id"),
+                200);
+        admin.api("PUT", who, account(admin, uid, "ADMIN", true, Map.of()), 200);
+        user.api("GET", "/admin/users", null, 200);
+        user.api("GET", "/tables/" + b, null, 200);
+        long main = admin.api("GET", "/admin/users", null, 200).get(0).get("id").asLong();
+        admin.api(
+                "PUT", "/admin/users/" + main, account(admin, main, "USER", false, Map.of()), 403);
+        admin.api("PUT", who, account(admin, uid, "USER", true, Map.of()), 200);
+        user.api("GET", "/admin/users", null, 403);
+        admin.api("PUT", who, account(admin, uid, "USER", false, Map.of()), 200);
+        user.api("GET", rows, null, 403);
+    }
+
+    private JsonNode uploadCsv(Browser browser, long id, String target, String csv, int status)
+            throws Exception {
+        String body =
+                "--csv-boundary\r\nContent-Disposition: form-data; name=\"file\";"
+                        + " filename=\"sample.CSV\"\r\nContent-Type: text/csv\r\n\r\n"
+                        + csv
+                        + "\r\n--csv-boundary--\r\n";
+        var req =
+                HttpRequest.newBuilder(url("/api/admin/tables/" + id + "/excel" + target))
+                        .header("X-CSRF-TOKEN", browser.csrf)
+                        .header("Content-Type", "multipart/form-data; boundary=csv-boundary")
+                        .POST(HttpRequest.BodyPublishers.ofString(body))
+                        .build();
+        return json.readTree(browser.send(req, status));
+    }
+
+    @Test
+    void exampleFilesAndJoinPermissions() throws Exception {
+        var admin = new Browser("admin", "admin");
+        var reader = fixture("example_reader");
+        var example = java.nio.file.Path.of("example");
+        var ids = new ArrayList<Long>();
+        for (String name : List.of("sample_teams", "sample_assets")) {
+            long id = admin.create(java.nio.file.Files.readString(example.resolve(name + ".sql")));
+            ids.add(id);
+            var csv = java.nio.file.Files.readString(example.resolve(name + ".csv"));
+            assertEquals(
+                    name.equals("sample_teams") ? 4 : 3000,
+                    uploadCsv(admin, id, "?version=1&requestId=" + UUID.randomUUID(), csv, 200)
+                            .get("count")
+                            .asInt());
+        }
+        var member = new Browser("example_reader", "fixture");
+        String join =
+                "SELECT COUNT(*) FROM sample_assets a LEFT JOIN sample_teams t ON"
+                        + " a.team_code=t.team_code WHERE t.team_code IS NULL";
+        admin.api(
+                "PUT",
+                "/admin/tables/" + ids.getFirst() + "/permissions",
+                Map.of("userId", reader, "enabled", true),
+                204);
+        member.api("POST", "/query", Map.of("sql", join), 403);
+        admin.api(
+                "PUT",
+                "/admin/tables/" + ids.getLast() + "/permissions",
+                Map.of("userId", reader, "enabled", true),
+                204);
+        assertEquals(
+                "30",
+                member.api("POST", "/query", Map.of("sql", join), 200).at("/rows/0/0").asString());
+        var queries =
+                Pattern.compile("(?s)```sql\\s*(.*?)```")
+                        .matcher(java.nio.file.Files.readString(example.resolve("README.md")));
+        int total = 0;
+        while (queries.find()) {
+            var result = member.api("POST", "/query", Map.of("sql", queries.group(1)), 200);
+            assertFalse(result.get("rows").isEmpty());
+            if (total++ == 0) assertEquals("3000", result.at("/rows/0/0").asString());
+        }
+        assertEquals(6, total);
+        admin.api(
+                "PUT",
+                "/admin/tables/" + ids.getFirst() + "/permissions",
+                Map.of("userId", reader, "enabled", false),
+                204);
+        member.api("POST", "/query", Map.of("sql", join), 403);
+    }
+
+    @Test
+    void csvPreviewAndAtomicImport() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id =
+                admin.create(
+                        "CREATE TABLE csv_assets(code varchar(8) PRIMARY KEY, note varchar(100)"
+                                + " DEFAULT '기본')");
+        String csv =
+                "\uFEFFcode,note\r\n"
+                        + "001,\"가, \"\"나\"\"\r\n"
+                        + "다\"\r\n"
+                        + "002,\r\n"
+                        + "003,\"\"\r\n"
+                        + "004,#NULL\r\n"
+                        + "005,##NULL\r\n";
+        String preview = "/preview?version=1";
+        var sample = uploadCsv(admin, id, preview, csv, 200);
+        assertEquals(5, sample.get("count").asInt());
+        assertEquals("가, \"나\"\r\n다", sample.at("/sample/0/values/note").asString());
+        assertTrue(sample.get("errors").isEmpty());
+        String apply = "?version=1&requestId=" + UUID.randomUUID();
+        assertEquals(5, uploadCsv(admin, id, apply, csv, 200).get("count").asInt());
+        assertEquals(5, uploadCsv(admin, id, apply, csv, 200).get("count").asInt());
+        String broken = "code,note\n006,valid\n001,duplicate";
+        uploadCsv(admin, id, "?version=1&requestId=" + UUID.randomUUID(), broken, 400);
+        var rows = admin.api("GET", "/tables/" + id + "/rows", null, 200).get("rows");
+        assertEquals(5, rows.size());
+        assertEquals("001", rows.at("/0/values/code").asString());
+        assertEquals("기본", rows.at("/1/values/note").asString());
+        assertEquals("", rows.at("/2/values/note").asString());
+        assertTrue(rows.at("/3/values/note").isNull());
+        assertEquals("#NULL", rows.at("/4/values/note").asString());
+        assertEquals(
+                2,
+                uploadCsv(admin, id, preview, "code,note\n006,x,y", 200)
+                        .at("/errors/0/row")
+                        .asInt());
+        assertEquals(
+                1, uploadCsv(admin, id, preview, "code,\n006,x", 200).at("/errors/0/row").asInt());
+        uploadCsv(admin, id, preview, "code,note\n006,\"open", 400);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired dev.applcontainer.data.DataService data;
+
+    byte[] workbook(String... keys) throws Exception {
+        try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook();
+                var out = new java.io.ByteArrayOutputStream()) {
+            var sheet = book.createSheet();
+            sheet.createRow(0).createCell(0).setCellValue("code");
+            for (int i = 0; i < keys.length; i++)
+                sheet.createRow(i + 1).createCell(0).setCellValue(keys[i]);
+            book.write(out);
+            return out.toByteArray();
+        }
+    }
+
+    @Test
+    void workbookImportIsAtomicAndIdempotent() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE sheet_fixture(code varchar(64) PRIMARY KEY)");
+        byte[] good = workbook("0001", "0002"), bad = workbook("0003", "0001");
+        UUID request = UUID.randomUUID();
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var auth =
+                    new org.springframework.security.authentication.TestingAuthenticationToken(
+                            "admin", "", "ROLE_ADMIN");
+            java.util.concurrent.Callable<Integer> importFile =
+                    () -> {
+                        var context =
+                                org.springframework.security.core.context.SecurityContextHolder
+                                        .getContext();
+                        context.setAuthentication(auth);
+                        try {
+                            return data.importExcel(id, 1, request, good);
+                        } finally {
+                            org.springframework.security.core.context.SecurityContextHolder
+                                    .clearContext();
+                        }
+                    };
+            for (var future : pool.invokeAll(List.of(importFile, importFile)))
+                assertEquals(2, future.get());
+            org.springframework.security.core.context.SecurityContextHolder.getContext()
+                    .setAuthentication(auth);
+            try {
+                assertThrows(
+                        dev.applcontainer.web.Problem.class,
+                        () -> data.importExcel(id, 1, request, bad));
+                assertThrows(
+                        dev.applcontainer.data.ExcelRows.Invalid.class,
+                        () -> data.importExcel(id, 1, UUID.randomUUID(), bad));
+            } finally {
+                org.springframework.security.core.context.SecurityContextHolder.clearContext();
+            }
+        }
+        assertEquals(2, admin.api("GET", "/tables/" + id + "/rows", null, 200).get("rows").size());
+    }
+
+    @Test
+    void bulkPreviewValidationAndThreeThousandRows() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE bulk_preview(code varchar(12) PRIMARY KEY)");
+        var keys =
+                java.util.stream.IntStream.rangeClosed(1, 3001)
+                        .mapToObj(i -> "K" + i)
+                        .toArray(String[]::new);
+        byte[] book = workbook(keys);
+        var context = org.springframework.security.core.context.SecurityContextHolder.getContext();
+        context.setAuthentication(
+                new org.springframework.security.authentication.TestingAuthenticationToken(
+                        "admin", "", "ROLE_ADMIN"));
+        try {
+            var preview = data.previewExcel(id, 1, book);
+            assertEquals(3001, preview.count());
+            assertEquals(20, preview.sample().size());
+            assertTrue(preview.errors().isEmpty());
+            var failures = data.previewExcel(id, 1, workbook("x".repeat(13), "y".repeat(20)));
+            assertEquals(
+                    List.of(2, 3),
+                    failures.errors().stream()
+                            .map(dev.applcontainer.data.ExcelRows.Issue::row)
+                            .toList());
+            assertEquals("code", failures.errors().getFirst().column());
+            assertEquals(3001, data.importExcel(id, 1, UUID.randomUUID(), book));
+        } finally {
+            org.springframework.security.core.context.SecurityContextHolder.clearContext();
+        }
+        assertEquals(
+                "K999",
+                admin.api("GET", "/tables/" + id + "/rows?offset=3000&limit=1", null, 200)
+                        .at("/rows/0/values/code")
+                        .asString());
+    }
+}

@@ -123,3 +123,17 @@ export function columnOptions(column, index, getter) {
         ...(['INTEGER', 'DECIMAL', 'REAL'].includes(column.type) ? {comparator: numericOrder} : {})
     };
 }
+
+export function renderColumnList(list, columns) {
+    const items = columns.map(column => {
+        const item = document.createElement('li');
+        const name = document.createElement('code');
+        name.textContent = column.name;
+        const type = document.createElement('span');
+        type.textContent = column.nativeType + (column.primary ? ' · PK' : '');
+        item.append(name, type);
+        return item;
+    });
+    list.replaceChildren(...items);
+    list.hidden = !items.length;
+}

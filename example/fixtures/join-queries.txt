@@ -2,10 +2,10 @@ SQL Query에서 JOIN 테스트
 
 준비
 
-개발용 DB에서 fixtures/join.sql을 한 번 실행합니다. 기본 DB 이름은 applcontainer입니다.
+개발용 DB에서 example/fixtures/join.sql을 한 번 실행합니다. 기본 DB 이름은 applcontainer입니다.
 서버를 나누어 설치했다면 DB 담당자가 DB 서버의 설치 디렉터리에서 아래 명령을 실행합니다. 통합 설치에서는 통합 패키지 디렉터리를 사용합니다. 이미 등록한 예제 행은 그대로 유지합니다.
 
-  podman compose exec -T postgres psql -U postgres -d applcontainer < fixtures/join.sql
+  podman compose exec -T postgres psql -U postgres -d applcontainer < example/fixtures/join.sql
 
 SQL Query 상단의 테이블 목록에서 두 테이블의 구조를 확인합니다.
 아래 SELECT 문을 한 번에 하나씩 실행합니다. 일반 사용자는 참조하는 테이블 모두에 조회 권한이 필요합니다.

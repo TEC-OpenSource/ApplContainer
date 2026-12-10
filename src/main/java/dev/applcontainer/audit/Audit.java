@@ -50,9 +50,9 @@ public class Audit {
                         action,
                         safe(before),
                         safe(after),
-                        EventContext.id(),
+                        store.names().uuid(actor == 0 && EventContext.id() == null ? operationId : EventContext.id()),
                         EventContext.role(),
-                        operationId)
+                        store.names().uuid(operationId))
                 .update();
     }
 
@@ -88,7 +88,7 @@ public class Audit {
                                                 table,
                                                 tableName,
                                                 operation,
-                                                EventContext.id(),
+                                                meta.names().uuid(EventContext.id()),
                                                 EventContext.role())
                                         .update());
             } catch (org.springframework.dao.DataAccessException auditFailure) {

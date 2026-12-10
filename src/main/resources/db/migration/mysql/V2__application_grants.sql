@@ -1,0 +1,17 @@
+GRANT SELECT,INSERT ON hr_data.users TO app_meta_user;
+GRANT UPDATE(role,active,external_id,updated_at) ON hr_data.users TO app_meta_user;
+GRANT SELECT,INSERT,UPDATE,DELETE ON hr_data.user_attributes TO app_meta_user;
+GRANT SELECT,INSERT,DELETE ON hr_data.user_attribute_columns TO app_meta_user;
+GRANT SELECT,UPDATE ON app_policy.policy_lock TO app_meta_user;
+GRANT SELECT,UPDATE(public_read,edit_mode) ON app_policy.table_registry TO app_meta_user;
+GRANT SELECT,INSERT,DELETE ON app_policy.table_permissions TO app_meta_user;
+GRANT SELECT,INSERT,UPDATE,DELETE ON app_policy.attribute_mappings TO app_meta_user;
+GRANT SELECT ON app_policy.row_permissions TO app_meta_user;
+GRANT SELECT ON app_policy.row_edit_grants TO app_meta_user;
+GRANT SELECT,INSERT,UPDATE,DELETE ON app_policy.table_registry TO app_ddl;
+GRANT SELECT,INSERT,DELETE ON app_policy.row_edit_grants TO app_ddl;
+GRANT SELECT,UPDATE ON app_policy.attribute_mappings TO app_ddl;
+GRANT SELECT,INSERT ON app_policy.import_requests TO app_crud;
+GRANT INSERT ON log_data.audit_log TO app_crud,app_meta_user,app_ddl;
+GRANT UPDATE(user_id) ON app_policy.table_permissions TO app_meta_user;
+GRANT UPDATE(key_name) ON app_policy.row_edit_grants TO app_ddl;

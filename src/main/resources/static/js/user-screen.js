@@ -1,6 +1,11 @@
+import {integrations} from './user-integrations.js';
 import {action,byId,request,showMessage} from './common.js';
 
+const columnsPath = '/api/admin/user-attribute-columns';
+let columns = [];
+let mappedKeys = new Set();
 let selected;
+
 function row(values, header = false) {
     const tr = document.createElement('tr');
     for (const value of values) {
@@ -11,41 +16,93 @@ function row(values, header = false) {
     }
     return tr;
 }
-async function refresh() {
-    const users = await request('/api/admin/users');
-    const keys = [...new Set(users.flatMap(u => Object.keys(u.attributes)))].sort();
-    byId('account-head').replaceChildren(row(['ID','사용자 이름','외부 ID',...keys,'Role','상태','갱신 시각','설정'], true));
-    byId('account-list').replaceChildren(...users.map(user => {
-        const button = document.createElement('button');
-        button.textContent = '수정';
-        button.onclick = () => {
-            selected = user;
-            byId('account-title').textContent = user.username + (user.mainAdmin ? ' · 메인 관리자' : '');
-            byId('account-admin').checked = user.role === 'ADMIN';
-            byId('account-active').checked = user.active;
-            const mainAdmin = document.body.dataset.mainAdmin === 'true';
-            byId('account-admin').disabled = user.mainAdmin || !mainAdmin;
-            byId('account-active').disabled = user.mainAdmin || (!mainAdmin && user.role === 'ADMIN');
-            byId('external-id').value = user.externalId ?? '';
-            byId('account-attributes').value = JSON.stringify(user.attributes, null, 2);
-            byId('account-error').hidden = true;
-            byId('account-dialog').showModal();
-        };
-        return row([user.id,user.username,user.externalId,...keys.map(k=>user.attributes[k]),user.mainAdmin ? '메인 관리자' : user.role,
-            user.active ? '활성' : '비활성',new Date(user.updatedAt).toLocaleString('ko-KR'),button]);
+
+function openDialog(user) {
+    selected = user;
+    byId('account-settings').hidden = !user;
+    byId('attribute-settings').hidden = !!user;
+    byId('account-heading').textContent = user ? '계정 설정' : '사용자 속성 설정';
+    byId('account-title').textContent = user ? user.username + (user.mainAdmin ? ' · 메인 관리자' : '') : '전체 사용자';
+    byId('account-error').hidden = true;
+    if (user) fillAccount(user);
+    else byId('account-attributes').value = JSON.stringify(columns, null, 2);
+    byId('account-dialog').showModal();
+}
+
+function visibleAttribute(user, key) {
+    if (user.imManaged && !mappedKeys.has(key)) return '';
+    return Object.hasOwn(user.attributes,key) ? user.attributes[key] ?? '' : '';
+}
+
+function fillAccount(user) {
+    byId('account-admin').checked = user.role === 'ADMIN';
+    byId('account-active').checked = user.active;
+    const mainAdmin = document.body.dataset.mainAdmin === 'true';
+    byId('account-admin').disabled = user.mainAdmin || !mainAdmin;
+    byId('account-active').disabled = user.mainAdmin || (!mainAdmin && user.role === 'ADMIN');
+    byId('external-id').value = user.externalId ?? '';
+    byId('account-values').replaceChildren(...columns.map(key => {
+        const label = document.createElement('label');
+        label.className = 'stacked-field';
+        label.textContent = key;
+        const input = document.createElement('input');
+        input.dataset.attribute = key;
+        input.value = visibleAttribute(user,key);
+        input.disabled = user.imManaged && !mappedKeys.has(key);
+        label.append(input);
+        return label;
     }));
 }
+
+function accountButton(user) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = '수정';
+    button.setAttribute('aria-label', user.username + ' 계정 설정');
+    button.onclick = () => openDialog(user);
+    return button;
+}
+
+async function refresh() {
+    const [users, keys, mapping] = await Promise.all([request('/api/admin/users'), request(columnsPath),
+        request('/api/admin/users/integrations/im/attribute-keys')]);
+    mappedKeys = new Set(mapping);
+    columns = keys;
+    byId('account-head').replaceChildren(row([...keys,'로그인 ID','계정 상태','관리자 여부','계정 설정'], true));
+    byId('account-list').replaceChildren(...users.map(user => {
+        const values = keys.map(key => visibleAttribute(user,key));
+        const role = user.mainAdmin ? '메인 관리자' : user.role === 'ADMIN' ? '관리자' : '일반 사용자';
+        const status = !user.active ? '비활성' : user.mainAdmin ? '로컬 관리자' : !user.imManaged ? '로컬 계정' : user.imEmployed ? 'IM 재직' : 'IM 로그인 차단';
+        return row([...values,user.username,status,role,accountButton(user)]);
+    }));
+}
+
 export async function start() {
+    if (byId('open-eai')) await integrations(refresh);
     action('refresh',refresh);
+    action('edit-attributes',()=>openDialog(null));
     action('account-cancel',()=>byId('account-dialog').close());
     action('account-save',async()=>{
         const errorBox = byId('account-error');
         errorBox.hidden = true;
         try {
-            const attributes = JSON.parse(byId('account-attributes').value);
-            await request('/api/admin/users/'+selected.id,'PUT',{updatedAt:selected.updatedAt,
-                active:byId('account-active').checked,role:byId('account-admin').checked ? 'ADMIN' : 'USER',
-                externalId:byId('external-id').value || null,attributes});
+            if (selected) {
+                const attributes = new Map(Object.entries(selected.attributes));
+                for (const input of byId('account-values').querySelectorAll('input:not(:disabled)')) {
+                    const key = input.dataset.attribute;
+                    if (input.value !== (attributes.get(key) ?? '')) attributes.set(key,input.value);
+                }
+                await request('/api/admin/users/'+selected.id,'PUT',{updatedAt:selected.updatedAt,
+                    role:byId('account-admin').checked ? 'ADMIN' : 'USER', active:byId('account-active').checked,
+                    externalId:byId('external-id').value || null, attributes:Object.fromEntries(attributes)});
+            } else {
+                const keys = JSON.parse(byId('account-attributes').value);
+                if (!Array.isArray(keys) || keys.some(key => typeof key !== 'string' || !key.trim()) ||
+                        new Set(keys).size !== keys.length)
+                    throw new Error('중복 없는 속성 이름을 JSON 배열로 입력하세요.');
+                if (!keys.includes('사번')) throw new Error('공통 속성 목록에 사번을 포함하세요.');
+                await request(columnsPath,'PUT',{previous:columns, columns:keys});
+            }
         } catch (error) {
             errorBox.textContent = error instanceof SyntaxError ? '사용자 속성의 JSON 형식을 확인하세요.' : error.message;
             errorBox.hidden = false;
@@ -54,7 +111,7 @@ export async function start() {
         }
         byId('account-dialog').close();
         await refresh();
-        showMessage('사용자 정보를 저장했습니다.');
+        showMessage(selected ? '사용자 정보를 저장했습니다.' : '전체 사용자 목록에 속성 설정을 적용했습니다.');
     });
     await refresh();
 }

@@ -15,6 +15,8 @@ public class SelectParser extends Tokens {
 
     private record Field(String owner, String name) {}
 
+    private record Join(String kind, Source source, Field left, Field right) {}
+
     private record Item(Field field, String aggregate, String alias) {}
 
     private record Source(String alias, TableInfo table) {}
@@ -22,6 +24,7 @@ public class SelectParser extends Tokens {
     private final Dialect d;
     private final Function<String, TableInfo> lookup;
     private final Map<String, Source> sources = new LinkedHashMap<>();
+    private final Map<Field, String> projected = new LinkedHashMap<>();
     private final List<Object> args = new ArrayList<>();
 
     public SelectParser(String sql, Dialect d, Function<String, TableInfo> lookup) {
@@ -39,6 +42,7 @@ public class SelectParser extends Tokens {
         } while (take(","));
         expect("FROM");
         var from = new StringBuilder(source());
+        var joins = new ArrayList<Join>();
         while (at("JOIN")
                 || at("INNER")
                 || at("LEFT")
@@ -50,17 +54,38 @@ public class SelectParser extends Tokens {
             if (Set.of("LEFT", "RIGHT", "FULL").contains(kind)) take("OUTER");
             expect("JOIN");
             from.append(" ").append(kind).append(" JOIN ").append(source());
-            if (kind.equals("CROSS")) continue;
+            var joined = sources.values().stream().reduce((a, b) -> b).orElseThrow();
+            if (kind.equals("CROSS")) {
+                joins.add(new Join(kind, joined, null, null));
+                continue;
+            }
             expect("ON");
-            String left = render(field());
+            Field left = boundField();
             expect("=");
-            from.append(" ON ").append(left).append(" = ").append(render(field()));
+            Field right = boundField();
+            from.append(" ON ").append(render(left)).append(" = ").append(render(right));
+            joins.add(new Join(kind, joined, left, right));
+        }
+        String prefix = "";
+        if (d.mysql() && joins.stream().anyMatch(j -> j.kind().equals("FULL"))) {
+            prefix = fullJoins(joins);
+            from = new StringBuilder("j" + joins.size());
         }
         var selected = new ArrayList<String>();
         for (var i : items) {
+            if (!projected.isEmpty() && i.aggregate() == null && i.field().name().equals("*")) {
+                if (i.field().owner() != null) resolve(i.field());
+                for (var col : projected.entrySet())
+                    if (i.field().owner() == null || col.getKey().owner().equals(i.field().owner()))
+                        selected.add(col.getValue() + " AS " + d.quote(col.getKey().name()));
+                continue;
+            }
             String field = render(i.field());
             if (i.aggregate() != null) field = i.aggregate() + "(" + field + ")";
-            selected.add(field + (i.alias() == null ? "" : " AS " + d.quote(i.alias())));
+            String label = i.alias();
+            if (label == null && !projected.isEmpty() && i.aggregate() == null)
+                label = i.field().name();
+            selected.add(field + (label == null ? "" : " AS " + d.quote(label)));
         }
         StringBuilder sql =
                 new StringBuilder("SELECT ")
@@ -97,16 +122,75 @@ public class SelectParser extends Tokens {
             } while (take(","));
             sql.append(" ORDER BY ").append(String.join(",", fields));
         }
-        if (take("LIMIT")) {
+        boolean hasLimit = take("LIMIT");
+        if (hasLimit) {
             sql.append(" LIMIT ?");
             args.add(number(999999999));
         }
         if (take("OFFSET")) {
+            if (d.mysql() && !hasLimit) sql.append(" LIMIT 18446744073709551615");
             sql.append(" OFFSET ?");
             args.add(number(999999999));
         }
         end();
-        return new Query(sql.toString(), args);
+        return new Query(prefix + sql, args);
+    }
+
+    private Field boundField() {
+        Field f = field();
+        if (f.name().equals("*")) throw error();
+        return new Field(resolve(f).alias(), f.name());
+    }
+
+    // Each stage exposes unique column names and a non-null marker, including all-null rows.
+    private String fullJoins(List<Join> joins) {
+        var stages = new ArrayList<String>();
+        var first = sources.values().iterator().next();
+        var fields = new ArrayList<String>();
+        appendProjection(first, fields);
+        stages.add(
+                "j0 AS (SELECT 1 AS matched,"
+                        + String.join(",", fields)
+                        + " FROM "
+                        + d.rows(first.table().name())
+                        + " r)");
+        for (var join : joins) {
+            int n = stages.size();
+            fields.clear();
+            for (String col : projected.values()) fields.add("l." + col);
+            appendProjection(join.source(), fields);
+            String select =
+                    "SELECT 1 AS matched," + String.join(",", fields) + " FROM j" + (n - 1) + " l ";
+            String right = " JOIN " + d.rows(join.source().table().name()) + " r";
+            String on =
+                    join.left() == null
+                            ? ""
+                            : " ON "
+                                    + joinField(join, join.left())
+                                    + "="
+                                    + joinField(join, join.right());
+            String query =
+                    select + (join.kind().equals("FULL") ? "LEFT" : join.kind()) + right + on;
+            if (join.kind().equals("FULL"))
+                query += " UNION ALL " + select + "RIGHT" + right + on + " WHERE l.matched IS NULL";
+            stages.add("j" + n + " AS (" + query + ")");
+        }
+        projected.replaceAll((field, alias) -> "j" + joins.size() + "." + alias);
+        return "WITH " + String.join(",", stages) + " ";
+    }
+
+    private void appendProjection(Source source, List<String> fields) {
+        for (var column : source.table().columns()) {
+            String alias = "f" + projected.size();
+            projected.put(new Field(source.alias(), column.name()), alias);
+            fields.add("r." + d.quote(column.name()) + " AS " + alias);
+        }
+    }
+
+    private String joinField(Join join, Field field) {
+        return field.owner().equals(join.source().alias())
+                ? "r." + d.quote(field.name())
+                : "l." + projected.get(field);
     }
 
     private String consumeOr() {
@@ -209,6 +293,7 @@ public class SelectParser extends Tokens {
     private String render(Field f) {
         if (f.name().equals("*") && f.owner() == null) return "*";
         var source = resolve(f);
+        if (!projected.isEmpty()) return projected.get(new Field(source.alias(), f.name()));
         return d.quote(source.alias()) + "." + (f.name().equals("*") ? "*" : d.quote(f.name()));
     }
 }

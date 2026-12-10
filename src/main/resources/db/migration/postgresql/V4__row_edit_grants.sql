@@ -8,7 +8,7 @@ CREATE TABLE "${tables}".row_edit_grants (
     db_key jsonb NOT NULL,
     PRIMARY KEY (table_id,user_id,key_type,key_value)
 );
-GRANT SELECT ON "${tables}".row_edit_grants TO app_meta_user,app_backup;
+GRANT SELECT ON "${tables}".row_edit_grants TO app_meta_user;
 GRANT SELECT, INSERT, DELETE ON "${tables}".row_edit_grants TO app_ddl;
 
 -- Remove assignments in the same transaction even for writes made outside the application.

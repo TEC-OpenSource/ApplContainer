@@ -1,0 +1,5 @@
+team_code,team_name,parent_code
+OPS,운영팀,#NULL
+DB,데이터베이스팀,OPS
+APP,응용서비스팀,OPS
+QA,검증팀,OPS

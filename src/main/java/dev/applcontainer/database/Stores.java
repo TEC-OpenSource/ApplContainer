@@ -48,13 +48,25 @@ public class Stores {
         return new SchemaNames(
                 env.getProperty("DB_TABLE_SCHEMA", "table_data"),
                 env.getProperty("DB_USER_SCHEMA", "hr_data"),
-                env.getProperty("DB_LOG_SCHEMA", "log_data"));
+                env.getProperty("DB_LOG_SCHEMA", "log_data"),
+                env.getRequiredProperty("spring.flyway.url").startsWith("jdbc:mysql:"));
     }
 
     @Bean
     org.springframework.boot.flyway.autoconfigure.FlywayConfigurationCustomizer migrationSchemas(
             SchemaNames names) {
-        return config -> config.placeholders(names.placeholders());
+        return config -> {
+            config.placeholders(names.placeholders());
+            if (names.mysql())
+                config.locations("classpath:db/migration/mysql")
+                        .schemas(names.logs())
+                        .defaultSchema(names.logs());
+        };
+    }
+
+    @Bean
+    Dialect dialect(SchemaNames names) {
+        return names.mysql() ? new Mysql(names) : new Postgres(names);
     }
 
     private Store store(String role, String password, boolean readOnly) {
@@ -69,7 +81,15 @@ public class Stores {
         config.setMinimumIdle(0);
         config.setInitializationFailTimeout(-1);
         config.setReadOnly(readOnly);
-        config.setConnectionInitSql("SET search_path TO pg_catalog; SET lock_timeout TO '5s'");
+        if (schemas().mysql()) {
+            config.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
+            config.setConnectionInitSql(
+                    "SET SESSION"
+                        + " sql_mode='STRICT_ALL_TABLES,NO_BACKSLASH_ESCAPES,ANSI_QUOTES,ONLY_FULL_GROUP_BY',"
+                        + " time_zone='+00:00', innodb_lock_wait_timeout=5, lock_wait_timeout=5,"
+                        + " information_schema_stats_expiry=0");
+        } else
+            config.setConnectionInitSql("SET search_path TO pg_catalog; SET lock_timeout TO '5s'");
         return new Store(new HikariDataSource(config), schemas());
     }
 

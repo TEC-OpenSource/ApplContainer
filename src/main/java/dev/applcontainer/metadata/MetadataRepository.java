@@ -28,8 +28,17 @@ public class MetadataRepository {
                     "attribute_mappings",
                     "import_requests");
 
+    private boolean business(String name) {
+        if (name == null || SYSTEM.contains(name)) return false;
+        if (!dialect.mysql()) return true;
+        String lower = name.toLowerCase(Locale.ROOT);
+        return name.matches("[A-Za-z_][A-Za-z_0-9]*")
+                && !lower.startsWith("appl_work_")
+                && !lower.startsWith("appl_saved_");
+    }
+
     public void businessName(String name) {
-        if (name == null || SYSTEM.contains(name)) throw Problem.denied();
+        if (!business(name)) throw Problem.denied();
     }
 
     public List<String> names() {
@@ -41,12 +50,17 @@ public class MetadataRepository {
                             c.getMetaData()
                                     .getTables(
                                             dialect.catalog(c),
-                                            pattern(c, dialect.schema()),
+                                            dialect.mysql() ? null : pattern(c, dialect.schema()),
                                             "%",
                                             new String[] {"TABLE"})) {
                         while (rows.next())
-                            if (dialect.schema().equals(rows.getString("TABLE_SCHEM"))
-                                    && !SYSTEM.contains(rows.getString("TABLE_NAME")))
+                            if (dialect.schema()
+                                            .equals(
+                                                    rows.getString(
+                                                            dialect.mysql()
+                                                                    ? "TABLE_CAT"
+                                                                    : "TABLE_SCHEM"))
+                                    && business(rows.getString("TABLE_NAME")))
                                 result.add(rows.getString("TABLE_NAME"));
                     }
                     return result;
@@ -65,7 +79,7 @@ public class MetadataRepository {
     public TableInfo inspect(Connection c, String name) throws SQLException {
         long relation = dialect.relation(c, name);
         if (relation < 0) throw Problem.conflict();
-        String catalog = dialect.catalog(c), schema = dialect.schema();
+        String catalog = dialect.catalog(c), schema = dialect.mysql() ? null : dialect.schema();
         var md = c.getMetaData();
         var keys = new HashSet<String>();
         try (var r = md.getPrimaryKeys(catalog, schema, name)) {
@@ -75,14 +89,20 @@ public class MetadataRepository {
         try (var r = md.getIndexInfo(catalog, schema, name, true, false)) {
             while (r.next()) {
                 String col = r.getString("COLUMN_NAME");
-                if (col != null && r.getString("FILTER_CONDITION") == null)
+                if (col != null && (dialect.mysql() || r.getString("FILTER_CONDITION") == null))
                     indexes.computeIfAbsent(r.getString("INDEX_NAME"), ignored -> new ArrayList<>())
                             .add(col);
             }
         }
         var cols = new ArrayList<TableInfo.Column>();
-        try (var r = md.getColumns(catalog, pattern(c, schema), pattern(c, name), "%")) {
+        try (var r =
+                md.getColumns(
+                        catalog,
+                        schema == null ? null : pattern(c, schema),
+                        dialect.mysql() ? name : pattern(c, name),
+                        "%")) {
             while (r.next()) {
+                if (!name.equals(r.getString("TABLE_NAME"))) continue;
                 String col = r.getString("COLUMN_NAME"), nativeType = r.getString("TYPE_NAME");
                 int code = r.getInt("DATA_TYPE"), size = r.getInt("COLUMN_SIZE");
                 var type = Values.type(code, nativeType);
@@ -111,7 +131,7 @@ public class MetadataRepository {
         }
         cols.sort(Comparator.comparingInt(TableInfo.Column::position));
         return new TableInfo(
-                schema,
+                dialect.schema(),
                 name,
                 relation,
                 cols,

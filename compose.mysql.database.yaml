@@ -1,0 +1,11 @@
+services:
+  mysql:
+    extends:
+      file: compose.mysql.yaml
+      service: mysql
+    ports:
+      - "${DB_BIND:?Set the database server IP}:${DB_PORT:-3306}:3306"
+volumes:
+  mysql_database:
+networks:
+  application:

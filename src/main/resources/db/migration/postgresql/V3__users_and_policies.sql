@@ -42,16 +42,8 @@ CREATE TABLE "${tables}".import_requests (
     PRIMARY KEY (table_id,request_id)
 );
 ALTER TABLE "${logs}".audit_log ADD COLUMN request_id uuid, ADD COLUMN actor_role text, ADD COLUMN operation_id uuid;
-CREATE TABLE "${logs}".table_backups (
-    operation_id uuid PRIMARY KEY, table_id bigint NOT NULL, table_name text NOT NULL,
-    metadata text NOT NULL, row_count bigint NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE TABLE "${logs}".table_backup_rows (
-    operation_id uuid NOT NULL REFERENCES "${logs}".table_backups, row_data jsonb NOT NULL
-);
 GRANT USAGE ON SCHEMA "${users}","${logs}" TO app_meta_user;
 GRANT USAGE ON SCHEMA "${logs}" TO app_ddl,app_crud;
-GRANT INSERT ON "${logs}".table_backups,"${logs}".table_backup_rows TO app_ddl;
 GRANT UPDATE(role,active,external_id,updated_at) ON "${users}".users TO app_meta_user;
 GRANT SELECT,INSERT,UPDATE,DELETE ON "${users}".user_attributes,"${tables}".attribute_mappings TO app_meta_user;
 GRANT SELECT,INSERT ON "${tables}".import_requests TO app_crud;
@@ -79,13 +71,6 @@ BEGIN
 END;
 $$;
 
-GRANT USAGE ON SCHEMA "${users}","${logs}","${tables}",app_meta TO app_backup;
-GRANT SELECT ON ALL TABLES IN SCHEMA "${users}","${logs}","${tables}",app_meta TO app_backup;
-GRANT SELECT ON ALL SEQUENCES IN SCHEMA "${users}","${logs}","${tables}",app_meta TO app_backup;
-ALTER DEFAULT PRIVILEGES FOR ROLE app_ddl IN SCHEMA "${tables}" GRANT SELECT ON TABLES TO app_backup;
-ALTER DEFAULT PRIVILEGES FOR ROLE app_ddl IN SCHEMA "${tables}" GRANT SELECT ON SEQUENCES TO app_backup;
-ALTER DEFAULT PRIVILEGES FOR ROLE app_migration GRANT SELECT ON TABLES TO app_backup;
-ALTER DEFAULT PRIVILEGES FOR ROLE app_migration GRANT SELECT ON SEQUENCES TO app_backup;
 
 CREATE FUNCTION "${users}".lock_policy() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 BEGIN

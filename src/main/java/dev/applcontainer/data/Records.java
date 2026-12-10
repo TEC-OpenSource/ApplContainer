@@ -9,9 +9,24 @@ import java.util.*;
 public final class Records {
     private Records() {}
 
-    public record Row(Map<String, String> values, String key, String revision, boolean editable) {}
+    public record Undo(UUID operationId, String beforeRevision, Change change) {}
 
-    public record Page(List<Row> rows, boolean limited, int limit, int offset, long version) {}
+    public record BulkUndo(long version, UUID operationId, List<Undo> rows) {}
+
+    public record Row(Map<String, String> values, String key, String revision, boolean editable,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            Undo undo) {
+        Row(Map<String, String> values, String key, String revision, boolean editable) {
+            this(values, key, revision, editable, null);
+        }
+
+        Row withUndo(Undo receipt) {
+            return new Row(values, key, revision, editable, receipt);
+        }
+    }
+
+    public record Page(List<Row> rows, boolean limited, int limit, int offset, long version,
+            boolean canInsert, boolean canEditRows) {}
 
     public record Change(long version, String key, String revision, Map<String, String> values) {}
 

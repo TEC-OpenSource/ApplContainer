@@ -18,6 +18,8 @@ public class UserService {
             String role,
             boolean active,
             boolean mainAdmin,
+            boolean imManaged,
+            boolean imEmployed,
             String externalId,
             String updatedAt,
             Map<String, String> attributes) {}
@@ -42,7 +44,7 @@ public class UserService {
     private List<Account> accounts(Long id) {
         var sql =
                 meta.statement(
-                        "SELECT id,username,role,active,main_admin,external_id,updated_at"
+                        "SELECT id,username,role,active,main_admin,external_id,updated_at,im_managed,im_employed"
                                 + " FROM {users}.users "
                                 + (id == null ? "ORDER BY username" : "WHERE id=? FOR UPDATE"));
         if (id != null) sql = sql.param(id);
@@ -54,6 +56,8 @@ public class UserService {
                                         r.getString(3),
                                         r.getBoolean(4),
                                         r.getBoolean(5),
+                                        r.getBoolean(8),
+                                        r.getBoolean(9),
                                         r.getString(6),
                                         r.getTimestamp(7).toInstant().toString(),
                                         access.attributes(r.getLong(1))))
@@ -63,6 +67,34 @@ public class UserService {
     public List<Account> list() {
         access.actor().requireAdmin();
         return accounts(null);
+    }
+
+    public record ColumnUpdate(List<String> previous, List<String> columns) {}
+
+    public List<String> columns() {
+        access.actor().requireAdmin();
+        return meta.statement("SELECT attribute_key FROM {users}.user_attribute_columns ORDER BY position")
+                .query(String.class).list();
+    }
+
+    public void changeColumns(ColumnUpdate update) {
+        access.fence(true);
+        var actor = access.actor();
+        actor.requireAdmin();
+        var current = columns();
+        if (!current.equals(update.previous())) throw Problem.conflict();
+        var keys = update.columns();
+        if (keys == null || keys.stream().anyMatch(key -> key == null || key.isBlank() || key.length() > 128)
+                || new HashSet<>(keys).size() != keys.size())
+            throw Problem.invalid("속성 이름은 1~128자로 입력하고 중복을 제거하세요.");
+        if (!keys.contains("사번")) throw Problem.invalid("공통 속성 목록에 사번을 포함하세요.");
+        if (current.equals(keys)) return;
+        meta.statement("DELETE FROM {users}.user_attribute_columns").update();
+        for (int i = 0; i < keys.size(); i++)
+            meta.statement("INSERT INTO {users}.user_attribute_columns(position, attribute_key) VALUES (?,?)")
+                    .params(i + 1, keys.get(i)).update();
+        audit.record(meta, actor.id(), null, null, "USER_ATTRIBUTE_COLUMNS",
+                Map.of("columns", current), Map.of("columns", keys));
     }
 
     public void change(long id, Update update) {
@@ -90,7 +122,7 @@ public class UserService {
             throw Problem.denied();
         meta.statement(
                         "UPDATE {users}.users SET"
-                            + " role=?,active=?,external_id=?,updated_at=clock_timestamp() WHERE"
+                            + " role=?,active=?,external_id=?,updated_at=" + (meta.names().mysql() ? "CURRENT_TIMESTAMP(6)" : "clock_timestamp()") + " WHERE"
                             + " id=?")
                 .params(update.role(), update.active(), update.externalId(), id)
                 .update();

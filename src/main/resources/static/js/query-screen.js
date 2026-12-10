@@ -1,5 +1,5 @@
 import {action, byId, comma, fillSelector, request, showMessage, showNote, tablePath} from './common.js';
-import {columnOptions} from './fields.js';
+import {columnOptions, renderColumnList} from './fields.js';
 import {createGrid, createSqlEditor} from './widgets.js';
 
 async function showColumns() {
@@ -11,18 +11,8 @@ async function showColumns() {
     try {
         const {metadata} = await request(tablePath(id));
         if (selector.value !== id) return;
-        const items = metadata.columns.map(column => {
-            const item = document.createElement('li');
-            const name = document.createElement('code');
-            name.textContent = column.name;
-            const type = document.createElement('span');
-            type.textContent = column.nativeType + (column.primary ? ' · PK' : '');
-            item.append(name, type);
-            return item;
-        });
-        list.replaceChildren(...items);
-        list.hidden = !items.length;
-        showNote('columns-status', items.length ? '' : '표시할 컬럼이 없습니다.');
+        renderColumnList(list, metadata.columns);
+        showNote('columns-status', metadata.columns.length ? '' : '표시할 컬럼이 없습니다.');
     } catch (error) {
         if (selector.value === id) showNote('columns-status', error.message);
     }
@@ -41,13 +31,8 @@ export async function start() {
     byId('table-selector').onchange = showColumns;
     showColumns();
     let generation = 0;
-    function editing(enabled) {
-        byId('query-input').hidden=!enabled;
-        byId('query-results').hidden=enabled;
-        if(enabled) requestAnimationFrame(()=>{editor.layout();editor.focus();});
-    }
-    action('edit-query',()=>editing(true));
     const clear = () => {
+        byId('query-results').hidden = true;
         grid.setGridOption('rowData', []);
         grid.setGridOption('columnDefs', []);
         byId('result-count').textContent = '';
@@ -62,7 +47,7 @@ export async function start() {
             if (version !== generation) return;
             // Result labels can repeat. Positional IDs keep every column and NULL intact.
             const columns = result.columns.map((column, index) => columnOptions(column, index, p => p.data?.[index]));
-            editing(false);
+            byId('query-results').hidden = false;
             grid.setGridOption('columnDefs', columns);
             grid.setGridOption('rowData', result.rows);
             byId('result-count').textContent = comma(result.rows.length) + '행 · ' + comma(result.elapsedMs) + ' ms'
@@ -73,6 +58,6 @@ export async function start() {
             if (version === generation) showMessage(error.message, true);
         }
     });
-    action('clear-results', () => { generation++; clear(); editing(true); showMessage(''); });
+    action('clear-results', () => { generation++; clear(); showMessage(''); editor.focus(); });
     action('csv', () => grid.exportDataAsCsv({fileName: 'query-result.csv'}));
 }

@@ -16,16 +16,26 @@ public class Pages {
         this.access = access;
     }
 
+    private void flash(HttpServletRequest request, Model model, String key) {
+        var session = request.getSession(false);
+        if (session != null) {
+            model.addAttribute(key, session.getAttribute(key));
+            session.removeAttribute(key);
+        }
+    }
+
     @GetMapping("/login")
-    public String login() {
+    public String login(HttpServletRequest request, Model model) {
+        flash(request, model, "loginMessage");
         return "login";
     }
 
-    @GetMapping({"/", "/query", "/crud", "/tables", "/users"})
+    @GetMapping({"/", "/query", "/crud", "/tables", "/users", "/history"})
     public String page(HttpServletRequest request, Model model) {
         var actor = access.actor();
-        if (java.util.Set.of("/users", "/tables").contains(request.getServletPath()))
+        if (java.util.Set.of("/users", "/tables", "/history").contains(request.getServletPath()))
             actor.requireAdmin();
+        flash(request, model, "eaiMessage");
         model.addAttribute("username", actor.name());
         model.addAttribute("admin", actor.admin());
         model.addAttribute("mainAdmin", actor.mainAdmin());
@@ -35,6 +45,7 @@ public class Pages {
                     case "/query" -> "query";
                     case "/crud" -> "crud";
                     case "/users" -> "users";
+                    case "/history" -> "history";
                     case "/tables" -> "tables";
                     default -> "explorer";
                 });

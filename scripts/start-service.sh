@@ -12,7 +12,7 @@ decrypt() {
     while IFS= read -r line; do
         name=${line%%=*}
         case "$name" in
-            META_PASSWORD|CRUD_PASSWORD|QUERY_PASSWORD|DDL_PASSWORD|MIGRATION_PASSWORD|BACKUP_PASSWORD|POSTGRES_PASSWORD|ADMIN_PASSWORD) ;;
+            META_PASSWORD|CRUD_PASSWORD|QUERY_PASSWORD|DDL_PASSWORD|MIGRATION_PASSWORD|POSTGRES_PASSWORD|MYSQL_ROOT_PASSWORD|ADMIN_PASSWORD) ;;
             *) exit 1;;
         esac
         printf '%s' "${line#*=}" | base64 -d > "$dir/$name"
@@ -33,12 +33,10 @@ case "$service" in
         # PostgreSQL creates a version directory as root before switching to its service UID.
         umask 022
         exec docker-entrypoint.sh "$@";;
-    backup)
-        printf '*:*:*:*:' > "$dir/pgpass"
-        sed -e 's/\\/\\\\/g' -e 's/:/\\:/g' "$dir/BACKUP_PASSWORD" >> "$dir/pgpass"
-        printf '\n' >> "$dir/pgpass"
-        rm -f "$dir/BACKUP_PASSWORD"
-        chown -R postgres:postgres "$dir"
-        exec sh /opt/appl-scripts/backup.sh;;
+    mysql)
+        chown -R mysql:mysql "$dir"
+        export MYSQL_ROOT_PASSWORD_FILE="$dir/MYSQL_ROOT_PASSWORD"
+        umask 022
+        exec docker-entrypoint.sh "$@";;
     *) exit 2;;
 esac

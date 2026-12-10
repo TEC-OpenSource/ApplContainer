@@ -16,7 +16,10 @@ public class Errors {
 
     @ExceptionHandler(Problem.class)
     ResponseEntity<?> problem(Problem error) {
-        return ResponseEntity.status(error.status).body(Map.of("message", error.getMessage()));
+        var body = error instanceof Problem.StaleUndo
+                ? Map.of("message", error.getMessage(), "code", "UNDO_STALE")
+                : Map.of("message", error.getMessage());
+        return ResponseEntity.status(error.status).body(body);
     }
 
     @ExceptionHandler({DataAccessException.class, java.sql.SQLException.class})
@@ -25,7 +28,12 @@ public class Errors {
             if (cause instanceof java.sql.SQLException sql) {
                 String state = String.valueOf(sql.getSQLState());
                 dev.applcontainer.audit.EventContext.event("DATABASE", state, 0, 0);
-                if ("55P03".equals(state))
+                if (sql instanceof java.sql.SQLTimeoutException
+                        || sql.getErrorCode() == 3024
+                        || "S1T00".equals(state))
+                    return ResponseEntity.badRequest()
+                            .body(Map.of("message", "SQL 실행 제한 시간을 초과했습니다."));
+                if ("55P03".equals(state) || sql.getErrorCode() == 1205)
                     return problem(
                             new Problem(
                                     org.springframework.http.HttpStatus.CONFLICT,

@@ -1,5 +1,6 @@
 package dev.applcontainer.web;
 
+import dev.applcontainer.audit.HistoryService;
 import dev.applcontainer.authorization.*;
 import dev.applcontainer.data.*;
 import dev.applcontainer.schema.SchemaService;
@@ -24,6 +25,7 @@ public class Api {
     private final SchemaService schemas;
     private final QueryService query;
     private final PermissionService permissions;
+    private final HistoryService history;
 
     public Api(
             UserService users,
@@ -31,13 +33,15 @@ public class Api {
             DataService data,
             SchemaService schemas,
             QueryService query,
-            PermissionService permissions) {
+            PermissionService permissions,
+            HistoryService history) {
         this.users = users;
         this.tables = tables;
         this.data = data;
         this.schemas = schemas;
         this.query = query;
         this.permissions = permissions;
+        this.history = history;
     }
 
     @GetMapping("/tables")
@@ -58,14 +62,35 @@ public class Api {
         return data.page(id, limit, offset);
     }
 
+    @PostMapping("/tables/{id}/rows/sql/preview")
+    DataService.MutationPreview previewSql(@PathVariable long id, @RequestBody DataService.SqlInput input) {
+        return data.previewSql(id, input);
+    }
+
+    @PostMapping("/tables/{id}/rows/sql/apply")
+    DataService.AppliedBulk applyBulk(@PathVariable long id, @RequestBody DataService.BulkApply input) {
+        return data.applyBulk(id, input);
+    }
+
+    @PostMapping("/tables/{id}/rows/sql/undo")
+    Map<String, Integer> undoBulk(@PathVariable long id, @RequestBody Records.BulkUndo receipt) {
+        return Map.of("count", data.undoBulk(id, receipt));
+    }
+
     @PostMapping("/tables/{id}/rows")
     Records.Row insert(@PathVariable long id, @RequestBody Records.Change change) {
         return data.change(id, "INSERT", change);
     }
 
     @PatchMapping("/tables/{id}/rows")
-    Records.Row update(@PathVariable long id, @RequestBody Records.Change change) {
-        return data.change(id, "UPDATE", change);
+    Records.Row update(@PathVariable long id, @RequestBody Records.Change change,
+            @RequestParam(defaultValue = "false") boolean undoable) {
+        return undoable ? data.editorUpdate(id, change) : data.change(id, "UPDATE", change);
+    }
+
+    @PostMapping("/tables/{id}/rows/undo")
+    Records.Row undo(@PathVariable long id, @RequestBody Records.Undo undo) {
+        return data.undo(id, undo);
     }
 
     @DeleteMapping("/tables/{id}/rows")
@@ -98,6 +123,29 @@ public class Api {
     @PostMapping("/query")
     QueryService.Result query(@RequestBody Sql sql) {
         return query.run(sql.sql());
+    }
+
+    @GetMapping("/admin/history")
+    HistoryService.Page history(
+            @RequestParam(required = false) Long beforeId,
+            @RequestParam(defaultValue = "50") int limit,
+            @RequestParam(defaultValue = "") String operation,
+            @RequestParam(defaultValue = "") String result,
+            @RequestParam(defaultValue = "") String table,
+            @RequestParam(defaultValue = "false") boolean partialTable,
+            @RequestParam(required = false) Long tableId,
+            @RequestParam(required = false) UUID operationId) {
+        return history.list(beforeId, limit, operation, result, table, partialTable, tableId, operationId);
+    }
+
+    @GetMapping("/admin/history/tables")
+    List<String> historyTables() {
+        return history.tableNames();
+    }
+
+    @GetMapping("/admin/history/{id}")
+    HistoryService.Detail historyDetail(@PathVariable long id) {
+        return history.detail(id);
     }
 
     @GetMapping("/admin/tables")
@@ -143,6 +191,16 @@ public class Api {
         return users.list();
     }
 
+    @GetMapping("/admin/user-attribute-columns")
+    List<String> attributeColumns() {
+        return users.columns();
+    }
+
+    @PutMapping("/admin/user-attribute-columns")
+    void attributeColumns(@RequestBody UserService.ColumnUpdate body) {
+        users.changeColumns(body);
+    }
+
     @PutMapping("/admin/users/{id}")
     void user(@PathVariable long id, @RequestBody UserService.Update body) {
         users.change(id, body);
@@ -153,6 +211,11 @@ public class Api {
     @PutMapping("/admin/tables/{id}/visibility")
     void visibility(@PathVariable long id, @RequestBody Toggle body) {
         permissions.visibility(id, body.enabled());
+    }
+
+    @PutMapping("/admin/tables/{id}/edit-mode")
+    void editMode(@PathVariable long id, @RequestBody PermissionService.ModeChange body) {
+        permissions.editMode(id, body);
     }
 
     @PutMapping("/admin/tables/{id}/row-grants")

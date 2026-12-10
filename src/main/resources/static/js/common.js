@@ -23,6 +23,8 @@ export async function request(path, method = 'GET', body) {
     const payload = response.headers.get('content-type')?.includes('json') ? await response.json() : null;
     if (!response.ok) {
         const error = new Error(payload?.message || (response.status === 403 ? '요청 권한 또는 로그인 상태를 확인하세요.' : '요청을 완료하지 못했습니다.'));
+        error.status = response.status;
+        error.code = payload?.code;
         error.issues = payload?.errors || [];
         throw error;
     }
@@ -68,4 +70,29 @@ export function showNote(id, text) {
     const node = byId(id);
     node.textContent = text || '';
     node.hidden = !text;
+}
+
+export function searchOptionKey(event, open, close) {
+    if (event.isComposing) return;
+    const search = event.currentTarget, list = byId(search.getAttribute('aria-controls'));
+    if (event.key === 'Escape') {
+        event.preventDefault();
+        close();
+        return;
+    }
+    if (list.hidden && ['ArrowDown', 'ArrowUp'].includes(event.key)) open();
+    if (list.hidden) return;
+    const options = [...list.querySelectorAll('[role="option"]:not([aria-disabled])')];
+    const index = options.findIndex(item => item.id === search.getAttribute('aria-activedescendant'));
+    if (event.key === 'Enter' && index >= 0) {
+        event.preventDefault();
+        options[index].click();
+    } else if (options.length && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+        event.preventDefault();
+        const next = event.key === 'ArrowDown' ? Math.min(index + 1, options.length - 1)
+            : index < 0 ? options.length - 1 : Math.max(index - 1, 0);
+        options.forEach((item, i) => item.setAttribute('aria-selected', String(i === next)));
+        search.setAttribute('aria-activedescendant', options[next].id);
+        options[next].scrollIntoView({block: 'nearest'});
+    }
 }

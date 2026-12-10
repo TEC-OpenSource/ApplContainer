@@ -1,26 +1,22 @@
 # 폐쇄망 반입 파일 준비
 
-인터넷에 연결된 빌드 장비에서 Podman과 Python 3.9 이상을 사용합니다. 대상 서버의 CPU는 `uname -m`으로 확인합니다. x86_64는 `linux/amd64`, aarch64는 `linux/arm64`입니다.
-
-## DB와 WAS를 다른 서버에 설치할 때
-
-아래 명령은 `dist/`에 담당자별 tar와 SHA-256 파일을 만듭니다.
+인터넷에 연결된 빌드 장비에서 Podman과 Python 3.9 이상을 사용합니다. 빌드 스크립트는 Compose 설정을 읽기 위해 PyYAML을 사용합니다. podman-compose가 설치된 Python 환경에는 이 모듈이 포함되어 있습니다. 다른 CPU용 이미지를 빌드할 때는 해당 아키텍처를 실행할 수 있는 빌더 또는 에뮬레이션이 필요합니다.
 
 ```sh
-python3 scripts/package-deploy.py --target split --platform linux/amd64
+python3 scripts/package-deploy.py
 ```
 
-| 전달 대상 | 파일명 | 포함 내용 |
-| --- | --- | --- |
-| DB 담당자 | `applcontainer-database-{버전}-linux-{아키텍처}.tar` | PostgreSQL 이미지, 계정 초기화 SQL, 백업 서비스와 복구 문서 |
-| WAS 담당자 | `applcontainer-application-{버전}-linux-{아키텍처}.tar` | 앱 이미지, 외부 PostgreSQL 연결 설정과 기동 안내 |
+기본 출력 폴더는 `dist/`입니다. 1.0.0의 배포 파일은 아래 두 개이며 각각 같은 이름의 `.sha256` 파일이 생성됩니다.
 
-각 패키지에는 해당 서버의 `.env.example`, `compose.yaml`, `README.txt`가 있습니다. 빌드 장비의 비밀번호, 개인 키와 업무 데이터는 포함하지 않습니다. DB와 WAS의 CPU가 다르면 `--target database`와 `--target application`으로 각 서버에 맞는 아키텍처를 지정하세요.
+| 대상 서버 | 배포 파일 |
+| --- | --- |
+| Linux AMD64 (x86_64) | `applcontainer-1.0.0-linux-amd64.tar` |
+| Linux ARM64 (aarch64) | `applcontainer-1.0.0-linux-arm64.tar` |
 
-## 한 서버에 함께 설치할 때
+한 아키텍처만 빌드하거나 별도 폴더에 저장할 때는 아래처럼 지정합니다.
 
 ```sh
-python3 scripts/package-deploy.py --target combined --platform linux/amd64
+python3 scripts/package-deploy.py --platform linux/arm64 --output-dir dist
 ```
 
-통합 파일명은 `applcontainer-{버전}-linux-{아키텍처}.tar`입니다. 산출물 경로는 모든 방식에서 `--output-dir`로 변경할 수 있습니다. [설치 순서](../deployment/DEPLOYMENT.md)
+각 tar에는 해당 CPU용 WAS·PostgreSQL·MySQL 이미지, 여섯 가지 설치 구성과 예제가 들어 있습니다. 설치 시 DB와 역할을 선택하면 필요한 이미지만 로드합니다. WAS 전용 서버에는 DB 관리자 비밀번호가 필요하지 않습니다. [폐쇄망 설치 순서](../deployment/DEPLOYMENT.md)

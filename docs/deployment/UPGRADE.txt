@@ -1,36 +1,28 @@
-ApplContainer 업그레이드
+ApplContainer PostgreSQL 업그레이드
 
-v0.2.0 → v0.3.0 (같은 서버의 통합 패키지)
+v0.3.0 → v1.0.0
 
-1. 기존 WAS를 정지합니다. DB는 실행 상태로 두고 BACKUP.txt에 따라 수동 백업과 무결성 확인을 마칩니다.
-2. 새 통합 tar를 빈 디렉터리에 풀고 README.txt에 따라 체크섬을 확인한 뒤 이미지를 로드합니다.
-3. 기존 설치의 .env, .keys, .vault를 파일 권한과 함께 새 설치 디렉터리에 복사합니다. 기존 프로젝트 이름, DB 이름, 볼륨과 백업 경로를 유지하세요. 상대 경로로 지정한 저장소는 원래 데이터를 가리키는지 확인합니다.
-4. 이전 설치 디렉터리에서 podman-compose -p applcontainer down을 실행합니다. 영구 볼륨은 보존하세요. 다른 프로젝트 이름을 사용했다면 그 이름을 지정합니다.
-5. 새 설치 디렉터리에서 sh scripts/start.sh를 실행합니다. start.sh가 기존 설정을 확인하고 앱이 Flyway 마이그레이션을 적용합니다. 기존 메인 관리자 계정으로 로그인해 테이블과 사용자 권한을 확인합니다.
+1. 기존 설치의 Compose 프로젝트 이름과 DB 볼륨을 확인하고 WAS와 외부 쓰기 작업을 정지합니다. DB는 실행 상태로 둡니다.
+2. CPU에 맞는 tar를 새 디렉터리에 풀고 README.txt에 따라 체크섬을 확인합니다. 새 디렉터리에서 python3 scripts/select-install.py postgres combined 를 실행합니다. 분리 설치는 각 서버에서 database 또는 application 을 선택합니다.
+3. 같은 서버의 기존 .env와 .vault/ready를 복사합니다. .keys와 .vault에서는 실제로 기동할 서비스(application, postgres)의 하위 디렉터리만 기존 권한을 유지해 복사합니다. .keys와 .vault의 권한은 0700으로 설정합니다. DB 이름, 프로젝트 이름, 볼륨과 스키마 이름은 기존 값을 사용합니다. 새 디렉터리에서 실행합니다.
 
-서버 분리도 함께 진행한다면 SERVER-MIGRATION.txt의 백업·복구 절차와 DB·WAS 전용 패키지의 기동 안내를 따릅니다.
+   export COMPOSE_PROJECT_NAME=applcontainer
+   python3 scripts/credentials.py upgrade
 
-이전 버전 참고 — ApplContainer v0.1 → v0.2.0 업그레이드
+   다른 프로젝트 이름을 사용했다면 위 값을 바꿉니다. upgrade는 기존 DB 암호를 유지하고 현재 서비스에 필요한 항목만 사용합니다.
+4. DB 서버 담당자가 새 설치 디렉터리에서 기존 DB 컨테이너를 지정해 다음을 실행합니다.
 
-기존 WAS를 정지하고 DB는 실행 상태로 둡니다. 기존 프로젝트 이름, .env, 배포본 및 전체 덤프를 보존합니다. 기존 설치 디렉터리에서 다음을 실행합니다.
+   python3 scripts/credentials.py upgrade-db --db-container 기존_DB_컨테이너명
 
-  podman-compose -p applcontainer stop application
-  DB_CONTAINER=$(podman ps -q --filter label=io.podman.compose.project=applcontainer --filter label=com.docker.compose.service=postgres)
-  umask 077
-  podman exec "$DB_CONTAINER" pg_dump -U postgres -d applcontainer -Fc > pre-v02.dump
-  podman exec -i "$DB_CONTAINER" pg_restore --exit-on-error -f /dev/null < pre-v02.dump
+   log_data 대신 사용자 지정 스키마를 사용한다면 --log-schema 스키마명 을 추가합니다. 외부 PostgreSQL은 DBA가 해당 DB에 접속해 같은 db/upgrade/prepare.sql을 실행합니다. psql에 DB 이름을 POSTGRES_DB 환경변수로, 이력 스키마를 -v log_schema=이름 으로 전달합니다.
+   이 단계는 전용 인스턴스의 이전 서비스 계정을 잠그고, 배포 이력과 일치하는 V3~V5 마이그레이션 체크섬만 전환합니다. 공유 클러스터에서는 DBA가 해당 역할의 사용 범위를 먼저 확인합니다.
+5. 이전 설치 디렉터리에서 원래 사용한 Compose 파일과 프로젝트 이름으로 podman-compose -p "$COMPOSE_PROJECT_NAME" down 을 실행합니다. 이전 서비스 컨테이너를 모두 내립니다. DB가 필요로 하는 영구 볼륨은 유지합니다.
+6. 새 디렉터리에서 sh scripts/start.sh 를 실행합니다. 분리 설치는 DB, WAS 순으로 시작합니다. 기존 관리자와 일반 사용자로 로그인해 행 수, 조회·수정 권한과 감사 이력을 확인합니다. Flyway가 log_data에 V7까지 기록합니다.
 
-새 패키지를 별도 디렉터리에 풀고 이미지 로드와 체크섬 확인을 마칩니다. 새 설치 디렉터리에 기존 .env를 권한 0600으로 복사하고 원래 프로젝트 이름을 유지합니다. 셸의 DB_CONTAINER는 계속 이전 DB 컨테이너를 가리켜야 합니다.
+이전 설치
 
-  python3 scripts/credentials.py upgrade
-  python3 scripts/credentials.py upgrade-db --db-container "$DB_CONTAINER"
+v0.2.0 설치도 같은 순서를 따릅니다. v0.1 설치에 .keys와 .vault가 없다면 원래 .env만 복사하고 upgrade에 기존 DB 접속 암호를 입력합니다. 이전 행별 권한은 Table Management에서 확인합니다.
 
-DB 준비가 끝나면 기존 설치 디렉터리에서 원래 사용한 Compose 도구로 기존 컨테이너를 내립니다. 같은 프로젝트의 DB 볼륨은 그대로 사용합니다. 다음은 podman-compose를 사용한 경우입니다.
+기존 MySQL 시험 설치
 
-  podman-compose -p applcontainer down
-
-새 설치 디렉터리에서 시작합니다.
-
-  sh scripts/start.sh
-
-upgrade는 기존 비밀번호를 그대로 암호화합니다. 새 백업 계정만 새 비밀번호를 사용할 수 있습니다. upgrade-db는 DB 관리자 연결로 V3 실행에 필요한 권한과 백업 계정을 준비합니다. 신규 서비스는 일반 DB Role로 동작합니다. Flyway는 기존 PK, 시퀀스, 인덱스, 데이터, 사용자 및 권한을 보존하고 Schema History를 log_data로 이동합니다. 보관된 행별 담당 권한의 건수는 Table Management에서 확인하고 속성 매핑으로 재설정합니다. 실패하면 WAS를 중지한 뒤 오류를 해결해 재시도합니다. v0.1로 되돌릴 때는 별도 빈 DB에 업그레이드 전 덤프를 복구하고 이전 앱을 연결합니다.
+같은 CPU용 새 tar를 빈 디렉터리에 풀고 기존 mysql 프로필을 선택합니다. 3단계대로 현재 서비스의 암호화 파일을 복사하고 각 서버에서 credentials.py upgrade를 실행합니다. 기존 WAS와 DB에 접속하는 클라이언트를 중지합니다. DB 담당자가 전용 MySQL에서 db/upgrade/prepare-mysql.sql을 실행하고 이전 설치의 Compose로 down을 실행합니다. 새 디렉터리에서 같은 프로젝트 이름과 데이터 볼륨으로 기동합니다.

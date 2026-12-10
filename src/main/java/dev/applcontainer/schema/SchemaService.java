@@ -16,7 +16,7 @@ import java.util.*;
 
 @Service
 @org.springframework.transaction.annotation.Transactional("policyTransactions")
-public class SchemaService {
+public class SchemaService implements org.springframework.beans.factory.SmartInitializingSingleton {
     private final Store ddl;
     private final Access access;
     private final MetadataRepository metadata;
@@ -37,6 +37,25 @@ public class SchemaService {
         this.metadata = metadata;
         this.dialect = dialect;
         this.audit = audit;
+    }
+
+    @Override
+    public void afterSingletonsInstantiated() {
+        if (!(dialect instanceof Mysql mysql)) return;
+        access.fence(true);
+        // Existing registrations predate the undo triggers. Only touch the registered physical table.
+        ddl.transaction(c -> {
+            var entries = ddl.statement("SELECT table_name,relation_id FROM {tables}.table_registry")
+                    .query((r, i) -> Map.entry(r.getString(1), r.getLong(2))).list();
+            for (var entry : entries) {
+                String name = entry.getKey();
+                if (mysql.relation(c, name) != entry.getValue()) continue;
+                var info = metadata.inspect(c, name);
+                if (info.readOnlyReason().isEmpty())
+                    mysql.rowTriggers(c, name, name, info.primary().getFirst());
+            }
+            return null;
+        });
     }
 
     public long create(String sql) {
@@ -60,42 +79,77 @@ public class SchemaService {
         actor.requireAdmin();
         String operation = create == null ? "REGISTER" : "CREATE_TABLE";
         return audit.attempt(
-                actor.id(),
-                null,
-                name,
-                operation,
-                () ->
-                        ddl.transaction(
-                                c -> {
-                                    if (create != null) {
-                                        try (var statement = c.createStatement()) {
-                                            statement.execute(create);
-                                        }
-                                    } else {
-                                        dialect.lockRegistration(c, name);
+                actor.id(), null, name, operation, () -> applyDefinition(actor, name, create));
+    }
+
+    private long applyDefinition(Access.Actor actor, String name, String create) {
+        if (dialect instanceof Mysql mysql) {
+            long relation =
+                    ddl.transaction(
+                            c -> {
+                                if (create != null)
+                                    try (var statement = c.createStatement()) {
+                                        statement.execute(create);
                                     }
-                                    var info = metadata.inspect(c, name);
-                                    dialect.grant(c, name);
-                                    long id = dialect.register(c, info.name(), info.relation());
+                                return dialect.relation(c, name);
+                            });
+            try {
+                return ddl.transaction(
+                        c -> finishRegistration(c, actor, name, create != null, relation));
+            } catch (RuntimeException failure) {
+                // MySQL DDL and grants commit implicitly. Never remove a committed registration.
+                try {
+                    ddl.transaction(
+                            c -> {
+                                if (relation >= 0
+                                        && dialect.relation(c, name) == relation
+                                        && !ddl.statement(
+                                                        "SELECT EXISTS(SELECT 1 FROM"
+                                                            + " {tables}.table_registry WHERE"
+                                                            + " table_name=? AND relation_id=?)")
+                                                .params(name, relation)
+                                                .query(Boolean.class)
+                                                .single()) {
+                                    mysql.revoke(c, name);
                                     if (create != null)
-                                        audit.record(
-                                                ddl,
-                                                actor.id(),
-                                                id,
-                                                null,
-                                                "CREATE_TABLE",
-                                                null,
-                                                Map.of("table", name));
-                                    audit.record(
-                                            ddl,
-                                            actor.id(),
-                                            id,
-                                            null,
-                                            "REGISTER",
-                                            null,
-                                            Map.of("table", name));
-                                    return id;
-                                }));
+                                        try (var statement = c.createStatement()) {
+                                            statement.execute("DROP TABLE " + dialect.table(name));
+                                        }
+                                }
+                                return null;
+                            });
+                } catch (RuntimeException cleanup) {
+                    failure.addSuppressed(cleanup);
+                }
+                throw failure;
+            }
+        }
+        return ddl.transaction(
+                c -> {
+                    if (create != null)
+                        try (var s = c.createStatement()) {
+                            s.execute(create);
+                        }
+                    return finishRegistration(c, actor, name, create != null, null);
+                });
+    }
+
+    private long finishRegistration(
+            Connection c, Access.Actor actor, String name, boolean created, Long expected)
+            throws SQLException {
+        dialect.lockRegistration(c, name);
+        var info = metadata.inspect(c, name);
+        if (expected != null && info.relation() != expected) throw Problem.conflict();
+        if (dialect instanceof Mysql mysql && info.primary().size() == 1) {
+            mysql.checkRowReferences(c, name);
+            mysql.rowTriggers(c, name, name, info.primary().getFirst());
+        }
+        dialect.grant(c, name);
+        long id = dialect.register(c, name, info.relation());
+        if (created)
+            audit.record(ddl, actor.id(), id, null, "CREATE_TABLE", null, Map.of("table", name));
+        audit.record(ddl, actor.id(), id, null, "REGISTER", null, Map.of("table", name));
+        return id;
     }
 
     public record AlterRequest(String sql, Boolean reset, String confirmation, String token) {}
@@ -122,6 +176,15 @@ public class SchemaService {
         var entry = access.entry(actor, id, false);
         if (!entry.name().equals(change.table())) throw Problem.invalid("선택한 테이블 이름을 확인하세요.");
         var mappings = access.mappings(id);
+        if (dialect instanceof Mysql mysql)
+            return audit.attempt(
+                    actor.id(),
+                    id,
+                    entry.name(),
+                    apply ? "ALTER_TABLE" : "ALTER_PREVIEW",
+                    () ->
+                            new MysqlSchemaChanges(mysql, metadata, ddl, audit, json)
+                                    .alter(actor, entry, mappings, change, request, apply));
         return audit.attempt(
                 actor.id(),
                 id,
@@ -195,22 +258,58 @@ public class SchemaService {
                                                 mappings.stream()
                                                         .filter(m -> change.invalidates(m.column()))
                                                         .toList();
-                                        boolean clearGrants = reset || !before.primary().stream()
-                                                .map(dev.applcontainer.data.Records::keyPrefix).toList().equals(
-                                                        after.primary().stream().map(dev.applcontainer.data.Records::keyPrefix).toList());
-                                        var lostGrants = clearGrants ? ddl.statement(
-                                                "SELECT user_id,key_type,key_value FROM {tables}.row_edit_grants WHERE table_id=? ORDER BY user_id,key_type,key_value")
-                                                .param(id).query().listOfRows() : List.of();
+                                        boolean clearGrants =
+                                                reset
+                                                        || !before.primary().stream()
+                                                                .map(
+                                                                        dev.applcontainer.data
+                                                                                        .Records
+                                                                                ::keyPrefix)
+                                                                .toList()
+                                                                .equals(
+                                                                        after.primary().stream()
+                                                                                .map(
+                                                                                        dev
+                                                                                                        .applcontainer
+                                                                                                        .data
+                                                                                                        .Records
+                                                                                                ::keyPrefix)
+                                                                                .toList());
+                                        var lostGrants =
+                                                clearGrants
+                                                        ? ddl.statement(
+                                                                        "SELECT"
+                                                                            + " user_id,key_type,key_value"
+                                                                            + " FROM"
+                                                                            + " {tables}.row_edit_grants"
+                                                                            + " WHERE table_id=?"
+                                                                            + " ORDER BY"
+                                                                            + " user_id,key_type,key_value")
+                                                                .param(id)
+                                                                .query()
+                                                                .listOfRows()
+                                                        : List.of();
                                         var fingerprint =
                                                 List.of(
-                                                        entry, before, change, count, reset,
-                                                        mappings, lostGrants);
+                                                        entry,
+                                                        before,
+                                                        change,
+                                                        count,
+                                                        reset,
+                                                        mappings,
+                                                        lostGrants);
                                         String token =
                                                 dev.applcontainer.data.Records.digest(
                                                         json.writeValueAsBytes(fingerprint));
                                         var preview =
                                                 new Preview(
-                                                        name, count, before, after, reset, invalid, lostGrants.size(),
+                                                        name,
+                                                        count,
+                                                        before,
+                                                        after,
+                                                        reset,
+                                                        invalid,
+                                                        lostGrants.size(),
                                                         token);
                                         if (!apply) return preview;
                                         if (!token.equals(request.token()))
@@ -219,30 +318,6 @@ public class SchemaService {
                                             throw Problem.invalid("초기화할 테이블 이름을 입력하세요.");
                                         if (reset) {
                                             var op = UUID.randomUUID();
-                                            ddl.statement(
-                                                            "INSERT INTO"
-                                                                + " {logs}.table_backups(operation_id,table_id,table_name,metadata,row_count)"
-                                                                + " VALUES (?,?,?,?,?)")
-                                                    .params(
-                                                            op,
-                                                            id,
-                                                            name,
-                                                            json.writeValueAsString(before),
-                                                            count)
-                                                    .update();
-                                            try (var p =
-                                                    c.prepareStatement(
-                                                            ddl.names()
-                                                                            .sql(
-                                                                                    "INSERT INTO"
-                                                                                        + " {logs}.table_backup_rows")
-                                                                    + " SELECT ?,to_jsonb(t) FROM "
-                                                                    + real
-                                                                    + " AS t")) {
-                                                p.setObject(1, op);
-                                                if (p.executeLargeUpdate() != count)
-                                                    throw Problem.conflict();
-                                            }
                                             s.execute("TRUNCATE TABLE " + real + " RESTRICT");
                                             audit.group(
                                                     ddl,
@@ -251,7 +326,7 @@ public class SchemaService {
                                                     null,
                                                     "TABLE_RESET",
                                                     null,
-                                                    Map.of("backup", op, "count", count),
+                                                    Map.of("count", count),
                                                     op);
                                         }
                                         s.execute(
@@ -261,7 +336,11 @@ public class SchemaService {
                                                         + change.clause(
                                                                 dialect, key, reset, false));
                                         if (clearGrants)
-                                            ddl.statement("DELETE FROM {tables}.row_edit_grants WHERE table_id=?").param(id).update();
+                                            ddl.statement(
+                                                            "DELETE FROM {tables}.row_edit_grants"
+                                                                + " WHERE table_id=?")
+                                                    .param(id)
+                                                    .update();
                                         for (var m : invalid)
                                             ddl.statement(
                                                             """
@@ -293,7 +372,8 @@ public class SchemaService {
                                                         audit.columns(actual),
                                                         "keys",
                                                         actual.uniqueKeys(),
-                                                        "removedRowGrants", lostGrants.size(),
+                                                        "removedRowGrants",
+                                                        lostGrants.size(),
                                                         "disabledMappings",
                                                         invalid));
                                         return preview;

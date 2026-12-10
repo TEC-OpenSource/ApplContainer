@@ -4,19 +4,21 @@
     <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <meta name="csrf-token" th:content="${_csrf.token}">
     <meta name="csrf-header" th:content="${_csrf.headerName}">
-    <title th:text="${page == 'query' ? 'SQL Query' : page == 'crud' ? 'CRUD Management' : page == 'users' ? 'User Management' : page == 'tables' ? 'Table Management' : 'Table Explorer'} + ' · ApplContainer'">ApplContainer</title>
+    <title th:text="${page == 'query' ? 'SQL Query' : page == 'crud' ? 'Data Editor' : page == 'users' ? 'User Management' : page == 'history' ? 'History Management' : page == 'tables' ? 'Table Management' : 'Table Explorer'} + ' · ApplContainer'">ApplContainer</title>
     <link rel="stylesheet" th:href="@{/css/workspace.css}">
     <script type="module" th:src="@{/js/app.js}"></script>
 </head>
 <body th:attr="data-page=${page},data-admin=${admin},data-main-admin=${mainAdmin}" class="application">
 <aside class="sidebar">
     <a class="brand" th:href="@{/}"><span class="brand-icon" aria-hidden="true"></span>ApplContainer</a>
-    <nav aria-label="주 메뉴">
+    <button id="nav-toggle" type="button" aria-expanded="false" aria-controls="workspace-nav">메뉴</button>
+    <nav id="workspace-nav" aria-label="주 메뉴">
         <a th:href="@{/}" th:attr="aria-current=${page == 'explorer' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">▦</span>Table Explorer</a>
         <a th:href="@{/query}" th:attr="aria-current=${page == 'query' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">›_</span>SQL Query</a>
-        <a th:href="@{/crud}" th:attr="aria-current=${page == 'crud' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">≡</span>CRUD Management</a>
+        <a th:href="@{/crud}" th:attr="aria-current=${page == 'crud' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">≡</span>Data Editor</a>
         <a th:if="${admin}" th:href="@{/tables}" th:attr="aria-current=${page == 'tables' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">⊞</span>Table Management</a>
-        <a th:if="${admin}" th:href="@{/users}" th:attr="aria-current=${page == 'users' ? 'page' : null}"><span class="nav-icon">♙</span>User Management</a>
+        <a th:if="${admin}" th:href="@{/users}" th:attr="aria-current=${page == 'users' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">♙</span>User Management</a>
+        <a th:if="${admin}" th:href="@{/history}" th:attr="aria-current=${page == 'history' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">◷</span>History Management</a>
     </nav>
 </aside>
 <div class="shell">
@@ -27,25 +29,52 @@
         </div>
     </header>
     <main class="workspace">
+        <p th:if="${eaiMessage != null and !eaiMessage.isEmpty()}" th:text="${eaiMessage}" class="notice" role="status"></p>
         <header class="page-heading">
             <div>
-                <h1 th:text="${page == 'query' ? 'SQL Query' : page == 'crud' ? 'CRUD Management' : page == 'users' ? 'User Management' : page == 'tables' ? 'Table Management' : 'Table Explorer'}">Table Explorer</h1>
-                <p th:switch="${page}">
-                    <span th:case="'users'">사용자 정보를 바꾸려면 목록에서 수정을 누르세요.</span>
-                    <span th:case="'query'">테이블을 선택해 컬럼 이름을 확인하고 SELECT 문을 입력하세요.</span>
-                    <span th:case="'crud'">수정하거나 삭제할 행을 선택하세요.</span>
-                    <span th:case="'tables'">테이블을 선택하면 컬럼과 사용자 권한을 확인할 수 있습니다.</span>
-                    <span th:case="*">값을 바꾸려면 셀을 두 번 클릭하세요.</span>
-                </p>
+                <h1 th:text="${page == 'query' ? 'SQL Query' : page == 'crud' ? 'Data Editor' : page == 'users' ? 'User Management' : page == 'history' ? 'History Management' : page == 'tables' ? 'Table Management' : 'Table Explorer'}">Table Explorer</h1>
+                <p th:if="${page == 'explorer'}">셀을 두 번 클릭하면 값을 수정할 수 있습니다.</p>
             </div>
             <button id="refresh" th:if="${page != 'query'}" type="button">새로고침</button>
         </header>
         <div id="feedback" class="notice" role="status" aria-live="polite" hidden></div>
+        <th:block th:if="${page == 'history' && admin}">
+            <form class="card permission-form history-filters" id="history-filters">
+                <div class="search-picker">
+                    <label for="history-table">테이블</label>
+                    <input id="history-table" name="table" type="search" maxlength="64" placeholder="전체 테이블"
+                           role="combobox" autocomplete="off" aria-autocomplete="list" aria-expanded="false" aria-controls="history-table-options">
+                    <ul id="history-table-options" class="search-options" role="listbox" aria-label="테이블 검색 결과" hidden></ul>
+                </div>
+                <label>작업<select name="operation"><option value="">전체 작업</option></select></label>
+                <label>결과<select name="result"><option value="">전체 결과</option><option value="SUCCESS">성공</option><option value="FAILURE">실패</option></select></label>
+                <button class="primary" type="submit">조회</button>
+                <button type="button" id="history-reset">전체 이력</button>
+            </form>
+            <section class="card" aria-labelledby="history-heading">
+                <header class="panel-bar"><h2 id="history-heading">변경 이력</h2><span class="metric" id="history-count" role="status"></span></header>
+                <div class="table-scroll history-scroll"><table><thead><tr><th>시각</th><th>작업자</th><th>작업</th><th>대상 테이블</th><th>행 키·사용자 ID</th><th>결과</th><th>상세</th></tr></thead><tbody id="history-body"></tbody></table></div>
+                <p class="context-note" id="history-empty" hidden>조건에 맞는 이력이 없습니다.</p>
+                <footer class="dialog-actions"><button type="button" id="history-prev" disabled>이전 페이지</button><button type="button" id="history-next" disabled>다음 페이지</button></footer>
+            </section>
+            <dialog id="history-dialog" aria-labelledby="history-title">
+                <header class="panel-bar"><h2 id="history-title">변경 상세</h2><button type="button" id="history-close" autofocus>닫기</button></header>
+                <div class="form-fields">
+                    <dl id="history-fields"></dl>
+                    <div class="history-snapshots">
+                        <section><h3>변경 전</h3><pre id="history-before"></pre></section>
+                        <section><h3>변경 후</h3><pre id="history-after"></pre></section>
+                    </div>
+                </div>
+                <footer class="dialog-actions" id="history-related-actions" hidden><button type="button" id="history-related">연결된 이력 보기</button></footer>
+            </dialog>
+        </th:block>
         <div class="tabs" th:if="${page == 'tables'}">
-            <button type="button" id="inventory-tab" aria-pressed="true">테이블 목록</button>
-            <button type="button" id="ddl-tab" aria-pressed="false">테이블 생성</button>
+            <button type="button" id="inventory-tab" aria-controls="inventory metadata-panel permission-panel edit-permission-panel" aria-pressed="true">테이블 목록</button>
+            <button type="button" id="alter-tab" aria-controls="alter-panel" aria-pressed="false">테이블 구조 변경</button>
+            <button type="button" id="ddl-tab" aria-controls="ddl-panel" aria-pressed="false">테이블 생성</button>
         </div>
-        <section class="selector" th:if="${page != 'query' && page != 'users'}" id="selector-panel">
+        <section class="selector" th:if="${page == 'explorer' || page == 'crud' || page == 'tables'}" id="selector-panel">
             <label for="table-selector">테이블 선택</label>
             <select id="table-selector" disabled><option>불러오는 중…</option></select>
             <span class="hint" id="table-summary"></span>
@@ -56,39 +85,135 @@
             <a th:if="${admin && page != 'tables'}" th:href="@{/tables}" class="button">테이블 관리 열기</a>
         </section>
 
+        <div class="tabs" th:if="${page == 'crud'}" id="crud-modes" aria-label="데이터 입력 방식" hidden>
+            <button type="button" id="crud-form-tab" aria-pressed="true">폼 입력</button>
+            <button type="button" id="crud-sql-tab" aria-controls="crud-sql-panel" aria-pressed="false">SQL 직접 입력</button>
+        </div>
+        <section class="card" id="crud-sql-panel" th:if="${page == 'crud'}" hidden>
+            <div class="panel-bar"><h2>SQL 직접 입력</h2><button type="button" class="primary" id="crud-sql-preview">변경 내용 확인</button></div>
+            <div class="column-guide">
+                <p class="hint">UPDATE는 WHERE 컬럼 = 값으로 대상을 찾습니다. 기본 키로 한 행을, 다른 컬럼으로 조건에 맞는 여러 행을 수정할 수 있습니다. DELETE는 기본 키로 한 행을 지정하세요.</p>
+                <ul id="crud-columns" class="column-list" aria-label="선택한 테이블의 컬럼"></ul>
+            </div>
+            <div class="editor" id="crud-sql-editor" aria-label="데이터 변경 SQL 입력"></div>
+            <dialog id="crud-sql-dialog" aria-labelledby="crud-sql-title">
+                <header class="panel-bar"><h2 id="crud-sql-title">변경 내용 확인</h2></header>
+                <div class="form-fields">
+                    <pre id="crud-sql-details"></pre>
+                    <div id="bulk-preview" hidden>
+                        <div class="table-scroll"><table aria-label="일괄 수정 전후 값"><thead><tr id="bulk-columns"></tr></thead><tbody id="bulk-rows"></tbody></table></div>
+                        <div class="actions" id="bulk-pages"><button type="button" id="bulk-prev">이전</button><span id="bulk-range" class="metric" role="status"></span><button type="button" id="bulk-next">다음</button></div>
+                        <p class="hint">적용한 행은 한 번에 되돌릴 수 있습니다. 한 행이라도 변경되면 전체 되돌리기가 취소됩니다.</p>
+                    </div>
+                </div>
+                <footer class="dialog-actions"><button type="button" id="crud-sql-cancel">취소</button><button type="button" id="crud-sql-apply" class="primary">적용</button></footer>
+            </dialog>
+        </section>
+
         <section class="data-panel" id="data-panel" th:if="${page == 'explorer' || page == 'crud'}" hidden>
             <div class="panel-bar">
                 <div><h2>데이터</h2><span class="metric" id="row-count" aria-live="polite"></span></div>
                 <div class="actions">
                     <input type="search" id="search" aria-label="현재 테이블 데이터 검색" placeholder="현재 데이터 검색">
                     <button type="button" id="csv">CSV 다운로드</button>
-                    <button type="button" id="insert" class="primary" th:if="${admin && page == 'crud'}">행 등록</button>
-                    <button type="button" id="edit" th:if="${page == 'crud'}" disabled>행 수정</button>
-                    <button type="button" id="delete" class="danger" th:if="${page == 'crud'}" disabled>행 삭제</button>
+                    <button type="button" id="insert" class="primary" hidden th:if="${admin && page == 'crud'}">행 등록</button>
+                    <button type="button" id="edit" hidden th:if="${page == 'crud'}" disabled>행 수정</button>
+                    <button type="button" id="undo-update" hidden th:if="${page == 'crud'}">최근 수정 되돌리기</button>
+                    <button type="button" id="delete" hidden class="danger" th:if="${page == 'crud'}" disabled>행 삭제</button>
                 </div>
             </div>
-            <div class="upload-bar" th:if="${admin && page == 'crud'}">
-                <input type="file" id="xlsx" accept=".xlsx,.csv" hidden>
+            <details class="upload-bar" hidden th:if="${admin && page == 'crud'}">
+                <summary>파일 등록 (Excel·CSV)</summary>
+                <div class="upload-fields"><input type="file" id="xlsx" accept=".xlsx,.csv" hidden>
                 <button type="button" id="choose-xlsx" aria-describedby="xlsx-name">Excel·CSV 파일 선택</button>
                 <span class="hint" id="xlsx-name" role="status">선택한 파일 없음</span>
-                <button type="button" id="excel-import" disabled>등록 미리보기</button>
-            </div>
+                <button type="button" id="excel-import" disabled>등록 미리보기</button></div>
+            </details>
             <p class="context-note" id="data-hint" hidden></p>
             <div id="grid" class="grid" aria-label="테이블 데이터"></div>
         </section>
 
+        <section class="card" th:if="${page == 'users' and mainAdmin}" aria-label="사용자 연동">
+            <header class="panel-bar"><h2>사용자 연동</h2></header>
+            <div class="integration-options">
+                <div><div><h3>EAI 로그인</h3><p id="eai-status" class="hint" role="status"></p></div>
+                    <button id="open-eai" type="button">EAI 로그인 설정</button></div>
+                <div><div><h3>인사정보 동기화</h3><p id="im-status" class="hint" role="status"></p></div>
+                    <button id="open-im" type="button">IM 동기화</button></div>
+            </div>
+            <dialog id="eai-dialog" class="integration-dialog" aria-labelledby="eai-heading">
+                <header class="panel-bar"><h2 id="eai-heading">EAI 로그인 설정</h2><button type="button" id="close-eai">닫기</button></header>
+                <form id="eai-form" class="integration-body">
+                    <div class="integration-fields">
+                        <div class="wide"><label class="check-field"><input name="enabled" type="checkbox">EAI 로그인 사용</label>
+                            <p class="hint">끄면 메인 관리자만 로컬 비밀번호로 로그인할 수 있습니다.</p></div>
+                        <label class="wide">서버 URL<input name="endpoint" type="url"></label>
+                        <label class="wide">시스템 ID<input name="systemId"></label>
+                        <label>로그인 인터페이스 ID<input name="loginId"></label>
+                        <label>로그아웃 인터페이스 ID<input name="logoutId"></label>
+                    </div>
+                </form>
+                <p class="notice error" id="eai-error" role="alert" hidden></p>
+                <footer class="dialog-actions"><button type="submit" form="eai-form" class="primary">저장</button></footer>
+            </dialog>
+            <dialog id="im-dialog" class="integration-dialog" aria-labelledby="im-heading">
+                <header class="panel-bar"><h2 id="im-heading">IM 동기화</h2><button type="button" id="close-im">닫기</button></header>
+                <div class="tabs im-modes" role="group" aria-label="IM 동기화 작업">
+                    <button id="im-config-tab" type="button" aria-controls="im-form" aria-pressed="true">연동 설정</button>
+                    <button id="im-run-tab" type="button" aria-controls="im-run-panel" aria-pressed="false">동기화 실행</button>
+                </div>
+                <form id="im-form" class="integration-body">
+                    <fieldset class="integration-fields"><legend>Oracle 연결</legend>
+                        <label>호스트<input name="host" required></label>
+                        <label>포트<input name="port" type="number" min="1" max="65535" required></label>
+                        <label>서비스 이름<input name="service" required></label>
+                        <label>계정명<input name="username" autocomplete="off" required></label>
+                        <label class="wide">DB 비밀번호<input name="password" type="password" autocomplete="new-password"></label>
+                        <small class="hint wide" id="im-secret"></small>
+                    </fieldset>
+                    <fieldset class="integration-fields"><legend>조회 및 속성 매핑</legend>
+                        <label class="wide">조회 SQL<textarea name="query" rows="3"></textarea></label>
+                        <label>사번 컬럼 (로그인 ID)<input name="idColumn"></label>
+                        <label>재직 여부 컬럼 (Y가 재직)<input name="employmentColumn"></label>
+                        <label class="wide">사용자 속성 → 조회 컬럼 (JSON)<textarea name="attributes" rows="3" placeholder='{"사번":"EMP_ID","이름":"EMP_NAME","팀":"TEAM_CODE"}'></textarea><small class="hint">사번은 로그인 ID와 같은 컬럼에 매핑하세요. 매핑을 생략한 속성은 사용자 목록에 빈칸으로 표시됩니다.</small></label>
+                    </fieldset>
+                    <fieldset class="integration-fields"><legend>일일 증분 동기화(배치)</legend>
+                        <label class="check-field"><input name="scheduled" type="checkbox">매일 자동 실행</label>
+                        <label>실행 시각 (한국 시간)<input name="time" type="time"></label>
+                        <label class="wide">조회 SQL<textarea name="dailyQuery" rows="3"></textarea></label>
+                        <label>수정 일시 컬럼<input name="updatedColumn"></label>
+                    </fieldset>
+                </form>
+                <section id="im-run-panel" class="integration-body" hidden>
+                    <h3>단일 동기화</h3>
+                    <div class="single-sync"><label class="stacked-field">사번<input id="im-target"></label><button id="im-single">단일 동기화</button></div>
+                    <h3>전체·증분 동기화</h3>
+                    <p class="hint" id="im-schedule"></p>
+                    <div class="actions"><button id="im-full">전체 동기화</button><button id="im-daily">증분 동기화</button></div>
+                </section>
+                <p class="notice" id="im-message" role="status" hidden></p>
+                <footer id="im-config-actions" class="dialog-actions">
+                    <button type="button" id="im-test">연결 테스트</button><button type="submit" form="im-form" class="primary">설정 저장</button>
+                </footer>
+            </dialog>
+        </section>
         <section class="card" th:if="${page == 'users'}">
-            <div class="table-scroll"><table><thead id="account-head"></thead><tbody id="account-list"></tbody></table></div>
+            <div class="panel-bar"><h2>사용자 목록</h2><button type="button" id="edit-attributes">속성 설정</button></div>
+            <div class="table-scroll"><table class="user-table"><thead id="account-head"></thead><tbody id="account-list"></tbody></table></div>
             <dialog id="account-dialog" aria-labelledby="account-heading" aria-describedby="account-title">
                 <header class="panel-bar"><h2 id="account-heading">사용자 수정</h2><span id="account-title" class="hint"></span></header>
-                <div class="form-fields">
+                <div class="form-fields" id="account-settings">
                     <label class="check-field"><input type="checkbox" id="account-admin">관리자 권한</label>
                     <p class="hint" th:unless="${mainAdmin}">관리자 권한은 메인 관리자만 변경할 수 있습니다.</p>
                     <label class="check-field"><input type="checkbox" id="account-active">계정 활성</label>
-                    <label class="stacked-field">외부 식별자<input id="external-id"></label>
-                    <label class="stacked-field">사용자 속성 (JSON)<textarea id="account-attributes" rows="6" spellcheck="false"></textarea></label>
-                    <p id="account-error" class="notice error" role="alert" hidden></p>
+                    <label class="stacked-field">외부 ID (선택)<input id="external-id"><small class="hint">인사 시스템에서 이 계정을 식별하는 값입니다.</small></label>
+                    <div id="account-values" class="stack"></div>
                 </div>
+                <div class="form-fields" id="attribute-settings">
+                    <label class="stacked-field">공통 속성 목록 (JSON)<textarea id="account-attributes" rows="6" spellcheck="false"></textarea></label>
+                    <p class="hint">사번을 포함해 속성 이름을 표시할 순서대로 입력하세요. 목록에서 뺀 속성의 기존 값은 보존됩니다.</p>
+                </div>
+                <p id="account-error" class="notice error" role="alert" hidden></p>
                 <footer class="dialog-actions"><button type="button" id="account-cancel">취소</button><button type="button" id="account-save" class="primary">저장</button></footer>
             </dialog>
         </section>
@@ -98,14 +223,14 @@
                 <div class="column-guide">
                     <div class="actions"><label for="table-selector">테이블 목록</label><select id="table-selector" disabled><option>불러오는 중…</option></select></div>
                     <p class="hint" id="columns-status" role="status"></p>
-                    <ul id="query-columns" aria-label="선택한 테이블의 컬럼" hidden></ul>
+                    <ul id="query-columns" class="column-list" aria-label="선택한 테이블의 컬럼" hidden></ul>
                 </div>
                 <div class="editor" id="sql-editor" aria-label="조회 SQL 입력"></div>
             </section>
             <section class="data-panel" id="query-results" hidden>
                 <div class="panel-bar">
                     <div><h2>조회 결과</h2><span id="result-count" class="metric" aria-live="polite"></span></div>
-                    <div class="actions"><button type="button" id="edit-query">SQL 재편집</button><button type="button" id="clear-results">초기화</button><button type="button" id="csv" disabled>CSV 다운로드</button></div>
+                    <div class="actions"><button type="button" id="clear-results">결과 지우기</button><button type="button" id="csv" disabled>CSV 다운로드</button></div>
                 </div>
                 <div id="grid" class="grid" aria-label="SQL 조회 결과"></div>
             </section>
@@ -116,6 +241,26 @@
                 <div class="panel-bar"><h2>CREATE TABLE</h2><button type="button" id="create-table" class="primary">테이블 생성</button></div>
                 <p class="context-note">테이블 이름과 컬럼을 지정하세요. 생성한 테이블은 관리 대상으로 등록됩니다.</p>
                 <div class="editor tall" id="sql-editor" aria-label="테이블 생성 SQL 입력"></div>
+            </section>
+            <section class="card" id="alter-panel" hidden>
+                <div class="panel-bar"><h2>테이블 구조 변경</h2></div>
+                <div class="column-guide">
+                    <strong id="alter-columns-label">현재 컬럼</strong>
+                    <ul id="alter-columns" class="column-list" aria-labelledby="alter-columns-label"></ul>
+                    <p class="hint" id="alter-columns-empty" hidden>표시할 컬럼이 없습니다.</p>
+                </div>
+                <div class="editor" id="alter-sql" aria-label="ALTER TABLE SQL"></div>
+                <div class="option-bar alter-actions">
+                    <label class="check-field"><input type="checkbox" id="reset-data">기존 데이터 초기화 요청</label>
+                    <button type="button" id="alter-preview">변경 전후 비교</button>
+                </div>
+                <dialog id="alter-dialog" aria-labelledby="alter-title">
+                    <header class="panel-bar"><h2 id="alter-title">테이블 구조 변경 확인</h2></header>
+                    <div class="form-fields"><pre id="alter-details"></pre>
+                        <label class="stacked-field" id="confirm-label">초기화할 테이블 이름<input id="confirm-name" autocomplete="off"></label>
+                    </div>
+                    <footer class="dialog-actions"><button id="alter-cancel">취소</button><button id="alter-apply" class="primary">적용</button></footer>
+                </dialog>
             </section>
             <section id="inventory" class="card" hidden>
                 <div class="panel-bar"><h2>업무 테이블</h2><span id="inventory-count" class="metric"></span></div>
@@ -130,9 +275,12 @@
                 <div class="panel-bar"><h2>조회 권한</h2></div>
                 <div class="option-bar"><label class="check-field"><input type="checkbox" id="public-read">모든 활성 사용자 조회 허용</label></div>
                 <div class="permission-form">
-                    <label>사용자 검색<input type="search" id="user-search"></label>
-                    <label>사용자<select id="user"></select></label>
-                    <button type="button" id="grant">조회 허용</button>
+                    <div class="search-picker">
+                        <label for="user-search">사용자 검색</label>
+                        <input type="search" id="user-search" role="combobox" autocomplete="off" aria-autocomplete="list" aria-controls="user-options" aria-expanded="false">
+                        <ul id="user-options" class="search-options" role="listbox" aria-label="사용자 검색 결과" hidden></ul>
+                    </div>
+                    <button type="button" id="grant" disabled>조회 허용</button>
                 </div>
                 <div class="grant-section">
                     <h3>개별 조회 허용 <span class="metric" id="read-count"></span></h3>
@@ -142,14 +290,17 @@
             </section>
             <section id="edit-permission-panel" class="card" hidden>
                 <div class="panel-bar"><h2>수정·삭제 권한</h2></div>
-                <div class="grant-section">
+                <div class="permission-form"><label>권한 부여 방식
+                    <select id="edit-mode"><option value="ATTRIBUTE">사용자 속성 매핑</option><option value="ROW">특정 행 지정</option></select>
+                </label><span class="hint">방식을 바꾸면 기존 설정은 보관되며 선택한 방식만 적용됩니다.</span></div>
+                <div class="grant-section" id="mapping-section" hidden>
                     <h3>사용자 속성 매핑</h3>
                     <p class="hint">사용자 속성과 행의 값이 모두 일치하면 수정할 수 있습니다. 동명이인을 구분하려면 사번을 사용하세요.</p>
                     <div class="permission-form"><label>사용자 속성<select id="attribute"></select></label>
                         <label>업무 컬럼<select id="mapped-column"></select></label><button id="add-mapping">매핑 저장</button></div>
                     <ul id="mapping-list"></ul>
                 </div>
-                <div class="grant-section">
+                <div class="grant-section" id="row-section" hidden>
                     <h3>특정 행 지정</h3>
                     <p class="hint" id="row-grant-note"></p>
                     <div class="permission-form">
@@ -161,21 +312,6 @@
                     <ul class="grant-list" id="row-grants"></ul>
                     <p class="hint" id="legacy-note" hidden></p>
                 </div>
-            </section>
-            <section class="card" id="alter-panel" hidden>
-                <div class="panel-bar"><h2>테이블 구조 변경</h2></div>
-                <div class="editor" id="alter-sql" aria-label="ALTER TABLE SQL"></div>
-                <div class="option-bar alter-actions">
-                    <label class="check-field"><input type="checkbox" id="reset-data">기존 데이터 초기화 요청</label>
-                    <button type="button" id="alter-preview">변경 전후 비교</button>
-                </div>
-                <dialog id="alter-dialog" aria-labelledby="alter-title">
-                    <header class="panel-bar"><h2 id="alter-title">테이블 구조 변경 확인</h2></header>
-                    <div class="form-fields"><pre id="alter-details"></pre>
-                        <label class="stacked-field" id="confirm-label">초기화할 테이블 이름<input id="confirm-name" autocomplete="off"></label>
-                    </div>
-                    <footer class="dialog-actions"><button id="alter-cancel">취소</button><button id="alter-apply" class="primary">적용</button></footer>
-                </dialog>
             </section>
         </th:block>
     </main>

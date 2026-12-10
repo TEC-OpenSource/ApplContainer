@@ -41,6 +41,7 @@ public class CreateParser extends Tokens {
                         nullable = true;
                     } else if (at("PRIMARY") || at("UNIQUE"))
                         constraints.add(new ConstraintDefinition(primaryOrUnique(), List.of(name)));
+                    else if (!identity && take("AUTO_INCREMENT")) identity = true;
                     else if (take("GENERATED") && !identity) {
                         identity = true;
                         always = take("ALWAYS");

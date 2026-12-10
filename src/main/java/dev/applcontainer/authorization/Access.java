@@ -13,20 +13,27 @@ import java.util.*;
 @Service
 public class Access {
     public record Actor(long id, String name, boolean admin, boolean mainAdmin) {
+        public void requireMainAdmin() {
+            if (!mainAdmin) throw Problem.denied();
+        }
+
         public void requireAdmin() {
             if (!admin) throw Problem.denied();
         }
     }
 
-    public record Entry(long id, String name, long relation, long version, boolean publicRead) {}
+    public enum EditMode { ATTRIBUTE, ROW }
+
+    public record Entry(long id, String name, long relation, long version, boolean publicRead, EditMode editMode) {}
 
     public record Mapping(String attribute, String column, boolean active) {}
 
-    public record Policy(List<Mapping> mappings, Map<String, String> attributes, Set<String> assignedKeys) {
+    public record Policy(EditMode mode, List<Mapping> mappings, Map<String, String> attributes, Set<String> assignedKeys) {
         public boolean permits(TableInfo table, Map<String, String> values) {
-            if (!assignedKeys.isEmpty() && table.primary().size() == 1) {
+            if (mode == EditMode.ROW) {
+                if (table.primary().size() != 1) return false;
                 var pk = table.primary().getFirst();
-                if (assignedKeys.contains(Records.keyPrefix(pk) + values.get(pk.name()))) return true;
+                return assignedKeys.contains(Records.keyPrefix(pk) + values.get(pk.name()));
             }
             if (mappings.isEmpty()) return false;
             for (var mapping : mappings) {
@@ -43,8 +50,10 @@ public class Access {
         }
 
         public static boolean compatible(TableInfo.Column column) {
-            return column.jdbcType() == java.sql.Types.VARCHAR
-                    && Set.of("varchar", "text").contains(column.nativeType());
+            return (column.jdbcType() == java.sql.Types.VARCHAR
+                            || column.jdbcType() == java.sql.Types.LONGVARCHAR)
+                    && Set.of("varchar", "text")
+                            .contains(column.nativeType().toLowerCase(Locale.ROOT));
         }
     }
 
@@ -57,21 +66,27 @@ public class Access {
     // One database-wide fence. Requests overlap, policy/schema writers wait for readers to finish.
     public void fence(boolean exclusive) {
         meta.statement(
-                        exclusive
-                                ? "SELECT pg_advisory_xact_lock(204126,2)"
-                                : "SELECT pg_advisory_xact_lock_shared(204126,2)")
+                        meta.names().mysql()
+                                ? "SELECT id FROM {tables}.policy_lock WHERE id=1"
+                                        + (exclusive ? " FOR UPDATE" : " FOR SHARE")
+                                : exclusive
+                                        ? "SELECT pg_advisory_xact_lock(204126,2)"
+                                        : "SELECT pg_advisory_xact_lock_shared(204126,2)")
                 .query((r, i) -> true)
                 .single();
     }
 
     public Actor actor() {
         fence(false);
-        String name = SecurityContextHolder.getContext().getAuthentication().getName();
+        var authentication = SecurityContextHolder.getContext().getAuthentication();
+        var employee = authentication.getPrincipal() instanceof dev.applcontainer.authentication.EaiAuthentication.Employee e ? e : null;
         var actor =
                 meta.statement(
-                                "SELECT id,username,role,main_admin FROM {users}.users WHERE username=? AND"
-                                        + " active")
-                        .param(name)
+                                "SELECT id,username,role,main_admin FROM {users}.users WHERE"
+                                    + " username=? AND active AND (main_admin OR (im_managed AND im_employed AND im_generation=? AND EXISTS"
+                                    + " (SELECT 1 FROM {users}.eai_settings WHERE id=1 AND enabled AND revision=?)))")
+                        .params(authentication.getName(), employee == null ? -1L : employee.generation(),
+                                employee == null ? -1L : employee.config().revision())
                         .query(
                                 (r, i) ->
                                         new Actor(
@@ -87,7 +102,7 @@ public class Access {
 
     private static final String VISIBLE =
             """
-            SELECT id,table_name,relation_id,metadata_version,public_read FROM {tables}.table_registry r
+            SELECT id,table_name,relation_id,metadata_version,public_read,edit_mode FROM {tables}.table_registry r
             WHERE (? OR public_read OR EXISTS (SELECT 1 FROM {tables}.table_permissions p
                 WHERE p.table_id=r.id AND p.user_id=?))
             """;
@@ -104,7 +119,8 @@ public class Access {
                                         r.getString(2),
                                         r.getLong(3),
                                         r.getLong(4),
-                                        r.getBoolean(5)))
+                                        r.getBoolean(5),
+                                        EditMode.valueOf(r.getString(6))))
                 .list();
     }
 
@@ -138,12 +154,18 @@ public class Access {
         return result;
     }
 
-    public Policy policy(long table, Actor actor) {
-        if (actor.admin()) return new Policy(List.of(), Map.of(), Set.of());
-        var keys = meta.statement("SELECT key_type,key_value FROM {tables}.row_edit_grants WHERE table_id=? AND user_id=?")
-                .params(table, actor.id())
-                .query((r, i) -> r.getString(1) + r.getString(2))
-                .list();
-        return new Policy(mappings(table), attributes(actor.id()), Set.copyOf(keys));
+    public Policy policy(Entry table, Actor actor) {
+        if (actor.admin()) return new Policy(table.editMode(), List.of(), Map.of(), Set.of());
+        var mappings = mappings(table.id());
+        if (table.editMode() == EditMode.ATTRIBUTE)
+            return new Policy(table.editMode(), mappings, attributes(actor.id()), Set.of());
+        var keys =
+                meta.statement(
+                                "SELECT key_type,key_value FROM {tables}.row_edit_grants WHERE"
+                                    + " table_id=? AND user_id=?")
+                        .params(table.id(), actor.id())
+                        .query((r, i) -> r.getString(1) + r.getString(2))
+                        .list();
+        return new Policy(table.editMode(), mappings, Map.of(), Set.copyOf(keys));
     }
 }

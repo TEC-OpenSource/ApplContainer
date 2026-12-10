@@ -18,6 +18,16 @@ public class Migrations implements FlywayMigrationStrategy {
 
     @Override
     public void migrate(Flyway legacy) {
+        if (schemas.mysql()) {
+            try {
+                legacy.migrate();
+                EventContext.event("MIGRATION", "SUCCESS", 0, 0);
+            } catch (RuntimeException failure) {
+                EventContext.event("MIGRATION", "FAILURE", 0, 0);
+                throw failure;
+            }
+            return;
+        }
         try (var c = legacy.getConfiguration().getDataSource().getConnection();
                 var sql = c.createStatement()) {
             sql.execute("SET lock_timeout='10s'");

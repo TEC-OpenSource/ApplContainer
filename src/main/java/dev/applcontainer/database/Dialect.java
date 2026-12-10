@@ -1,5 +1,6 @@
 package dev.applcontainer.database;
 
+import dev.applcontainer.metadata.TableInfo;
 import dev.applcontainer.schema.TableDefinition;
 
 import java.sql.Connection;
@@ -7,6 +8,14 @@ import java.sql.SQLException;
 
 public interface Dialect {
     String schema();
+
+    default boolean mysql() {
+        return false;
+    }
+
+    default String exact(String column) {
+        return column + " COLLATE \"C\" = ?";
+    }
 
     String catalog(Connection connection) throws SQLException;
 
@@ -24,9 +33,15 @@ public interface Dialect {
 
     String lock();
 
+    String undoStamp(TableInfo.Column key);
+
     String returning();
 
     String type(TableDefinition.DataTypeDefinition type);
+
+    default String defaultValue(TableDefinition.DataTypeDefinition type, String value) {
+        return literal(value);
+    }
 
     String create(TableDefinition table);
 

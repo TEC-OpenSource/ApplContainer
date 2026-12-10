@@ -27,7 +27,8 @@ PostgreSQL의 데이터 디렉터리는 명명된 볼륨 `database`에 저장합
 | --- | --- | --- |
 | `APP_BIND`, `APP_PORT` | `127.0.0.1`, `8080` | 웹 접속 주소 |
 | `EXCEL_FILE_LIMIT`, `EXCEL_REQUEST_LIMIT`, `EXCEL_ROW_LIMIT` | 4MB, 5MB, 10000 | 파일·요청·등록 행 수 한도 |
-| `GRID_LIMIT` | 3000 | Explorer와 CRUD 화면의 최대 조회 행 수 |
+| `IM_SETTINGS_KEY`, `IM_DB_PASSWORD` | 없음 | IM 비밀번호 저장용 Base64 키 또는 WAS에서 제공하는 Oracle 조회 비밀번호 |
+| `GRID_LIMIT` | 3000 | Table Explorer와 Data Editor 화면의 최대 조회 행 수 |
 | `QUERY_LIMIT` | 10000 | SQL 결과 최대 행 수 |
 | `QUERY_TIMEOUT` | 10 | 조회 전용 DB 세션의 문장 제한 시간(초) |
 | `QUERY_CONCURRENCY` | 3 | 단일 WAS에서 동시에 실행할 수 있는 조회 요청 수 |
@@ -39,7 +40,7 @@ PostgreSQL의 데이터 디렉터리는 명명된 볼륨 `database`에 저장합
 애플리케이션이 기동하고 Flyway가 완료된 뒤 필요할 때만 실행합니다.
 
 ```sh
-podman compose exec -T postgres psql -X -U postgres -d applcontainer < fixtures/development.sql
+podman compose exec -T postgres psql -X -U postgres -d applcontainer < example/fixtures/development.sql
 ```
 
 | 테이블 | 데이터 | 검증 용도 |
@@ -47,7 +48,7 @@ podman compose exec -T postgres psql -X -U postgres -d applcontainer < fixtures/
 | `fixture_assets` | 합성 자산 3,000행 | 문자열 PK, 날짜·Boolean·Decimal, 대량 조회, 담당자 |
 | `fixture_observations` | 관측값 8행 | 자동 증가 PK, Timestamp, 실수, Unique |
 
-Fixture 계정은 **fixture / fixture**입니다. 이 계정은 `fixture_assets`의 모든 행을 조회하고 `LAB-0001`을 수정할 수 있습니다. SQL을 반복 실행해도 행과 권한 매핑은 중복되지 않습니다.
+개발용 SQL에는 `fixture` 계정의 테이블·행 권한 예시가 들어 있습니다. 이 로컬 일반 계정은 웹 로그인에 사용할 수 없습니다. 일반 사용자 로그인·권한 테스트는 격리한 HTTPS EAI 서버와 IM 계정으로 실행합니다. SQL을 반복 실행해도 행과 권한 매핑은 중복되지 않습니다.
 
 ## 버전 선정
 
@@ -60,6 +61,7 @@ Fixture 계정은 **fixture / fixture**입니다. 이 계정은 `fixture_assets`
 | Spring MVC·JDBC / Security | 7.1.0 / 7.2.0 | Boot BOM 관리. [관리 의존성](https://docs.spring.io/spring-boot/appendix/dependency-versions/coordinates.html) |
 | Thymeleaf / HikariCP / Jackson / Tomcat | 3.1.7.RELEASE / 7.1.0 / 3.1.8 / 11.0.27 | 서버 렌더링, 풀, JSON, 내장 WAS의 Boot 관리 버전. [관리 의존성](https://docs.spring.io/spring-boot/appendix/dependency-versions/coordinates.html) |
 | PostgreSQL | 18.7-trixie | PostgreSQL은 메이저 버전별 5년 지원. 최신 메이저는 19이며 Flyway가 검증한 18 계열의 최신 마이너를 선택. [버전 정책](https://www.postgresql.org/support/versioning/) · [Flyway 검증 범위](https://documentation.red-gate.com/flyway/reference/database-driver-reference/postgresql-database) |
+| MySQL / Connector/J | 9.7.4.1 LTS / 26.10.0 | 소스 설치에서 선택 가능. DB 이미지는 9.7 LTS 패치를 고정하고, 드라이버와 Flyway MySQL 모듈은 Spring Boot BOM을 사용. [설치와 호환성](../deployment/MYSQL.md) |
 | PostgreSQL JDBC / Flyway | 42.7.14 / 12.11.0 | Boot BOM과 PostgreSQL 전용 Flyway 모듈 사용. [관리 의존성](https://docs.spring.io/spring-boot/appendix/dependency-versions/coordinates.html) |
 | AG Grid Community / Monaco Editor | 36.3.0 / 0.58.0 | Community 그리드와 SQL 언어 지원이 포함된 정식 브라우저 배포본. [AG Grid 릴리스](https://www.ag-grid.com/documentation-archive/) · [Monaco 릴리스](https://github.com/microsoft/monaco-editor/releases/tag/v0.58.0) |
 | Apache POI | 6.0.0 | xlsx 등록용 정식 버전. [공식 릴리스](https://poi.apache.org/download.html) |

@@ -10,6 +10,12 @@ public class Problem extends RuntimeException {
         this.status = status;
     }
 
+    public static final class StaleUndo extends Problem {
+        public StaleUndo() {
+            super(HttpStatus.CONFLICT, "현재 행이나 최근 수정 내역이 달라져 되돌릴 수 없습니다. 데이터를 새로고침하세요.");
+        }
+    }
+
     public static Problem invalid(String message) {
         return new Problem(HttpStatus.BAD_REQUEST, message);
     }
