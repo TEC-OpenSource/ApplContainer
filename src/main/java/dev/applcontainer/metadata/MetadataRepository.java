@@ -29,7 +29,7 @@ public class MetadataRepository {
                     "import_requests");
 
     private boolean business(String name) {
-        if (name == null || SYSTEM.contains(name)) return false;
+        if (name == null || SYSTEM.stream().anyMatch(key -> ddl.names().physical(key).equals(name))) return false;
         if (!dialect.mysql()) return true;
         String lower = name.toLowerCase(Locale.ROOT);
         return name.matches("[A-Za-z_][A-Za-z_0-9]*")

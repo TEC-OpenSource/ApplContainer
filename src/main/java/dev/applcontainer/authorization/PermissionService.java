@@ -160,7 +160,7 @@ public class PermissionService {
                                         + "=?"
                                         + (dialect.mysql()
                                                 ? " ON DUPLICATE KEY UPDATE"
-                                                        + " key_name=row_edit_grants.key_name"
+                                                        + " key_name=" + dialect.quote(meta.names().physical("row_edit_grants")) + ".key_name"
                                                 : " ON CONFLICT DO NOTHING");
                         changed =
                                 ddl.sql()
@@ -200,7 +200,7 @@ public class PermissionService {
                         ? "INSERT INTO {tables}.table_permissions(table_id,user_id) VALUES (?,?)"
                                 + (dialect.mysql()
                                         ? " ON DUPLICATE KEY UPDATE"
-                                              + " user_id=table_permissions.user_id"
+                                              + " user_id=" + dialect.quote(meta.names().physical("table_permissions")) + ".user_id"
                                         : " ON CONFLICT DO NOTHING")
                         : "DELETE FROM {tables}.table_permissions WHERE table_id=? AND user_id=?";
         meta.statement(sql).params(id, g.userId()).update();

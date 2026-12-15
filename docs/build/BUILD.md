@@ -1,22 +1,38 @@
 # 폐쇄망 반입 파일 준비
 
-인터넷에 연결된 빌드 장비에서 Podman과 Python 3.9 이상을 사용합니다. 빌드 스크립트는 Compose 설정을 읽기 위해 PyYAML을 사용합니다. podman-compose가 설치된 Python 환경에는 이 모듈이 포함되어 있습니다. 다른 CPU용 이미지를 빌드할 때는 해당 아키텍처를 실행할 수 있는 빌더 또는 에뮬레이션이 필요합니다.
+인터넷에 연결된 빌드 장비에서 실행합니다. 이미 tar를 받았다면 [폐쇄망 배포 안내](../deployment/DEPLOYMENT.md)에서 설치 방법을 선택합니다.
+
+## 준비
+
+- Podman, Python 3.9 이상과 PyYAML이 필요합니다. `python3 -c "import yaml"`로 빌드에 사용할 Python에서 PyYAML을 읽을 수 있는지 확인합니다.
+- 빌드 장비와 대상 서버의 CPU가 다르면 대상 아키텍처를 실행할 수 있는 빌더나 에뮬레이션이 필요합니다.
+- 같은 버전의 파일이 출력 디렉터리에 있으면 교체됩니다. 이전 파일을 보존하려면 새 출력 디렉터리를 지정합니다.
+
+## 빌드
+
+프로젝트 루트에서 두 아키텍처를 모두 빌드합니다.
 
 ```sh
 python3 scripts/package-deploy.py
 ```
 
-기본 출력 폴더는 `dist/`입니다. 1.0.0의 배포 파일은 아래 두 개이며 각각 같은 이름의 `.sha256` 파일이 생성됩니다.
-
-| 대상 서버 | 배포 파일 |
-| --- | --- |
-| Linux AMD64 (x86_64) | `applcontainer-1.0.0-linux-amd64.tar` |
-| Linux ARM64 (aarch64) | `applcontainer-1.0.0-linux-arm64.tar` |
-
-한 아키텍처만 빌드하거나 별도 폴더에 저장할 때는 아래처럼 지정합니다.
+ARM64용만 별도 경로에 만들 때는 다음과 같이 지정합니다. AMD64용은 `linux/amd64`를 사용합니다.
 
 ```sh
-python3 scripts/package-deploy.py --platform linux/arm64 --output-dir dist
+python3 scripts/package-deploy.py --platform linux/arm64 --output-dir dist/arm64
 ```
 
-각 tar에는 해당 CPU용 WAS·PostgreSQL·MySQL 이미지, 여섯 가지 설치 구성과 예제가 들어 있습니다. 설치 시 DB와 역할을 선택하면 필요한 이미지만 로드합니다. WAS 전용 서버에는 DB 관리자 비밀번호가 필요하지 않습니다. [폐쇄망 설치 순서](../deployment/DEPLOYMENT.md)
+## 산출물과 전달
+
+기본 출력 경로는 `dist/`입니다. 파일명은 `pom.xml`의 버전을 따릅니다. 아래는 1.1.0 예시입니다.
+
+| 대상 서버 | 배포 파일 | 체크섬 파일 |
+|---|---|---|
+| Linux AMD64 (x86_64) | `applcontainer-1.1.0-linux-amd64.tar` | `applcontainer-1.1.0-linux-amd64.tar.sha256` |
+| Linux ARM64 (aarch64) | `applcontainer-1.1.0-linux-arm64.tar` | `applcontainer-1.1.0-linux-arm64.tar.sha256` |
+
+1. 출력 경로에서 `sha256sum -c 파일명.tar.sha256`으로 해당 tar를 검증합니다.
+2. 서버 CPU에 맞는 tar와 체크섬 파일을 함께 전달합니다. DB 서버와 WAS 서버의 CPU가 같으면 같은 파일을 사용합니다.
+3. 설치 담당자는 반입 후 [최초 기동](../deployment/README.txt) 1단계에 따라 tar와 압축을 푼 파일을 각각 확인합니다.
+
+각 tar에는 WAS·PostgreSQL·MySQL 이미지, 통합·DB 전용·WAS 전용 구성, 설치 스크립트, 문서와 예제가 들어 있습니다. 설치할 때 선택한 구성에 필요한 이미지만 불러옵니다.

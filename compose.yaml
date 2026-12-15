@@ -13,7 +13,7 @@ services:
       MIGRATION_PASSWORD: ${MIGRATION_PASSWORD:?Set MIGRATION_PASSWORD in .env}
     volumes:
       - database:/var/lib/postgresql
-      - ./db/init:/docker-entrypoint-initdb.d:ro,Z
+      - ${DB_INIT_DIR:-./db/init}:/docker-entrypoint-initdb.d:ro,Z
     networks:
       - application
     healthcheck:
@@ -24,7 +24,7 @@ services:
       start_period: 10s
 
   application:
-    image: localhost/applcontainer:1.0.0
+    image: localhost/applcontainer:1.1.0
     build:
       context: .
       dockerfile: Containerfile
@@ -34,7 +34,7 @@ services:
         condition: service_healthy
     environment:
       SPRING_PROFILES_ACTIVE: prototype
-      DB_URL: jdbc:postgresql://${DB_HOST:-postgres}:${DB_PORT:-5432}/${DB_NAME:-applcontainer}?sslmode=${DB_SSLMODE:-prefer}
+      DB_URL: jdbc:postgresql://${DB_HOST:-postgres}:${DB_PORT:-5432}/${DB_NAME:-applcontainer}?sslmode=${DB_SSLMODE:-prefer}&sslrootcert=${DB_SSL_ROOT_CERT:-/etc/appl-tls/ca.pem}
       DB_TABLE_SCHEMA: ${DB_TABLE_SCHEMA:-table_data}
       DB_USER_SCHEMA: ${DB_USER_SCHEMA:-hr_data}
       DB_LOG_SCHEMA: ${DB_LOG_SCHEMA:-log_data}
@@ -58,6 +58,9 @@ services:
       - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8080}:8080"
     networks:
       - application
+    volumes:
+      - ${DB_SITE_DIR:-./db-site}:/etc/appl-db:ro,z
+      - ${DB_TLS_DIR:-./db-tls}:/etc/appl-tls:ro,z
     security_opt:
       - no-new-privileges:true
     cap_drop:

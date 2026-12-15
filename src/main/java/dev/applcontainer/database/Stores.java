@@ -3,6 +3,8 @@ package dev.applcontainer.database;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
@@ -11,6 +13,9 @@ import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.JdbcTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.HashMap;
+import java.util.Map;
 
 @Configuration
 public class Stores {
@@ -43,24 +48,57 @@ public class Stores {
         this.env = env;
     }
 
+    private String credential(String key) {
+        if (!env.getProperty("APPL_ENCRYPTED", Boolean.class, false))
+            return env.getRequiredProperty(key);
+        // Keep literal password characters, including Spring placeholder syntax.
+        try {
+            return java.nio.file.Files.readString(java.nio.file.Path.of("/run/appl-private/config", key));
+        } catch (java.io.IOException failure) {
+            throw new IllegalStateException("Cannot read WAS credential " + key, failure);
+        }
+    }
+
     @Bean
     SchemaNames schemas() {
+        var names = new HashMap<>(Binder.get(env)
+                .bind("appl.db.names", Bindable.mapOf(String.class, String.class))
+                .orElse(Map.of()));
+        boolean templates = env.getProperty("appl.db.use-login-roles", Boolean.class, false);
+        if (templates) {
+            names.put("app_meta_user", env.getProperty("META_ROLE", credential("META_USER")));
+            names.put("app_ddl", env.getProperty("DDL_ROLE", credential("DDL_USER")));
+            names.put("app_migration", env.getProperty("MIGRATION_ROLE", credential("MIGRATION_USER")));
+        }
+        if (templates || env.getProperty("appl.db.existing", Boolean.class, false)) {
+            // The DBA can grant access through a role distinct from the JDBC login.
+            names.put("app_crud", env.getProperty("CRUD_ROLE", credential("CRUD_USER")));
+            names.put("app_query", env.getProperty("QUERY_ROLE", credential("QUERY_USER")));
+        }
+        String url = env.getRequiredProperty("spring.flyway.url");
+        boolean mysql = url.startsWith("jdbc:mysql:");
+        if (!mysql && !url.startsWith("jdbc:postgresql:"))
+            throw new IllegalArgumentException("Expected a MySQL or PostgreSQL JDBC URL");
+        String engine = env.getProperty("appl.db.engine", mysql ? "mysql" : "postgres");
+        if (!engine.equals(mysql ? "mysql" : "postgres"))
+            throw new IllegalArgumentException("Database configuration and JDBC driver do not match");
         return new SchemaNames(
-                env.getProperty("DB_TABLE_SCHEMA", "table_data"),
-                env.getProperty("DB_USER_SCHEMA", "hr_data"),
-                env.getProperty("DB_LOG_SCHEMA", "log_data"),
-                env.getRequiredProperty("spring.flyway.url").startsWith("jdbc:mysql:"));
+                names.getOrDefault("table_data", env.getProperty("DB_TABLE_SCHEMA", "table_data")),
+                names.getOrDefault("hr_data", env.getProperty("DB_USER_SCHEMA", "hr_data")),
+                names.getOrDefault("log_data", env.getProperty("DB_LOG_SCHEMA", "log_data")),
+                mysql, names);
     }
 
     @Bean
     org.springframework.boot.flyway.autoconfigure.FlywayConfigurationCustomizer migrationSchemas(
             SchemaNames names) {
         return config -> {
-            config.placeholders(names.placeholders());
+            config.placeholders(names.placeholders()).table(names.physical("flyway_schema_history"));
             if (names.mysql())
-                config.locations("classpath:db/migration/mysql")
-                        .schemas(names.logs())
-                        .defaultSchema(names.logs());
+                config.schemas(names.logs()).defaultSchema(names.logs());
+            String location = env.getProperty("appl.db.migrations");
+            if (location != null) config.locations(location);
+            else if (names.mysql()) config.locations("classpath:db/migration/mysql");
         };
     }
 
@@ -72,8 +110,11 @@ public class Stores {
     private Store store(String role, String password, boolean readOnly) {
         var config = new HikariConfig();
         config.setJdbcUrl(env.getRequiredProperty("spring.flyway.url"));
-        config.setUsername(env.getProperty(password.replace("PASSWORD", "USER"), role));
-        config.setPassword(env.getRequiredProperty(password));
+        String key = password.replace("PASSWORD", "USER");
+        config.setUsername(env.getProperty("APPL_ENCRYPTED", Boolean.class, false)
+                ? credential(key)
+                : schemas().names().getOrDefault(role, env.getProperty(key, role)));
+        config.setPassword(credential(password));
         config.setPoolName(role);
         config.setMaximumPoolSize(env.getProperty("DB_POOL_SIZE", Integer.class, 8));
         config.setConnectionTimeout(

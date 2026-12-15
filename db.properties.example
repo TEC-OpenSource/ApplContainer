@@ -1,0 +1,43 @@
+# 외부 DB 연결용입니다. 최초 설치 SQL은 비밀번호를 발급받기 전에 계정명과 테이블명만으로 생성할 수 있습니다.
+# db.properties로 복사합니다. 계정명과 비밀번호는 처리 후 @vault로 바뀝니다.
+# = 바로 뒤에 값을 입력합니다. 따옴표, 공백, #, $, =도 비밀번호의 일부입니다.
+# 운영은 네 계정을 분리합니다. 네이티브 테스트 DB에서 같은 계정을 지정하면 비밀번호는 한 번만 입력합니다.
+META_USER=
+META_PASSWORD=
+CRUD_USER=
+CRUD_PASSWORD=
+QUERY_USER=
+QUERY_PASSWORD=
+DDL_USER=
+DDL_PASSWORD=
+
+# 기존 접속 주소를 사용하면 다음 세 줄을 주석으로 둡니다.
+# 아래 값을 지정하면 서버 인증서와 호스트 이름을 검증합니다.
+# DB_HOST=db.example.internal
+# DB_PORT=5432
+# DB_NAME=applcontainer
+
+# DB의 권한 부여 대상이 접속 계정과 다를 때만 지정합니다.
+# CRUD_ROLE=
+# QUERY_ROLE=
+
+# 논리 이름 : 실제 이름 (생략하면 기존 이름 사용)
+# table_data : table_data
+# hr_data : hr_data
+# log_data : log_data
+# app_policy : app_policy
+# users : app_meta
+# user_attributes : user_attributes
+# user_attribute_columns : user_attribute_columns
+# eai_settings : eai_settings
+# im_settings : im_settings
+# policy_lock : policy_lock
+# table_registry : table_registry
+# table_permissions : table_permissions
+# row_permissions : row_permissions
+# row_edit_grants : row_edit_grants
+# attribute_mappings : attribute_mappings
+# import_requests : import_requests
+# audit_log : audit_log
+# update_undo : update_undo
+# bulk_update_previews : bulk_update_previews

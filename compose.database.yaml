@@ -15,7 +15,7 @@ services:
       MIGRATION_PASSWORD: ${MIGRATION_PASSWORD:?Set MIGRATION_PASSWORD in .env}
     volumes:
       - database:/var/lib/postgresql
-      - ./db/init:/docker-entrypoint-initdb.d:ro,Z
+      - ${DB_INIT_DIR:-./db/init}:/docker-entrypoint-initdb.d:ro,Z
     networks:
       - application
     healthcheck:

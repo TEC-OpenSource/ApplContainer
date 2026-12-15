@@ -102,18 +102,21 @@ public class Postgres extends SqlDialect {
 
     public void grant(Connection c, String name) throws SQLException {
         try (var s = c.createStatement()) {
-            s.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON " + table(name) + " TO app_crud");
-            s.execute("GRANT SELECT ON " + table(name) + " TO app_query");
+            s.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON " + table(name) + " TO " + quote(names.physical("app_crud")));
+            s.execute("GRANT SELECT ON " + table(name) + " TO " + quote(names.physical("app_query")));
         }
         // PostgreSQL can report an ineffective GRANT as a warning.
         try (var p =
                 c.prepareStatement(
                         """
-                        SELECT has_table_privilege('app_query',?, 'SELECT') AND
-                               has_table_privilege('app_crud',?, 'SELECT') AND has_table_privilege('app_crud',?, 'INSERT') AND
-                               has_table_privilege('app_crud',?, 'UPDATE') AND has_table_privilege('app_crud',?, 'DELETE')
+                        SELECT has_table_privilege(?,?, 'SELECT') AND
+                               has_table_privilege(?,?, 'SELECT') AND has_table_privilege(?,?, 'INSERT') AND
+                               has_table_privilege(?,?, 'UPDATE') AND has_table_privilege(?,?, 'DELETE')
                         """)) {
-            for (int i = 1; i <= 5; i++) p.setString(i, table(name));
+            for (int i = 0; i < 5; i++) {
+                p.setString(i*2+1, names.physical(i == 0 ? "app_query" : "app_crud"));
+                p.setString(i*2+2, table(name));
+            }
             try (var r = p.executeQuery()) {
                 if (!r.next() || !r.getBoolean(1))
                     throw Problem.invalid("업무 테이블 소유자 및 DB 권한을 확인하세요.");

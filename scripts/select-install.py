@@ -38,6 +38,12 @@ def select(engine, role):
     atomic(ROOT / '.env.example',settings,0o644)
     if not (ROOT / '.env').exists():
         atomic(ROOT / '.env',settings)
+    if 'application' in required:
+        for name in ('db-site', 'db-tls'):
+            directory = ROOT / name
+            if not directory.exists():
+                directory.mkdir()
+                directory.chmod(0o755)
     print(f'{engine} / {role} 준비 완료. .env를 확인한 뒤 README.txt의 기동 절차를 따르세요.')
 
 

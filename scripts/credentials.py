@@ -4,18 +4,31 @@ import argparse
 import base64
 import fcntl
 import getpass
+import ipaddress
 import os
 import re
 import secrets
 import subprocess
 import sys
 import tempfile
+import warnings
+from urllib.parse import urlsplit
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+LOGINS = {'META_USER': 'app_meta_user', 'CRUD_USER': 'app_crud', 'QUERY_USER': 'app_query',
+          'DDL_USER': 'app_ddl', 'MIGRATION_USER': 'app_migration'}
 APPLICATION = ('META_PASSWORD', 'CRUD_PASSWORD', 'QUERY_PASSWORD', 'DDL_PASSWORD', 'MIGRATION_PASSWORD')
 GROUPS = {'application': APPLICATION, 'postgres': ('POSTGRES_PASSWORD', *APPLICATION),
           'mysql': ('MYSQL_ROOT_PASSWORD', *APPLICATION)}
+ROLE_FIELDS = {key.replace('_USER', '_ROLE') for key in LOGINS}
+RUNTIME_USERS = tuple(key for key in LOGINS if key != 'MIGRATION_USER')
+RUNTIME_FIELDS = set(RUNTIME_USERS) | {key.replace('_USER', '_PASSWORD') for key in RUNTIME_USERS}
+ENDPOINT_FIELDS = {'DB_HOST', 'DB_PORT', 'DB_NAME'}
+NATIVE_SETTINGS = 'native.properties'
+ENDPOINT = 'spring.flyway.url'
+ASSIGNMENT = re.compile(r'^[ \t]*(?:export[ \t]+)?([A-Z_]+)[ \t]*=(.*)$')
 KEYS = ROOT / '.keys'
 VAULT = ROOT / '.vault'
 
@@ -29,6 +42,11 @@ def run(args, data=None):
 
 def images(groups, engine):
     manifest = ROOT / 'IMAGES.txt'
+    if not manifest.exists() and groups == ['application'] and (ROOT / 'pom.xml').is_file():
+        version = ET.parse(ROOT / 'pom.xml').getroot().findtext('{*}version')
+        image = 'localhost/applcontainer:' + version
+        run(['podman', 'image', 'inspect', image])
+        return image
     records = [line.split() for line in manifest.read_text().splitlines() if line.startswith('localhost/')]
     if (ROOT / 'deployment-engine').exists():
         selected = [('applcontainer' if group == 'application' else 'applcontainer-' + engine)
@@ -63,8 +81,11 @@ def atomic(path, data, mode=0o600):
 def read_settings():
     values = {}
     for line in (ROOT / '.env').read_text().splitlines():
-        key, sep, value = line.partition('=')
-        if not sep or key not in {*GROUPS['postgres'], 'MYSQL_ROOT_PASSWORD', 'ADMIN_PASSWORD'}:
+        match = ASSIGNMENT.match(line)
+        if not match:
+            continue
+        key, value = match.groups()
+        if key not in {*LOGINS, *GROUPS['postgres'], 'MYSQL_ROOT_PASSWORD', 'ADMIN_PASSWORD'}:
             continue
         if key in values:
             raise ValueError('Duplicate ' + key)
@@ -75,6 +96,8 @@ def read_settings():
             except ImportError as exc:
                 raise ValueError('Use the Python environment of podman-compose to import quoted .env values.') from exc
             value = dotenv_values(ROOT / '.env').get(key)
+            if value and ('\n' in value or '\r' in value):
+                raise ValueError('Use a single-line credential for ' + key)
         values[key] = value
     return values
 
@@ -95,25 +118,85 @@ def prepare_key(image,group):
     private.chmod(0o444)
 
 
-def seal(image,group,path,values):
+def encrypt(image,group,values):
     raw=b''.join(key.encode()+b'='+base64.b64encode(value.encode())+b'\n' for key,value in values.items())
     encrypted=openssl(image,group,['cms','-encrypt','-binary','-aes-256-gcm','-outform','DER','/key/public.pem'],raw)
     if decrypt(image,group,encrypted) != raw:
         raise ValueError('Credential verification failed')
-    atomic(path,encrypted,0o444)
+    return encrypted
+
+
+def seal(image,group,path,values):
+    atomic(path,encrypt(image,group,values),0o444)
 
 
 def decrypt(image,group,data):
     return openssl(image,group,['cms','-decrypt','-binary','-inform','DER','-inkey','/key/private.pem'],data)
 
 
-def initialize(image,groups,upgrade,project):
+def account_names(supplied, engine):
+    values = {}
+    for key, default in LOGINS.items():
+        name = supplied.get(key)
+        if not name and sys.stdin.isatty():
+            name = getpass.getpass(key + ' (Enter for standard account): ')
+        values[key] = name or default
+    check_names(values, engine)
+    return values
+
+
+def runtime_groups(values):
+    groups = {}
+    for key in RUNTIME_USERS:
+        groups.setdefault(values[key], []).append(key)
+    return groups
+
+
+def check_names(values, engine):
+    limit = 32 if engine == 'mysql' else 63
+    keys = RUNTIME_USERS if NATIVE_SETTINGS in values else LOGINS
+    names = [values[key] for key in keys]
+    if NATIVE_SETTINGS in values:
+        for group in runtime_groups(values).values():
+            if len({values[key.replace('_USER', '_PASSWORD')] for key in group}) != 1:
+                raise ValueError('Conflicting passwords for a shared DB account')
+    elif len(set(names)) != len(names):
+        raise ValueError('Use distinct DB accounts for Flyway installations')
+    if any(
+            not name.strip() or not name.isprintable() or
+            (len(name) if engine == 'mysql' else len(name.encode('utf-8'))) > limit for name in names):
+        raise ValueError('Use valid DB account names')
+
+
+def remove_was_settings(verified):
+    path = ROOT / '.env'
+    lines = path.read_text().splitlines(keepends=True)
+    fields = {*LOGINS, *APPLICATION}
+    supplied = read_settings()
+    if any(supplied.get(key) and supplied[key] != verified.get(key) for key in fields):
+        raise ValueError('Existing .env credentials differ from the encrypted WAS credentials')
+    retained = []
+    for line in lines:
+        match = ASSIGNMENT.match(line)
+        if not match or match[1] not in fields:
+            retained.append(line)
+    if retained != lines:
+        atomic(path, ''.join(retained).encode())
+
+
+def initialize(image,groups,upgrade,project,engine):
     volume = project + ('_mysql_database' if 'mysql' in groups else '_database')
     if ('postgres' in groups or 'mysql' in groups) and not upgrade and subprocess.run(
             ['podman','volume','exists',volume]).returncode == 0:
         raise ValueError('Existing database volume. Use upgrade with the original .env.')
     supplied=read_settings()
-    values={}
+    values = {}
+    if 'application' in groups:
+        if len(groups) > 1 and not upgrade and not (ROOT/'db-site/application.properties').exists():
+            values = {key: supplied.get(key) or default for key, default in LOGINS.items()}
+            check_names(values, engine)
+        else:
+            values = account_names(supplied, engine)
     for group in groups:
         for key in GROUPS[group]:
             if key not in values:
@@ -132,25 +215,272 @@ def initialize(image,groups,upgrade,project):
         directory=VAULT / group
         directory.mkdir(mode=0o755,exist_ok=True)
         directory.chmod(0o755)
-        seal(image,group,directory/'secrets.cms',{key:values[key] for key in GROUPS[group]})
+        fields = (*APPLICATION, *LOGINS) if group == 'application' else GROUPS[group]
+        seal(image,group,directory/'secrets.cms',{key:values[key] for key in fields})
     if not upgrade and 'application' in groups:
         seal(image,'application',VAULT/'application'/'bootstrap.cms',{'ADMIN_PASSWORD':admin})
     atomic(VAULT/'ready',('\n'.join(groups)+'\n').encode())
 
 
-def verify(image,groups,upgrade=False):
+def tls_url(engine, host, port, database):
+    # Construct a URL from endpoint fields; TLS options cannot be overridden by the hostname.
+    if ':' in host:
+        host = '[' + str(ipaddress.IPv6Address(host)) + ']'
+    elif not re.fullmatch(r'[A-Za-z0-9.-]{1,253}',host):
+        raise ValueError('Invalid DB host')
+    if not port.isdecimal() or not 1 <= int(port) <= 65535:
+        raise ValueError('Invalid DB port')
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,63}',database) and not (engine=='mysql' and not database):
+        raise ValueError('Invalid database name')
+    if engine=='postgres':
+        return f'jdbc:postgresql://{host}:{port}/{database}?sslmode=verify-full&sslrootcert=/etc/appl-tls/ca.pem'
+    return (f'jdbc:mysql://{host}:{port}/{database}?sslMode=VERIFY_IDENTITY'
+            '&trustCertificateKeyStoreUrl=file:/etc/appl-tls/ca.jks&trustCertificateKeyStoreType=JKS'
+            '&fallbackToSystemTrustStore=false')
+
+
+def read_vault(image, group):
+    raw = decrypt(image, group, (VAULT/group/'secrets.cms').read_bytes())
+    values = {}
+    for line in raw.splitlines():
+        key, encoded = line.split(b'=', 1)
+        key = key.decode()
+        if key in values:
+            raise ValueError('Duplicate credential field')
+        values[key] = base64.b64decode(encoded, validate=True).decode()
+    return values
+
+
+def native_mapping(engine, mapping):
+    defaults = {}
+    for line in (ROOT/'db-names.properties.example').read_text().splitlines():
+        key, sep, value = line.partition('=')
+        if sep and key not in LOGINS.values() and key != 'flyway_schema_history':
+            defaults[key] = value
+    if mapping.keys() - defaults.keys():
+        raise ValueError('Unknown mapping in db.properties')
+    names = {**defaults, **mapping}
+    schemas = {'table_data', 'hr_data', 'log_data', 'app_policy'}
+    reserved = {'app_meta', 'managed_data', 'information_schema', 'public', 'mysql', 'sys', 'performance_schema'}
+    for key, name in names.items():
+        if (not re.fullmatch(r'[a-z][a-z0-9_]{0,62}', name)
+                or name.startswith(('pg_', 'appl_work_', 'appl_saved_'))
+                or (key in schemas and name in reserved)):
+            raise ValueError('Invalid identifier for ' + key)
+    for group in (schemas, names.keys() - schemas):
+        if len({names[key] for key in group}) != len(group):
+            raise ValueError('Duplicate DB schema or table mapping')
+    settings = {'appl.db.existing': 'true', 'spring.flyway.enabled': 'false', 'appl.db.engine': engine}
+    for key, value in sorted(mapping.items()):
+        settings[f'appl.db.names[{key}]'] = value
+    return ''.join(f'{key}={value}\n' for key, value in settings.items())
+
+
+def native_values(text, engine, previous):
+    values = previous.copy()
+    mapping, address, seen, sanitized = {}, {}, set(), []
+    entered = set()
+    if ENDPOINT in previous:
+        endpoint = urlsplit(previous[ENDPOINT][len('jdbc:'):])
+        address = {'DB_HOST': endpoint.hostname, 'DB_PORT': str(endpoint.port), 'DB_NAME': endpoint.path[1:]}
+    for number, line in enumerate(text.splitlines(keepends=True), 1):
+        if not line.strip() or line.lstrip().startswith('#'):
+            sanitized.append(line)
+            continue
+        match = re.fullmatch(r'\s*([a-zA-Z_]+)\s*([:=])(.*)', line.rstrip('\r\n'))
+        if not match or match[1] in seen:
+            raise ValueError(f'Invalid or duplicate setting at db.properties line {number}')
+        key, separator, value = match.groups()
+        seen.add(key)
+        if key in RUNTIME_FIELDS | ENDPOINT_FIELDS | {'CRUD_ROLE', 'QUERY_ROLE'}:
+            if separator != '=':
+                raise ValueError('Use = for ' + key)
+            target = address if key in ENDPOINT_FIELDS else values
+            if key.endswith('_PASSWORD') and not value:
+                # An explicitly blank field can inherit a password for the same login.
+                target.pop(key, None)
+            elif value == '@vault':
+                if key not in target:
+                    raise ValueError('No stored value for ' + key)
+            else:
+                if not value and key != 'DB_NAME':
+                    raise ValueError('Missing value for ' + key)
+                target[key] = value
+                entered.add(key)
+            sanitized.append(key + '=@vault\n')
+        else:
+            mapping[key] = value.strip()
+            sanitized.append(line)
+    if not set(RUNTIME_USERS).issubset(values):
+        raise ValueError('Missing DB account in db.properties')
+    for group in runtime_groups(values).values():
+        fields = {key.replace('_USER', '_PASSWORD') for key in group}
+        passwords = {values[key] for key in (fields & entered or fields & values.keys())}
+        if not passwords:
+            raise ValueError('Missing DB password for ' + group[0])
+        if len(passwords) != 1:
+            raise ValueError('Conflicting DB passwords for ' + ', '.join(group))
+        values.update(dict.fromkeys(fields, passwords.pop()))
+    if seen & ENDPOINT_FIELDS:
+        if not address.get('DB_HOST'):
+            raise ValueError('DB_HOST is required')
+        port = address.get('DB_PORT', '5432' if engine == 'postgres' else '3306')
+        values[ENDPOINT] = tls_url(engine, address['DB_HOST'], port, address.get('DB_NAME', ''))
+    values[NATIVE_SETTINGS] = native_mapping(engine, mapping)
+    check_names(values, engine)
+    return values, ''.join(sanitized)
+
+
+def apply_file(image, engine, test_project=None):
+    path = ROOT/'db.properties'
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('Expected a regular db.properties file')
+    path.chmod(0o600)
+    if (ROOT/'.env').is_file() and any(read_settings().values()):
+        raise ValueError('Remove login names and passwords from .env before using db.properties')
+    original = path.read_bytes()
+    directory = VAULT/'application'
+    vault = directory/'secrets.cms'
+    previous = read_vault(image, 'application') if vault.exists() else {}
+    values, sanitized = native_values(original.decode('utf8'), engine, previous)
+    if test_project:
+        groups = runtime_groups(values)
+        for login, group in groups.items():
+            test_was_login(image, engine, test_project, login, values[group[0].replace('_USER', '_PASSWORD')],
+                           values.get(ENDPOINT, '').encode())
+        print(f'DB 접속 테스트 성공 ({len(groups)}개 계정). 저장하지 않았습니다. db.properties 입력값은 그대로입니다.')
+        return
+    encrypted = None
+    if values != previous:
+        prepare_key(image, 'application')
+        directory.mkdir(exist_ok=True)
+        directory.chmod(0o755)
+        encrypted = encrypt(image, 'application', values)
+    if path.read_bytes() != original:
+        raise ValueError('db.properties was edited during processing. Run again.')
+    if encrypted is not None:
+        atomic(vault, encrypted, 0o444)
+    if original != sanitized.encode():
+        atomic(path, sanitized.encode())
+    if not (VAULT/'ready').exists():
+        atomic(VAULT/'ready', b'application\n')
+
+
+def verify(image,groups,engine,upgrade=False,was_accounts=False):
     if not (VAULT/'ready').exists(): raise ValueError('Initialize credentials first')
+    was = None
     for group in groups:
-        raw=decrypt(image,group,(VAULT/group/'secrets.cms').read_bytes())
-        keys={line.partition(b'=')[0].decode() for line in raw.splitlines()}
+        values = read_vault(image, group)
+        keys = values.keys()
+        if group == 'application':
+            if keys == set(APPLICATION):
+                if not (upgrade or was_accounts):
+                    raise ValueError('Run credentials.py was-accounts to encrypt the existing WAS login names')
+                supplied = read_settings()
+                if any(supplied.get(key) and supplied[key] != values[key] for key in APPLICATION):
+                    raise ValueError('Existing .env passwords differ from the encrypted WAS credentials')
+                if was_accounts and not sys.stdin.isatty() and not all(supplied.get(k) for k in LOGINS):
+                    raise ValueError('Use a terminal to enter the existing DB login names')
+                values.update(account_names(supplied, engine))
+                seal(image, group, VAULT/group/'secrets.cms', values)
+            if NATIVE_SETTINGS in values:
+                allowed = {*APPLICATION, *LOGINS, *ROLE_FIELDS, NATIVE_SETTINGS, ENDPOINT}
+                if not RUNTIME_FIELDS.issubset(keys) or keys - allowed:
+                    raise ValueError('Invalid runtime DB settings')
+            elif keys - ROLE_FIELDS != {*APPLICATION, *LOGINS}:
+                raise ValueError('Invalid WAS credential set')
+            check_names(values, engine)
+            was = values
+            continue
         if upgrade and group in ('postgres','mysql') and keys == {*GROUPS[group], 'BACKUP_PASSWORD'}:
-            values = dict(line.split(b'=',1) for line in raw.splitlines())
-            seal(image,group,VAULT/group/'secrets.cms',
-                 {k:base64.b64decode(values[k.encode()],validate=True).decode() for k in GROUPS[group]})
+            seal(image,group,VAULT/group/'secrets.cms',{key:values[key] for key in GROUPS[group]})
             keys = set(GROUPS[group])
         if keys!=set(GROUPS[group]): raise ValueError('Invalid credential set: '+group)
     initial=VAULT/'application'/'bootstrap.cms'
     if initial.exists(): decrypt(image,'application',initial.read_bytes())
+    connection = VAULT/'application'/'connection.cms'
+    if was is not None and ENDPOINT not in was and connection.exists():
+        decrypt(image,'application',connection.read_bytes())
+    return was
+
+
+def test_was_login(image, engine, project, username, password, endpoint=b''):
+    container = running_container(project, 'application')
+    mount = run(['podman','inspect','--format',
+                 '{{range .Mounts}}{{if eq .Destination "/run/appl-vault"}}{{.Source}}{{end}}{{end}}',
+                 container]).decode().strip()
+    if not mount or Path(mount).resolve() != (VAULT/'application').resolve():
+        raise ValueError('The running WAS uses a different credential directory. Check --project.')
+    connection = VAULT/'application'/'connection.cms'
+    if not endpoint and connection.exists():
+        raw = decrypt(image, 'application', connection.read_bytes()).splitlines()
+        if len(raw) != 1 or not raw[0].startswith(b'spring.flyway.url='):
+            raise ValueError('Invalid encrypted WAS endpoint')
+        endpoint = base64.b64decode(raw[0].split(b'=', 1)[1], validate=True)
+        if not endpoint:
+            raise ValueError('Empty encrypted WAS endpoint')
+    payload = b''.join(base64.b64encode(value) + b'\n' for value in
+                       (endpoint, username.encode(), password.encode()))
+    command = ['podman','exec','-i',container,'timeout','-k','2s','20s','java','-Xmx64m',
+               '-cp','/opt/application/app.jar','/opt/appl-scripts/WasDbProbe.java',engine]
+    try:
+        result = subprocess.run(command, input=payload, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=25)
+    except subprocess.TimeoutExpired:
+        raise ValueError('DB connection test timed out. Nothing was saved.') from None
+    if result.returncode in (124, 137):
+        raise ValueError('DB connection test timed out. Nothing was saved.')
+    if result.returncode == 21:
+        raise ValueError('DB authentication failed. Nothing was saved.')
+    if result.returncode:
+        raise ValueError('DB connection test failed. Check the WAS, JDBC endpoint, TLS and probe file. Nothing was saved.')
+
+
+def update_was_account(image, engine, account, current, project, test_only=False):
+    if not sys.stdin.isatty():
+        raise ValueError('Run update-was-account in an interactive terminal')
+    user = account.upper() + '_USER'
+    password = account.upper() + '_PASSWORD'
+    role = account.upper() + '_ROLE'
+    if account == 'migration' and NATIVE_SETTINGS in current:
+        raise ValueError('Existing database mode does not use a migration account')
+    updated = current.copy()
+    # Fail closed if getpass cannot turn off terminal echo.
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', getpass.GetPassWarning)
+        login = getpass.getpass('New account name (Enter to keep): ')
+        if login and login != current[user]:
+            updated[user] = login
+            if NATIVE_SETTINGS not in current:
+                check_names(updated, engine)
+            # Keep the original role for grants and Flyway checksums.
+            updated.setdefault(role, current[user])
+        secret = getpass.getpass('New password (Enter to keep): ')
+        if secret and secret != current[password]:
+            if secret != getpass.getpass('Confirm new password: '):
+                raise ValueError('Passwords do not match. Nothing was saved.')
+            updated[password] = secret
+            if NATIVE_SETTINGS in current and updated[user] == current[user]:
+                group = runtime_groups(current)[current[user]]
+                if len(group) > 1 and not test_only:
+                    print('저장하면 비밀번호가 함께 변경되는 항목은 ' + ', '.join(group) + '입니다.')
+                for key in group:
+                    updated[key.replace('_USER', '_PASSWORD')] = secret
+    check_names(updated, engine)
+    action = '' if test_only else input('Enter=접속 테스트, 저장=테스트 없이 저장, 그 외=취소: ').strip()
+    if not action:
+        test_was_login(image, engine, project, updated[user], updated[password],
+                       updated.get(ENDPOINT, '').encode())
+        print('DB 접속 테스트 성공 (SELECT 1).')
+        if test_only or updated == current:
+            print('저장된 값은 그대로입니다.')
+            return
+        action = input('테스트한 값을 반영하려면 저장을 입력하세요 (Enter=종료): ').strip()
+    if action == '저장' and updated != current:
+        seal(image, 'application', VAULT/'application/secrets.cms', updated)
+        print('WAS 접속 정보를 저장했습니다.')
+    else:
+        print('저장된 값은 그대로입니다.')
 
 
 def running_container(project, service):
@@ -164,22 +494,43 @@ def running_container(project, service):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=['init','upgrade','check','finish','upgrade-db'])
+    parser.add_argument('action',choices=['apply-file','init','upgrade','check','finish','upgrade-db','connection','was-accounts','update-was-account'])
+    parser.add_argument('account', nargs='?', choices=[k.split('_')[0].lower() for k in LOGINS])
+    parser.add_argument('--test-only', action='store_true', help='test the candidate login and exit without saving')
+    parser.add_argument('--initial-admin', action='store_true', help='initialize the first admin on an empty native installation')
     parser.add_argument('--db-container')
     parser.add_argument('--log-schema', default='log_data')
+    parser.add_argument('--engine', choices=('postgres', 'mysql'), help='database for a source checkout')
     parser.add_argument('--external',action='store_true')
     parser.add_argument('--project',default=os.environ.get('COMPOSE_PROJECT_NAME','applcontainer'))
     args=parser.parse_args()
+    if (args.action == 'update-was-account') != (args.account is not None):
+        parser.error('Select one account for update-was-account only')
+    if args.test_only and args.action not in ('update-was-account', 'apply-file'):
+        parser.error('--test-only is for update-was-account or apply-file')
+    if args.initial_admin and (args.action != 'apply-file' or args.test_only):
+        parser.error('--initial-admin requires apply-file without --test-only')
     marker = ROOT / 'deployment-target'
     target = marker.read_text().strip() if marker.exists() else 'combined'
     if target not in ('database', 'application', 'combined') or (args.external and target != 'combined'):
         raise ValueError('Check deployment-target and installation directory')
     engine_file = ROOT / 'deployment-engine'
-    engine = engine_file.read_text().strip() if engine_file.exists() else 'postgres'
+    if args.engine and (engine_file.exists() or not (ROOT/'pom.xml').is_file() or not args.external):
+        raise ValueError('--engine is for an external DB from a source checkout')
+    engine = engine_file.read_text().strip() if engine_file.exists() else (args.engine or 'postgres')
     if engine not in ('mysql','postgres'):
         raise ValueError('Select an installation profile first')
     groups = ([engine] if target == 'database' else
               ['application'] if target == 'application' or args.external else ['application',engine])
+    if args.action == 'apply-file' and groups != ['application']:
+        raise ValueError('db.properties is for an external DB on the WAS host')
+    if args.action in ('was-accounts', 'update-was-account'):
+        if target == 'database':
+            raise ValueError('Run this command in the existing WAS installation')
+        if not all(path.is_file() for path in (VAULT/'ready', VAULT/'application/secrets.cms',
+                                               KEYS/'application/private.pem', KEYS/'application/public.pem')):
+            raise ValueError('Existing WAS credential vault and private key required')
+        groups = ['application']
     image = images(groups, engine)
     if args.action == 'upgrade-db' and 'postgres' not in groups:
         raise ValueError('Run upgrade-db on the database server')
@@ -189,9 +540,39 @@ def main():
         path.chmod(0o700)
     with (VAULT/'.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
+        if args.action == 'apply-file':
+            if args.initial_admin:
+                with warnings.catch_warnings():
+                    warnings.simplefilter('error', getpass.GetPassWarning)
+                    password = getpass.getpass('Initial administrator password: ')
+                    if not password or len(password.encode()) > 72 or password != getpass.getpass('Confirm password: '):
+                        raise ValueError('Check the administrator password and confirmation (1-72 bytes)')
+            apply_file(image, engine, args.project if args.test_only else None)
+            if args.initial_admin:
+                seal(image, 'application', VAULT/'application/native-admin.cms', {'ADMIN_PASSWORD': password})
+            if not args.test_only:
+                print('DB 설정을 적용했습니다. 접속 정보는 WAS 암호문에 저장됩니다.')
+            return
         if args.action in ('init','upgrade') and not (VAULT/'ready').exists():
-            initialize(image,groups,args.action=='upgrade',args.project)
-        verify(image,groups,args.action=='upgrade')
+            initialize(image,groups,args.action=='upgrade',args.project,engine)
+        was = verify(image,groups,engine,args.action=='upgrade',args.action=='was-accounts')
+        if 'application' in groups and args.action in ('init','upgrade','was-accounts'):
+            remove_was_settings(was)
+        if args.action == 'update-was-account':
+            update_was_account(image, engine, args.account, was, args.project, args.test_only)
+            return
+        if args.action == 'connection':
+            if 'application' not in groups:
+                raise ValueError('Set the connection on the WAS server')
+            host = input('DB host: ').strip()
+            default_port = '5432' if engine=='postgres' else '3306'
+            port = input(f'DB port [{default_port}]: ').strip() or default_port
+            database = input('Database name (optional for MySQL): ').strip()
+            url = tls_url(engine,host,port,database)
+            if NATIVE_SETTINGS in was:
+                seal(image, 'application', VAULT/'application'/'secrets.cms', {**was, ENDPOINT: url})
+            else:
+                seal(image, 'application', VAULT/'application'/'connection.cms', {ENDPOINT: url})
         if args.action == 'upgrade':
             atomic(VAULT/'ready',('\n'.join(groups)+'\n').encode())
         if args.action=='upgrade-db':
@@ -212,9 +593,13 @@ def main():
                    if not re.match(r'^(?:[A-Z_]+_PASSWORD=|(?:MYSQL_)?BACKUP_[A-Z_]+=)',line)]
             atomic(path,('\n'.join(clean)+'\n').encode())
             (VAULT/'application'/'bootstrap.cms').unlink(missing_ok=True)
+            if 'application' in groups:
+                (VAULT/'application'/'native-admin.cms').unlink(missing_ok=True)
     print('Credential '+args.action+' complete')
 
 
 if __name__=='__main__':
     try: main()
+    except (KeyboardInterrupt, EOFError): sys.exit('Cancelled')
+    except getpass.GetPassWarning: sys.exit('A terminal with hidden input is required')
     except (OSError,ValueError) as error: sys.exit(str(error))

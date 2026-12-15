@@ -268,7 +268,7 @@ final class MysqlSchemaChanges {
                 c.prepareStatement(
                         """
                         SELECT EXISTS(SELECT 1 FROM information_schema.triggers WHERE event_object_schema=? AND event_object_table=?
-                                  AND NOT (definer='app_ddl@%' AND trigger_name REGEXP '^appl_(delete|update)_[a-f0-9]{32}$'))
+                                  AND NOT (definer=CURRENT_USER() AND trigger_name REGEXP '^appl_(delete|update)_[a-f0-9]{32}$'))
                         """)) {
             p.setString(1, db.schema());
             p.setString(2, name);

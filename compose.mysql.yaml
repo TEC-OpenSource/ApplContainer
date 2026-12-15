@@ -13,7 +13,7 @@ services:
       MIGRATION_PASSWORD: ${MIGRATION_PASSWORD:?Set MIGRATION_PASSWORD}
     volumes:
       - mysql_database:/var/lib/mysql
-      - ./db/mysql:/docker-entrypoint-initdb.d:ro,Z
+      - ${DB_INIT_DIR:-./db/mysql}:/docker-entrypoint-initdb.d:ro,Z
     networks: [application]
     healthcheck:
       test: ["CMD", "mysqladmin", "--protocol=tcp", "ping", "--silent"]
@@ -21,7 +21,7 @@ services:
       timeout: 3s
       retries: 30
   application:
-    image: localhost/applcontainer:1.0.0
+    image: localhost/applcontainer:1.1.0
     build:
       context: .
       dockerfile: Containerfile
@@ -55,6 +55,9 @@ services:
       - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8080}:8080"
     networks:
       - application
+    volumes:
+      - ${DB_SITE_DIR:-./db-site}:/etc/appl-db:ro,z
+      - ${DB_TLS_DIR:-./db-tls}:/etc/appl-tls:ro,z
     security_opt:
       - no-new-privileges:true
     cap_drop:

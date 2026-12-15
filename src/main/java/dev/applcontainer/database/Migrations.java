@@ -33,8 +33,9 @@ public class Migrations implements FlywayMigrationStrategy {
             sql.execute("SET lock_timeout='10s'");
             sql.execute("SELECT pg_advisory_lock(204126,1)");
             try {
-                boolean moved = exists(c, schemas.logs() + ".flyway_schema_history");
-                if (moved && exists(c, "app_meta.flyway_schema_history"))
+                String history = schemas.physical("flyway_schema_history");
+                boolean moved = exists(c, schemas.logs() + "." + history);
+                if (moved && exists(c, "app_meta." + history))
                     throw new IllegalStateException("Two migration histories found");
                 if (moved) {
                     Flyway.configure()
@@ -49,7 +50,7 @@ public class Migrations implements FlywayMigrationStrategy {
                     try {
                         sql.execute(
                                 schemas.sql(
-                                        "ALTER TABLE app_meta.flyway_schema_history SET SCHEMA"
+                                        "ALTER TABLE app_meta." + history + " SET SCHEMA"
                                                 + " {logs}"));
                         sql.execute("DROP SCHEMA app_meta RESTRICT");
                         c.commit();

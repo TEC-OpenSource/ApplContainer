@@ -22,7 +22,7 @@
 - **셀 편집과 행 관리** · 셀에서 값을 직접 수정하거나 폼이나 SQL로 행을 등록·수정·삭제. 여러 사용자가 같은 행을 변경하면 충돌을 표시함
 - **여러 행 수정** · Data Editor에서 UPDATE 조건에 맞는 행의 변경 전후 값을 확인한 뒤 일괄 적용
 - **Excel·CSV 등록** · 관리자가 Excel(.xlsx) 또는 CSV 파일로 여러 행을 등록. 한 행이라도 저장에 실패하면 전체 등록을 취소함
-- **SQL 조회** · 읽기 전용 계정으로 `SELECT`를 실행하고 결과·실행 시간을 표시. JOIN에 포함된 모든 테이블의 조회 권한을 확인함
+- **SQL 조회** · 읽기 전용 트랜잭션에서 `SELECT`를 실행하고 결과·실행 시간을 표시. JOIN에 포함된 모든 테이블의 조회 권한을 확인함
 - **테이블 구조 변경** · `CREATE TABLE`로 테이블을 생성하고 `ALTER TABLE`로 컬럼과 키를 변경. 변경 전후 구조와 초기화할 행 수를 먼저 확인함
 - **사용자 관리** · 관리자는 계정 상태와 사용자 속성을 관리. 관리자 권한 변경은 메인 관리자만 가능하며 기존 로그인 세션에도 반영됨
 - **EAI 로그인과 IM 동기화** · 메인 관리자가 로그인·로그아웃 연동을 설정하고 Oracle 인사정보로 계정과 속성을 동기화함. 전체·사번별·일일 증분 동기화를 지원함
@@ -49,7 +49,7 @@
 |---|---|
 | `table_data` | 업무 테이블, 테이블 목록, 조회 권한, 속성 매핑과 개별 행 권한 |
 | `hr_data` | 로그인 계정, Role, 사용자 속성, EAI·IM 설정과 증분 기준 시각 |
-| `log_data` | 데이터·관리 작업의 감사 이력과 Flyway 이력 |
+| `log_data` | 감사 이력, 수정 되돌리기와 일괄 수정 검증 정보. Flyway 사용 시 설치 이력도 저장 |
 
 ## 개발 환경
 
@@ -62,22 +62,24 @@
 
 ## 배포 구성
 
-폐쇄망 반입 파일은 Linux AMD64와 ARM64용으로 제공함. 서버 CPU에 맞는 파일을 받아 PostgreSQL 또는 MySQL을 선택함.
+Linux AMD64와 ARM64용 폐쇄망 배포 파일을 제공함. 서버 CPU에 맞는 파일을 받아 PostgreSQL 또는 MySQL을 선택함
 
-* **단일 서버** · 통합 구성을 선택하면 웹 애플리케이션과 선택한 DB를 함께 실행함. 외부에는 웹 포트만 열림
-* **DB·WAS 분리** · DB 담당자는 DB 서버에 선택한 DB를 설치하고, WAS 담당자는 웹 서버에 앱을 설치함. 각 서버에서 설정 파일과 암호화 키를 따로 관리함
+* **통합 설치** · 한 서버에서 WAS와 DB를 함께 실행하고 웹 포트만 공개함
+* **분리 설치** · DB와 WAS를 같은 서버 또는 별도 서버에 각각 설치함. 설치 경로와 암호화 키를 따로 관리함
+* **외부 DB 연결** · 기존 DB에 WAS만 연결하거나, 처음 설치할 때 DBA가 실행할 SQL을 회사의 계정명과 테이블명에 맞춰 생성함
+
+외부 DB의 계정명·테이블명 설정과 DBA용 SQL 생성은 v1.1부터 지원함
 
 ## 관련 문서
 
-- [테이블 생성과 데이터 관리](docs/usage/USAGE.md) · [자산 3,000건과 담당 팀 조회 예제](example/README.md)
-- [시스템 구성과 데이터베이스 설계](docs/development/ARCHITECTURE.md)
-- [기존 버전 업그레이드](docs/deployment/UPGRADE.txt)
-- [MySQL 서버 이관](docs/deployment/MYSQL-MIGRATION.md)
-- [PostgreSQL 서버 이관](docs/deployment/SERVER-MIGRATION.txt)
-- [폐쇄망 설치 순서](docs/deployment/DEPLOYMENT.md) · [서버 역할별 최초 기동](docs/deployment/README.txt)
-- [빌드 및 반입 파일 생성](docs/build/BUILD.md)
-- [테스트 방법과 결과](docs/test/TEST.md)
-- [개발 환경 및 버전 선정](docs/development/DEVELOPMENT.md)
+- [화면 사용법](docs/usage/USAGE.md) · [자산 3,000건과 담당 팀 조회 예제](example/README.md)
+- [폐쇄망 배포 안내](docs/deployment/DEPLOYMENT.md) · [최초 기동](docs/deployment/README.txt) · [설치 점검표](docs/deployment/CHECKLIST.txt)
+- [DBA용 테이블 정의서](docs/deployment/DB-TABLES.md) · [DB 명명 규칙](docs/deployment/DB-NAMING.md)
+- [네이티브 DB 최초 설치](docs/deployment/NATIVE-DB.txt) · [기존 DB 연결](docs/deployment/EXTERNAL-DB.txt)
+- [운영](docs/deployment/OPERATIONS.txt) · [DB 접속 정보 변경](docs/deployment/DB-ACCOUNTS.txt) · [오류 확인](docs/deployment/TROUBLESHOOTING.txt)
+- [업그레이드](docs/deployment/UPGRADE.txt) · [PostgreSQL 서버 이관](docs/deployment/SERVER-MIGRATION.txt) · [MySQL 서버 이관](docs/deployment/MYSQL-MIGRATION.md)
+- [시스템 구성과 데이터베이스 설계](docs/development/ARCHITECTURE.md) · [개발 환경 및 버전 선정](docs/development/DEVELOPMENT.md)
+- [빌드 및 반입 파일 생성](docs/build/BUILD.md) · [테스트 방법과 결과](docs/test/TEST.md)
 
 ## 라이선스 (License)
 

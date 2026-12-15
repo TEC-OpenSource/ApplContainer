@@ -10,7 +10,14 @@ mode=
 compose=compose.yaml
 case "$target/${1:-local}" in
     combined/local|application/local|database/local) ;;
-    combined/external) mode=--external; compose=compose.external.yaml;;
+    combined/external)
+        mode=--external
+        if [ ! -f deployment-engine ]; then
+            engine=${2:-postgres}
+            case "$engine" in postgres|mysql) mode="--external --engine $engine";; *) exit 2;; esac
+        fi
+        compose=compose.external.yaml
+        if [ "$engine" = mysql ]; then compose=compose.mysql.external.yaml; fi;;
     *) echo 'Check installation directory and start mode.' >&2; exit 2;;
 esac
 # Old containers still carry their original restart policy until the old project is brought down.
@@ -22,6 +29,9 @@ if [ "$target" != application ] && [ -z "$mode" ]; then
             exit 1
         fi
     done
+fi
+if [ -f db.properties ] && { [ "$target" = application ] || [ -n "$mode" ]; }; then
+    python3 scripts/credentials.py apply-file --project "$project" $mode
 fi
 python3 scripts/credentials.py check --project "$project" $mode
 if command -v podman-compose >/dev/null 2>&1; then

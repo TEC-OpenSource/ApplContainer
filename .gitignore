@@ -11,3 +11,11 @@ dist/
 .keys/
 .vault/
 .env.mysql
+db-site/
+db-tls/
+db-names.properties
+db.properties
+db-dba/
+im-secrets/
+db-server-tls/
+__pycache__/

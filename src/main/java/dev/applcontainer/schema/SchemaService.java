@@ -17,6 +17,9 @@ import java.util.*;
 @Service
 @org.springframework.transaction.annotation.Transactional("policyTransactions")
 public class SchemaService implements org.springframework.beans.factory.SmartInitializingSingleton {
+    @org.springframework.beans.factory.annotation.Value("${appl.db.existing:false}")
+    private boolean existingDatabase;
+
     private final Store ddl;
     private final Access access;
     private final MetadataRepository metadata;
@@ -41,7 +44,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
 
     @Override
     public void afterSingletonsInstantiated() {
-        if (!(dialect instanceof Mysql mysql)) return;
+        if (existingDatabase || !(dialect instanceof Mysql mysql)) return;
         access.fence(true);
         // Existing registrations predate the undo triggers. Only touch the registered physical table.
         ddl.transaction(c -> {

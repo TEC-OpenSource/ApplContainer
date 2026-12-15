@@ -35,6 +35,36 @@ PostgreSQL의 데이터 디렉터리는 명명된 볼륨 `database`에 저장합
 
 `podman compose`는 설치된 Compose Provider를 사용합니다. `podman compose version`으로 실제 Provider를 확인할 수 있습니다. [Podman Compose 문서](https://docs.podman.io/en/stable/markdown/podman-compose.1.html)
 
+## 소스에서 외부 DB에 연결
+
+폐쇄망 배포본을 사용할 때는 [배포 안내](../deployment/DEPLOYMENT.md)를 따릅니다. 아래 예시는 기존 설치와 분리한 소스 디렉터리에서 PostgreSQL에 연결합니다. MySQL은 `postgres`를 `mysql`로 바꿉니다.
+
+1. `.env`가 없는 디렉터리에서 다음 명령을 실행합니다. `db-tls/`에는 [DB 서버의 CA 인증서](../deployment/DB-TLS.txt)를 등록합니다.
+
+```sh
+podman build -f Containerfile -t localhost/applcontainer:1.1.0 .
+cp deploy/application/.env.example .env
+mkdir -p db-tls db-site
+```
+
+2. 사용할 구성의 명령만 실행합니다. 외부 DB용 `.env`의 `APP_BIND` 기본값은 `0.0.0.0`입니다. 로컬에서만 접근하려면 `127.0.0.1`로 변경합니다.
+
+**기존 DB에 연결**하려면 [접속 정보와 실제 이름](../deployment/EXTERNAL-DB.txt)을 `db.properties`에 입력한 뒤 실행합니다. DBA가 직접 설치한 빈 사용자 테이블에 메인 관리자를 처음 생성할 때만 `python3 scripts/credentials.py apply-file --external --engine postgres --initial-admin`을 먼저 실행합니다.
+
+```sh
+sh scripts/start.sh external postgres
+```
+
+**Flyway를 사용할 때**는 [DBA가 준비한 설정](../deployment/FLYWAY.txt)을 `db-site/`에 배치합니다. `db.properties`는 사용하지 않습니다. 다음은 최초 설치 예시입니다.
+
+```sh
+python3 scripts/credentials.py init --external --engine postgres
+python3 scripts/credentials.py connection --external --engine postgres
+sh scripts/start.sh external postgres
+```
+
+소스에서 접속 정보를 별도로 암호화하거나 검사하려면 `credentials.py` 명령 뒤에 `--external --engine postgres` 또는 `--external --engine mysql`을 붙입니다. `start.sh`가 기동 준비 상태를 확인하고 최초 관리자 암호문을 정리합니다.
+
 ## 개발용 Fixture
 
 애플리케이션이 기동하고 Flyway가 완료된 뒤 필요할 때만 실행합니다.

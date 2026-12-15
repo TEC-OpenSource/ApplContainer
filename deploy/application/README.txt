@@ -1,8 +1,11 @@
 WAS 서버 최초 기동
 
-1.0.0부터 CPU별 공통 tar를 사용합니다. tar 안의 README.txt에 따라 체크섬을 검증하고 다음 중 하나를 선택합니다.
+서버 CPU에 맞는 배포본을 풀고 최상위 README.txt 1단계에서 체크섬을 확인합니다.
+DB 준비 상태에 맞는 문서 하나를 선택합니다. WAS 서버에서 실행할 명령은 해당 문서에 있습니다.
 
-  python3 scripts/select-install.py postgres application
-  python3 scripts/select-install.py mysql application
+   배포본의 DB와 WAS를 각각 설치     docs/SPLIT-INSTALL.txt
+   DBA가 빈 DB에 SQL로 최초 설치     docs/NATIVE-DB.txt
+   기존 DB에 WAS만 연결              docs/EXTERNAL-DB.txt
+   외부 DB에 Flyway로 최초 설치      docs/FLYWAY.txt
 
-생성된 .env를 설정한 뒤 credentials.py init과 sh scripts/start.sh를 실행합니다.
+네 가지 구성 모두 WAS 서버에서는 application을 선택합니다. DB 서버의 .env와 암호화 키는 복사하지 않습니다.

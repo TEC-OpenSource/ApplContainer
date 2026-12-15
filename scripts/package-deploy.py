@@ -13,6 +13,8 @@ from pathlib import Path
 
 import yaml
 
+from credentials import LOGINS
+
 ROOT = Path(__file__).resolve().parent.parent
 ENGINES = ('postgres', 'mysql')
 ROLES = ('combined', 'database', 'application')
@@ -53,17 +55,20 @@ def profile(engine, role, images, platform):
         body['pull_policy'] = 'never'
         env = body['environment']
         for key in list(env):
-            if key.endswith('_PASSWORD'):
+            if key.endswith('_PASSWORD') or (service == 'application' and key in LOGINS):
                 del env[key]
         if service == 'application':
             body['ports'] = [s.replace('APP_BIND:-127.0.0.1', 'APP_BIND:-0.0.0.0') for s in body['ports']]
         body['entrypoint'] = ['/bin/sh', '/opt/appl-scripts/start-service.sh', service]
         mounts = body.setdefault('volumes', [])
-        if './scripts:/opt/appl-scripts:ro,z' not in mounts:
-            mounts.append('./scripts:/opt/appl-scripts:ro,z')
-        mounts.extend([f'./.keys/{service}/private.pem:/run/appl-key.pem:ro,z',
-                       f'./.vault/{service}:/run/appl-vault:ro,z'])
-        body.setdefault('tmpfs', []).append('/run/appl-private:mode=1777')
+        for mount in ('./scripts:/opt/appl-scripts:ro,z',
+                      f'./.keys/{service}/private.pem:/run/appl-key.pem:ro,z',
+                      f'./.vault/{service}:/run/appl-vault:ro,z'):
+            if mount not in mounts:
+                mounts.append(mount)
+        tmpfs = body.setdefault('tmpfs', [])
+        if '/run/appl-private:mode=1777' not in tmpfs:
+            tmpfs.append('/run/appl-private:mode=1777')
     return config
 
 
@@ -75,10 +80,10 @@ def settings(engine, role):
     lines = []
     for line in path.read_text().splitlines():
         key = line.partition('=')[0]
-        if not line or line.startswith('#') or key.endswith('_PASSWORD'):
+        if not line or line.startswith('#') or key.endswith('_PASSWORD') or key in LOGINS:
             continue
         if engine == 'mysql' and role != 'combined':
-            if key in ('DB_HOST', 'DB_NAME', 'DB_SSLMODE') or (role == 'application' and key == 'DB_PORT'):
+            if key in ('DB_HOST', 'DB_NAME', 'DB_SSLMODE', 'DB_SSL_ROOT_CERT') or (role == 'application' and key == 'DB_PORT'):
                 continue
             if key == 'DB_PORT':
                 line = 'DB_PORT=3306'
@@ -109,17 +114,20 @@ def export_image(package, name, tag, platform):
 
 
 def copy_files(package):
-    for name in ('LICENSE', 'scripts/select-install.py', 'scripts/start-service.sh', 'scripts/start.sh',
-                 'scripts/credentials.py',
+    for name in ('LICENSE', 'db.properties.example', 'db-names.properties.example', 'scripts/configure-db.py', 'scripts/select-install.py', 'scripts/start-service.sh', 'scripts/start.sh',
+                 'scripts/credentials.py', 'scripts/WasDbProbe.java',
                  'db/init/01-roles.sql', 'db/mysql/01-bootstrap.sh', 'db/upgrade/prepare.sql',
                  'db/upgrade/prepare-mysql.sql', 'db/upgrade/rebind.sql'):
         dst = package / name
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, dst)
+    shutil.copytree(ROOT / 'src/main/resources/db/migration', package / 'db/migration')
     shutil.copytree(ROOT / 'example', package / 'example', ignore=shutil.ignore_patterns('.*'))
     shutil.copytree(ROOT / 'docs/usage', package / 'docs/usage', ignore=shutil.ignore_patterns('.*'))
     guides = ROOT / 'docs/deployment'
     shutil.copyfile(guides / 'README.txt', package / 'README.txt')
+    for name in ('DB-TABLES.md', 'DB-NAMING.md'):
+        shutil.copyfile(guides / name, package / 'docs' / name)
     for src in guides.glob('*.txt'):
         if src.name != 'README.txt':
             shutil.copyfile(src, package / 'docs' / src.name)

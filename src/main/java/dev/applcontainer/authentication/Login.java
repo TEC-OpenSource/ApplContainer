@@ -24,10 +24,19 @@ public class Login {
             if (!meta.statement("SELECT EXISTS(SELECT 1 FROM {users}.users WHERE main_admin)")
                     .query(Boolean.class)
                     .single()) {
-                String password =
-                        encrypted
-                                ? env.getRequiredProperty("ADMIN_PASSWORD")
-                                : env.getProperty("ADMIN_PASSWORD", "admin");
+                String password;
+                if (env.getProperty("appl.db.existing", Boolean.class, false)) {
+                    if (!encrypted || !env.getProperty("APPL_INITIAL_ADMIN", Boolean.class, false)
+                            || meta.statement("SELECT EXISTS(SELECT 1 FROM {users}.users)")
+                                    .query(Boolean.class).single())
+                        throw new IllegalStateException("Check existing database and main administrator");
+                    password = java.nio.file.Files.readString(
+                            java.nio.file.Path.of("/run/appl-private/config/ADMIN_PASSWORD"));
+                } else {
+                    password = encrypted
+                            ? env.getRequiredProperty("ADMIN_PASSWORD")
+                            : env.getProperty("ADMIN_PASSWORD", "admin");
+                }
                 meta.statement(
                                 "INSERT INTO {users}.users(username,password_hash,role,main_admin)"
                                         + " VALUES (?,?,'ADMIN',true)" + (meta.names().mysql() ? "" : " ON CONFLICT DO NOTHING"))

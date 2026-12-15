@@ -1,0 +1,89 @@
+ApplContainer 오류 확인
+
+설치 때 사용한 운영 계정으로 설치 디렉터리에서 실행합니다. 아래는 기본 프로젝트 이름입니다.
+분리 설치 예시의 DB는 appldb, WAS는 applwas입니다. 실제 이름이 다르면 바꿉니다.
+
+   export COMPOSE_PROJECT_NAME=applcontainer
+   cat deployment-engine deployment-target
+   podman-compose -p "$COMPOSE_PROJECT_NAME" ps
+   podman volume ls
+
+1. Existing database volume. Use upgrade with the original .env.
+
+   설치 파일을 지워도 Podman 볼륨은 남습니다. init이 같은 프로젝트의 DB 볼륨을 발견한 상태입니다.
+   기본 이름은 PostgreSQL이 applcontainer_database, MySQL이 applcontainer_mysql_database입니다.
+
+   기존 데이터로 다시 시작
+     원래 설치 디렉터리에서 .env, .keys와 .vault가 해당 DB의 설정인지 확인합니다.
+     컨테이너가 중지 상태면 podman-compose -p "$COMPOSE_PROJECT_NAME" start를 실행합니다.
+     컨테이너가 없으면 sh scripts/start.sh를 실행합니다. 버전이 바뀌었다면 UPGRADE.txt를 따릅니다.
+     기존 설정을 잃어버렸다면 4번을 먼저 확인합니다.
+
+   기존 DB를 유지하면서 독립 설치
+     빈 디렉터리에서 README.txt 1~2단계까지 진행한 뒤 새 프로젝트 이름을 지정합니다. 아래는 예시입니다.
+
+       export COMPOSE_PROJECT_NAME=appltest
+
+     podman volume ls로 새 이름의 볼륨이 없는지 확인합니다. .env의 APP_PORT도 비어 있는 포트로 바꿉니다.
+     새 프로젝트 이름으로 init과 start.sh를 실행하고 이후 명령에서도 같은 이름을 사용합니다.
+     이 구성은 빈 DB로 시작합니다. 기존 데이터를 사용하려고 프로젝트 이름을 바꾸면 안 됩니다.
+
+2. Select the profile in a fresh directory / This directory already has another installation profile
+
+   배포본을 빈 디렉터리에 다시 풀고 기존 설정을 복사하기 전에 DB와 역할을 선택합니다.
+   같은 구성을 다시 선택해도 compose.yaml은 배포본 내용으로 교체됩니다.
+   기존 인증서 마운트와 사용자 설정이 있다면 먼저 변경 내용을 확인합니다.
+
+3. Load the packaged OCI image / Check IMAGES.txt
+
+   IMAGES.txt와 podman images --no-trunc에서 태그와 이미지 ID를 비교합니다.
+   해당 CPU의 원본 반입 파일을 검증한 뒤 누락된 이미지만 다시 불러옵니다. 아래는 WAS 예시입니다.
+
+     podman load -i archives/application.oci.tar
+     python3 scripts/credentials.py check
+
+   DB 파일은 archives/postgres.oci.tar 또는 archives/mysql.oci.tar입니다.
+   check는 이미 초기화한 설치에서 실행합니다. 다른 프로젝트가 같은 태그를 사용 중이면 먼저 대상을 확인합니다.
+
+4. Initialize credentials first / Restore the missing private key / Credential verification failed
+
+   신규 설치라면 구성에 맞는 최초 설정을 완료했는지 확인합니다.
+   통합·분리·Flyway는 init, 네이티브 최초 설치는 apply-file --initial-admin을 사용합니다.
+   기존 DB에 WAS만 연결한다면 EXTERNAL-DB.txt를 따릅니다.
+
+   사용 중인 설치라면 .vault/ready와 서비스별 .keys, .vault가 같은 설치에서 나온 것인지 확인합니다.
+   다른 서버의 키로 바꾸거나 기존 볼륨에 init을 다시 실행하지 않습니다.
+   원래 키와 암호문을 함께 복원한 뒤 python3 scripts/credentials.py check를 실행합니다.
+   키를 복원할 수 없다면 DBA와 계정 재발급 및 WAS 접속 정보 재구성이 필요합니다.
+
+5. DB authentication failed / DB connection test failed
+
+   DB-ACCOUNTS.txt의 --test-only로 확인합니다. 실행 중인 WAS가 한 개이고 해당 설치 경로를 사용하는지 확인합니다.
+   DBA와 계정 상태, 접속 허용 대역, DB 주소, 포트, CA 인증서와 인증서에 등록된 호스트 이름을 대조합니다.
+   unconfigured.invalid가 보이면 외부 DB의 주소가 설정되지 않았습니다.
+   인증서·호스트 이름 오류는 DB-TLS.txt, 계정명 오류는 DB-ACCOUNTS.txt를 따릅니다.
+   SELECT 1이 성공해도 업무 테이블의 접근 권한이나 실제 이름이 다르면 서비스가 실패할 수 있습니다.
+
+6. health check failed / 로그인 화면이 열리지 않을 때
+
+   설치한 서비스에 해당하는 명령만 실행합니다.
+
+     podman-compose -p "$COMPOSE_PROJECT_NAME" logs application
+     podman-compose -p "$COMPOSE_PROJECT_NAME" logs postgres
+     podman-compose -p "$COMPOSE_PROJECT_NAME" logs mysql
+
+   DB가 먼저 기동됐는지, 마운트한 스크립트와 인증서를 읽을 수 있는지 확인합니다.
+   SELinux 사용 시 마운트 경로의 레이블을 확인합니다. 권한 오류를 해결하려고 개인 키를 공개하지 않습니다.
+   WAS 상태가 UP이면 서비스 주소, APP_BIND, APP_PORT, 방화벽과 프록시 설정을 확인합니다.
+   기존 DB에서 Check existing database and main administrator가 나오면 대상 DB와 사용자 테이블 매핑,
+   기존 메인 관리자 유무를 확인합니다. 데이터가 있는 테이블에 초기 관리자 생성을 다시 요청하지 않습니다.
+
+   메인 관리자만 로그인할 수 있다면 User Management에서 EAI 로그인 사용 여부를 먼저 확인합니다.
+   추가 관리자와 일반 사용자는 IM 재직 상태와 계정 활성 여부도 확인합니다.
+   로그를 공유하기 전에 계정, 주소, 개인 정보와 접속 정보가 노출되지 않는지 확인합니다.
+
+7. cannot index slice/array
+
+   Podman 6.1.4와 podman-compose 1.0.6에서 기존 컨테이너에 up을 반복할 때 나타날 수 있습니다.
+   설정이 그대로라면 start를 사용합니다. 설정을 변경했다면 OPERATIONS.txt 1단계의
+   컨테이너 재생성 절차를 따릅니다. 기존 데이터 볼륨은 유지합니다.
