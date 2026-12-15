@@ -1,0 +1,38 @@
+# ApplContainer 문서
+
+배포 파일을 받았다면 [최초 기동](installation/README.txt) 1단계에서 반입 파일을 확인합니다. 배포본에서는 최상위 `README.txt`를 열면 됩니다.
+
+## 설치 방식
+
+| 설치 방식 | 실행할 서비스 | 설치 절차 |
+|---|---|---|
+| FULL | WAS와 PostgreSQL 또는 MySQL | [최초 기동 2-1](installation/README.txt) |
+| Application | 외부 DB에 연결할 WAS | [최초 기동 2-2](installation/README.txt) |
+
+FULL은 DB 포트를 호스트에 공개하지 않습니다. Application은 같은 서버에 직접 설치한 DB와 다른 서버에서 운영하는 DB에 모두 연결할 수 있습니다.
+
+### Application에서 사용할 DB 준비
+
+| DB 상태 | 진행 방법 |
+|---|---|
+| 시스템 테이블과 메인 관리자가 있음 | [기존 DB에 연결](installation/EXTERNAL-DB.txt) |
+| 빈 DB에 DBA가 시스템 테이블을 생성함 | [DBA가 실행할 SQL 생성과 WAS 기동](installation/NATIVE-DB.txt) |
+| 빈 DB에 WAS가 시스템 테이블을 생성함 | [외부 DB에 Flyway 적용](installation/FLYWAY.txt) |
+
+DBA가 직접 설치하거나 기존 DB에 연결하면 WAS는 네 가지 용도의 계정을 사용합니다. Flyway로 설치할 때는 설치 이력을 관리할 계정이 하나 더 필요합니다.
+
+## 항목별 문서
+
+| 구분 | 문서 |
+|---|---|
+| 설치 | [설치·인수 점검표](installation/CHECKLIST.txt) |
+| 데이터베이스 | [테이블 정의서](database/DB-TABLES.md) · [스키마·테이블 명명 규칙](database/DB-NAMING.md) · [TLS 설정](database/DB-TLS.txt) · [MySQL 구성](database/MYSQL.md) |
+| 운영 | [정지·재기동과 설정 변경](operations/OPERATIONS.txt) · [DB 접속 정보 변경](operations/DB-ACCOUNTS.txt) · [오류 확인](operations/TROUBLESHOOTING.txt) |
+| 서버 이관 | [PostgreSQL](migration/SERVER-MIGRATION.txt) · [MySQL](migration/MYSQL-SERVER-MIGRATION.txt) |
+| 사용법 | [화면별 사용법](usage/USAGE.md) · [업무 데이터 예제](../example/README.md) |
+| 개발 | [시스템 구성](development/ARCHITECTURE.md) · [개발 환경](development/DEVELOPMENT.md) · [테스트](test/TEST.md) |
+| 빌드 | [폐쇄망 반입 파일 생성](build/BUILD.md) |
+
+## DB 연결 암호화 참고 자료
+
+[PostgreSQL 서버 설정](https://www.postgresql.org/docs/18/ssl-tcp.html) · [pgJDBC 인증서 검증](https://jdbc.postgresql.org/documentation/ssl/) · [MySQL 서버 설정](https://dev.mysql.com/doc/refman/9.7/en/using-encrypted-connections.html) · [Connector/J 연결 설정](https://dev.mysql.com/doc/connector-j/en/connector-j-reference-using-ssl.html)

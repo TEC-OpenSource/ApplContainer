@@ -25,8 +25,23 @@ class SchemaNamesTest {
         var names = new SchemaNames("business", "corp_hr", "events", true,
                 Map.of("app_policy", "policies", "table_registry", "registry", "update_undo", "undo_data"));
         assertEquals("SELECT * FROM `policies`.`registry`", names.sql("SELECT * FROM {tables}.table_registry"));
-        assertEquals("policies.registry", names.qualified("app_policy", "table_registry"));
-        assertEquals("events.undo_data", names.qualified("log_data", "update_undo"));
+        assertEquals("`policies`.`registry`", names.qualified("app_policy", "table_registry"));
+        assertEquals("`events`.`undo_data`", names.qualified("log_data", "update_undo"));
+    }
+
+    @Test
+    void sharedSchemaReservesAllPhysicalSystemNames() {
+        var names = new SchemaNames("TEST", "TEST", "TEST", true,
+                Map.of("app_policy", "TEST", "users", "TABLE", "audit_log", "History"));
+        assertTrue(names.single());
+        assertTrue(names.systemTable("table"));
+        assertTrue(names.systemTable("History"));
+        assertTrue(names.systemTable("flyway_schema_history"));
+        assertFalse(names.systemTable("assets"));
+        assertThrows(IllegalArgumentException.class, () -> new SchemaNames("TEST", "Test", "Other"));
+        assertThrows(IllegalArgumentException.class, () -> new SchemaNames("TEST", "TEST", "Other"));
+        assertThrows(IllegalArgumentException.class, () ->
+                new SchemaNames("TEST", "TEST", "TEST", false, Map.of("users", "AUDIT_LOG")));
     }
 
     @Test

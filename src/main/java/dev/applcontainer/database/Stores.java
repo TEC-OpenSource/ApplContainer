@@ -94,7 +94,7 @@ public class Stores {
             SchemaNames names) {
         return config -> {
             config.placeholders(names.placeholders()).table(names.physical("flyway_schema_history"));
-            if (names.mysql())
+            if (names.mysql() || names.single())
                 config.schemas(names.logs()).defaultSchema(names.logs());
             String location = env.getProperty("appl.db.migrations");
             if (location != null) config.locations(location);

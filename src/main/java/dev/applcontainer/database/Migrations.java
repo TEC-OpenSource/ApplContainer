@@ -18,8 +18,16 @@ public class Migrations implements FlywayMigrationStrategy {
 
     @Override
     public void migrate(Flyway legacy) {
-        if (schemas.mysql()) {
+        if (schemas.mysql() || schemas.single()) {
             try {
+                if (schemas.mysql() && schemas.single() && bootstrapOnly(legacy)) {
+                    // The DBA installs the access routines first. Version zero keeps V1 in the plan.
+                    Flyway.configure()
+                            .configuration(legacy.getConfiguration())
+                            .baselineVersion("0")
+                            .load()
+                            .baseline();
+                }
                 legacy.migrate();
                 EventContext.event("MIGRATION", "SUCCESS", 0, 0);
             } catch (RuntimeException failure) {
@@ -33,8 +41,8 @@ public class Migrations implements FlywayMigrationStrategy {
             sql.execute("SET lock_timeout='10s'");
             sql.execute("SELECT pg_advisory_lock(204126,1)");
             try {
-                String history = schemas.physical("flyway_schema_history");
-                boolean moved = exists(c, schemas.logs() + "." + history);
+                String history = "\"" + schemas.physical("flyway_schema_history") + "\"";
+                boolean moved = exists(c, "\"" + schemas.logs() + "\"." + history);
                 if (moved && exists(c, "app_meta." + history))
                     throw new IllegalStateException("Two migration histories found");
                 if (moved) {
@@ -68,6 +76,26 @@ public class Migrations implements FlywayMigrationStrategy {
         } catch (SQLException | RuntimeException failure) {
             EventContext.event("MIGRATION", "FAILURE", 0, 0);
             throw new IllegalStateException("Database migration failed", failure);
+        }
+    }
+
+    private boolean bootstrapOnly(Flyway flyway) {
+        String sql = """
+                SELECT count(*)=3 AND count(DISTINCT routine_name)=3
+                    AND count(CASE WHEN routine_name IN ('physical_id','has_foreign_keys','appl_table_access')
+                        THEN 1 END)=3
+                FROM information_schema.routines WHERE routine_schema=?
+                    AND NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=?)
+                    AND NOT EXISTS (SELECT 1 FROM information_schema.events WHERE event_schema=?)
+                """;
+        try (var c = flyway.getConfiguration().getDataSource().getConnection();
+                var p = c.prepareStatement(sql)) {
+            for (int i = 1; i <= 3; i++) p.setString(i, schemas.tables());
+            try (var r = p.executeQuery()) {
+                return r.next() && r.getBoolean(1);
+            }
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Cannot verify database installation", failure);
         }
     }
 

@@ -1,5 +1,8 @@
 package dev.applcontainer.database;
 
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -7,6 +10,15 @@ import java.util.regex.Pattern;
 /** Physical database names selected at startup. Only expand application-owned SQL templates. */
 public record SchemaNames(String tables, String users, String logs, boolean mysql, Map<String, String> names) {
     private static final Pattern MARKER = Pattern.compile("\\{(tables|users|logs)\\}(?:\\.([a-z_]+))?");
+    private static final Set<String> REGISTRY = Set.of(
+            "table_registry", "table_permissions", "row_permissions", "row_edit_grants",
+            "attribute_mappings", "import_requests");
+    private static final Set<String> SYSTEM = Set.of(
+            "users", "user_attributes", "user_attribute_columns", "eai_settings", "im_settings",
+            "policy_lock", "table_registry", "table_permissions", "row_permissions", "row_edit_grants",
+            "attribute_mappings", "import_requests", "audit_log", "update_undo", "bulk_update_previews",
+            "flyway_schema_history");
+
     public SchemaNames(String tables, String users, String logs) {
         this(tables, users, logs, false, Map.of());
     }
@@ -17,18 +29,37 @@ public record SchemaNames(String tables, String users, String logs, boolean mysq
             // These grant targets go through the dialect's identifier quoting, never the SQL template.
             if (!Set.of("app_crud", "app_query").contains(entry.getKey())) validate(entry.getValue());
         }
-        var schemas = mysql ? Set.of(tables, users, logs, names.getOrDefault("app_policy","app_policy"))
-                : Set.of(tables, users, logs);
+        var schemas = mysql ? List.of(tables, users, logs, names.getOrDefault("app_policy", "app_policy"))
+                : List.of(tables, users, logs);
+        if (schemas.stream().distinct().count() != 1
+                && schemas.stream().map(n -> n.toLowerCase(Locale.ROOT)).distinct().count() != schemas.size())
+            throw new IllegalArgumentException("Use one shared schema or distinct schema names");
+        var relations = new HashSet<String>();
+        for (var key : SYSTEM) {
+            if (!relations.add(names.getOrDefault(key, key).toLowerCase(Locale.ROOT)))
+                throw new IllegalArgumentException("Duplicate system table");
+        }
         for (String schema : schemas) {
             validate(schema);
-            if (schema.startsWith("pg_") || Set.of("app_meta", "managed_data", "information_schema",
-                    "public", "mysql", "performance_schema", "sys").contains(schema))
+            if (Set.of("app_meta", "managed_data", "information_schema",
+                    "public", "mysql", "performance_schema", "sys").contains(schema.toLowerCase(Locale.ROOT)))
                 throw new IllegalArgumentException("DB schema name");
         }
     }
 
     private static void validate(String name) {
-        if (!name.matches("[a-z][a-z0-9_]{0,62}")) throw new IllegalArgumentException("Invalid database identifier");
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (!name.matches("[a-zA-Z][a-zA-Z0-9_]{0,62}") || lower.startsWith("pg_")
+                || lower.startsWith("appl_work_") || lower.startsWith("appl_saved_"))
+            throw new IllegalArgumentException("Invalid database identifier");
+    }
+
+    public boolean single() {
+        return tables.equals(users) && tables.equals(logs);
+    }
+
+    public boolean systemTable(String name) {
+        return (single() ? SYSTEM : REGISTRY).stream().anyMatch(key -> physical(key).equalsIgnoreCase(name));
     }
 
     public String physical(String logical) {
@@ -42,7 +73,10 @@ public record SchemaNames(String tables, String users, String logs, boolean mysq
             case "table_data" -> tables;
             default -> physical(schema);
         };
-        return catalog + "." + physical(relation);
+        // Preserve existing trigger bodies when both names use the built-in spelling.
+        if (mysql && catalog.equals(schema) && physical(relation).equals(relation))
+            return catalog + "." + relation;
+        return quote(catalog) + "." + quote(physical(relation));
     }
 
     public Object uuid(java.util.UUID id) {

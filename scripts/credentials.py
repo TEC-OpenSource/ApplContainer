@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+INSTALL_MODES = ('full', 'application')
 LOGINS = {'META_USER': 'app_meta_user', 'CRUD_USER': 'app_crud', 'QUERY_USER': 'app_query',
           'DDL_USER': 'app_ddl', 'MIGRATION_USER': 'app_migration'}
 APPLICATION = ('META_PASSWORD', 'CRUD_PASSWORD', 'QUERY_PASSWORD', 'DDL_PASSWORD', 'MIGRATION_PASSWORD')
@@ -26,6 +27,8 @@ ROLE_FIELDS = {key.replace('_USER', '_ROLE') for key in LOGINS}
 RUNTIME_USERS = tuple(key for key in LOGINS if key != 'MIGRATION_USER')
 RUNTIME_FIELDS = set(RUNTIME_USERS) | {key.replace('_USER', '_PASSWORD') for key in RUNTIME_USERS}
 ENDPOINT_FIELDS = {'DB_HOST', 'DB_PORT', 'DB_NAME'}
+POOL_FIELDS = {'DB_POOL_SIZE': 1, 'DB_CONNECTION_TIMEOUT_MS': 250}
+CONNECTION_OPTIONS = {'DB_SSL_ENABLED', *POOL_FIELDS}
 NATIVE_SETTINGS = 'native.properties'
 ENDPOINT = 'spring.flyway.url'
 ASSIGNMENT = re.compile(r'^[ \t]*(?:export[ \t]+)?([A-Z_]+)[ \t]*=(.*)$')
@@ -188,7 +191,7 @@ def initialize(image,groups,upgrade,project,engine):
     volume = project + ('_mysql_database' if 'mysql' in groups else '_database')
     if ('postgres' in groups or 'mysql' in groups) and not upgrade and subprocess.run(
             ['podman','volume','exists',volume]).returncode == 0:
-        raise ValueError('Existing database volume. Use upgrade with the original .env.')
+        raise ValueError('Existing database volume. Check the project name and original installation settings.')
     supplied=read_settings()
     values = {}
     if 'application' in groups:
@@ -222,7 +225,17 @@ def initialize(image,groups,upgrade,project,engine):
     atomic(VAULT/'ready',('\n'.join(groups)+'\n').encode())
 
 
-def tls_url(engine, host, port, database):
+def connection_option(key, value):
+    if key == 'DB_SSL_ENABLED':
+        if value.lower() not in ('true', 'false'):
+            raise ValueError('DB_SSL_ENABLED must be true or false')
+        return value.lower()
+    if not re.fullmatch(r'[0-9]{1,10}', value) or not POOL_FIELDS[key] <= int(value) <= 2147483647:
+        raise ValueError(f'Invalid {key} (minimum {POOL_FIELDS[key]})')
+    return str(int(value))
+
+
+def jdbc_url(engine, host, port, database, ssl_enabled=True):
     # Construct a URL from endpoint fields; TLS options cannot be overridden by the hostname.
     if ':' in host:
         host = '[' + str(ipaddress.IPv6Address(host)) + ']'
@@ -232,6 +245,11 @@ def tls_url(engine, host, port, database):
         raise ValueError('Invalid DB port')
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,63}',database) and not (engine=='mysql' and not database):
         raise ValueError('Invalid database name')
+    if not ssl_enabled:
+        if engine == 'postgres':
+            return f'jdbc:postgresql://{host}:{port}/{database}?sslmode=disable'
+        # A fresh caching_sha2_password login needs the server RSA key without TLS.
+        return f'jdbc:mysql://{host}:{port}/{database}?sslMode=DISABLED&allowPublicKeyRetrieval=true'
     if engine=='postgres':
         return f'jdbc:postgresql://{host}:{port}/{database}?sslmode=verify-full&sslrootcert=/etc/appl-tls/ca.pem'
     return (f'jdbc:mysql://{host}:{port}/{database}?sslMode=VERIFY_IDENTITY'
@@ -251,25 +269,43 @@ def read_vault(image, group):
     return values
 
 
+SCHEMAS = ('table_data', 'hr_data', 'log_data', 'app_policy')
+
+
+def schema_mapping(engine, supplied):
+    mapping = supplied.copy()
+    single = mapping.pop('DB_SCHEMA', '')
+    active = SCHEMAS if engine == 'mysql' else SCHEMAS[:3]
+    if single:
+        for key in active:
+            if mapping.get(key, key) not in (key, single):
+                raise ValueError('Conflicting DB_SCHEMA and ' + key)
+            mapping[key] = single
+    unique = {mapping.get(key, key).lower() for key in active}
+    if len(unique) != len(active) and len({mapping.get(key, key) for key in active}) != 1:
+        raise ValueError('Use one shared schema or distinct schema names')
+    return mapping
+
+
 def native_mapping(engine, mapping):
+    mapping = schema_mapping(engine, mapping)
     defaults = {}
     for line in (ROOT/'db-names.properties.example').read_text().splitlines():
         key, sep, value = line.partition('=')
-        if sep and key not in LOGINS.values() and key != 'flyway_schema_history':
+        if sep and not key.startswith('#') and key != 'DB_SCHEMA' and key not in LOGINS.values():
             defaults[key] = value
     if mapping.keys() - defaults.keys():
         raise ValueError('Unknown mapping in db.properties')
     names = {**defaults, **mapping}
-    schemas = {'table_data', 'hr_data', 'log_data', 'app_policy'}
     reserved = {'app_meta', 'managed_data', 'information_schema', 'public', 'mysql', 'sys', 'performance_schema'}
     for key, name in names.items():
-        if (not re.fullmatch(r'[a-z][a-z0-9_]{0,62}', name)
-                or name.startswith(('pg_', 'appl_work_', 'appl_saved_'))
-                or (key in schemas and name in reserved)):
+        if (not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,62}', name)
+                or name.lower().startswith(('pg_', 'appl_work_', 'appl_saved_'))
+                or (key in SCHEMAS and name.lower() in reserved)):
             raise ValueError('Invalid identifier for ' + key)
-    for group in (schemas, names.keys() - schemas):
-        if len({names[key] for key in group}) != len(group):
-            raise ValueError('Duplicate DB schema or table mapping')
+    tables = names.keys() - set(SCHEMAS)
+    if len({names[key].lower() for key in tables}) != len(tables):
+        raise ValueError('Duplicate DB table mapping')
     settings = {'appl.db.existing': 'true', 'spring.flyway.enabled': 'false', 'appl.db.engine': engine}
     for key, value in sorted(mapping.items()):
         settings[f'appl.db.names[{key}]'] = value
@@ -278,7 +314,7 @@ def native_mapping(engine, mapping):
 
 def native_values(text, engine, previous):
     values = previous.copy()
-    mapping, address, seen, sanitized = {}, {}, set(), []
+    mapping, address, options, seen, sanitized = {}, {}, {}, set(), []
     entered = set()
     if ENDPOINT in previous:
         endpoint = urlsplit(previous[ENDPOINT][len('jdbc:'):])
@@ -287,14 +323,15 @@ def native_values(text, engine, previous):
         if not line.strip() or line.lstrip().startswith('#'):
             sanitized.append(line)
             continue
-        match = re.fullmatch(r'\s*([a-zA-Z_]+)\s*([:=])(.*)', line.rstrip('\r\n'))
+        match = re.fullmatch(r'\s*([a-zA-Z_]+)\s*=(.*)', line.rstrip('\r\n'))
         if not match or match[1] in seen:
             raise ValueError(f'Invalid or duplicate setting at db.properties line {number}')
-        key, separator, value = match.groups()
+        key, value = match.groups()
         seen.add(key)
-        if key in RUNTIME_FIELDS | ENDPOINT_FIELDS | {'CRUD_ROLE', 'QUERY_ROLE'}:
-            if separator != '=':
-                raise ValueError('Use = for ' + key)
+        if key in CONNECTION_OPTIONS:
+            options[key] = connection_option(key, value.strip())
+            sanitized.append(line)
+        elif key in RUNTIME_FIELDS | ENDPOINT_FIELDS | {'CRUD_ROLE', 'QUERY_ROLE'}:
             target = address if key in ENDPOINT_FIELDS else values
             if key.endswith('_PASSWORD') and not value:
                 # An explicitly blank field can inherit a password for the same login.
@@ -303,7 +340,7 @@ def native_values(text, engine, previous):
                 if key not in target:
                     raise ValueError('No stored value for ' + key)
             else:
-                if not value and key != 'DB_NAME':
+                if not value and key not in ('DB_NAME', 'DB_PORT'):
                     raise ValueError('Missing value for ' + key)
                 target[key] = value
                 entered.add(key)
@@ -321,12 +358,16 @@ def native_values(text, engine, previous):
         if len(passwords) != 1:
             raise ValueError('Conflicting DB passwords for ' + ', '.join(group))
         values.update(dict.fromkeys(fields, passwords.pop()))
-    if seen & ENDPOINT_FIELDS:
+    if address or 'DB_SSL_ENABLED' in options:
         if not address.get('DB_HOST'):
             raise ValueError('DB_HOST is required')
-        port = address.get('DB_PORT', '5432' if engine == 'postgres' else '3306')
-        values[ENDPOINT] = tls_url(engine, address['DB_HOST'], port, address.get('DB_NAME', ''))
+        port = address.get('DB_PORT') or ('5432' if engine == 'postgres' else '3306')
+        values[ENDPOINT] = jdbc_url(engine, address['DB_HOST'], port, address.get('DB_NAME', ''),
+                                    options.get('DB_SSL_ENABLED', 'true') == 'true')
     values[NATIVE_SETTINGS] = native_mapping(engine, mapping)
+    for key in POOL_FIELDS:
+        if key in options:
+            values[NATIVE_SETTINGS] += f'{key}={options[key]}\n'
     check_names(values, engine)
     return values, ''.join(sanitized)
 
@@ -343,6 +384,8 @@ def apply_file(image, engine, test_project=None):
     vault = directory/'secrets.cms'
     previous = read_vault(image, 'application') if vault.exists() else {}
     values, sanitized = native_values(original.decode('utf8'), engine, previous)
+    if ENDPOINT not in values:
+        raise ValueError('Set DB_HOST in db.properties before connecting')
     if test_project:
         groups = runtime_groups(values)
         for login, group in groups.items():
@@ -494,12 +537,10 @@ def running_container(project, service):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=['apply-file','init','upgrade','check','finish','upgrade-db','connection','was-accounts','update-was-account'])
+    parser.add_argument('action',choices=['apply-file','init','upgrade','check','finish','connection','was-accounts','update-was-account'])
     parser.add_argument('account', nargs='?', choices=[k.split('_')[0].lower() for k in LOGINS])
     parser.add_argument('--test-only', action='store_true', help='test the candidate login and exit without saving')
     parser.add_argument('--initial-admin', action='store_true', help='initialize the first admin on an empty native installation')
-    parser.add_argument('--db-container')
-    parser.add_argument('--log-schema', default='log_data')
     parser.add_argument('--engine', choices=('postgres', 'mysql'), help='database for a source checkout')
     parser.add_argument('--external',action='store_true')
     parser.add_argument('--project',default=os.environ.get('COMPOSE_PROJECT_NAME','applcontainer'))
@@ -511,8 +552,8 @@ def main():
     if args.initial_admin and (args.action != 'apply-file' or args.test_only):
         parser.error('--initial-admin requires apply-file without --test-only')
     marker = ROOT / 'deployment-target'
-    target = marker.read_text().strip() if marker.exists() else 'combined'
-    if target not in ('database', 'application', 'combined') or (args.external and target != 'combined'):
+    target = marker.read_text().strip() if marker.exists() else 'full'
+    if target not in INSTALL_MODES or (args.external and (marker.exists() or not (ROOT/'pom.xml').is_file())):
         raise ValueError('Check deployment-target and installation directory')
     engine_file = ROOT / 'deployment-engine'
     if args.engine and (engine_file.exists() or not (ROOT/'pom.xml').is_file() or not args.external):
@@ -520,20 +561,15 @@ def main():
     engine = engine_file.read_text().strip() if engine_file.exists() else (args.engine or 'postgres')
     if engine not in ('mysql','postgres'):
         raise ValueError('Select an installation profile first')
-    groups = ([engine] if target == 'database' else
-              ['application'] if target == 'application' or args.external else ['application',engine])
+    groups = ['application'] if target == 'application' or args.external else ['application', engine]
     if args.action == 'apply-file' and groups != ['application']:
         raise ValueError('db.properties is for an external DB on the WAS host')
     if args.action in ('was-accounts', 'update-was-account'):
-        if target == 'database':
-            raise ValueError('Run this command in the existing WAS installation')
         if not all(path.is_file() for path in (VAULT/'ready', VAULT/'application/secrets.cms',
                                                KEYS/'application/private.pem', KEYS/'application/public.pem')):
             raise ValueError('Existing WAS credential vault and private key required')
         groups = ['application']
     image = images(groups, engine)
-    if args.action == 'upgrade-db' and 'postgres' not in groups:
-        raise ValueError('Run upgrade-db on the database server')
     os.umask(0o077)
     for path in (KEYS,VAULT):
         path.mkdir(mode=0o700,exist_ok=True)
@@ -562,39 +598,28 @@ def main():
             update_was_account(image, engine, args.account, was, args.project, args.test_only)
             return
         if args.action == 'connection':
-            if 'application' not in groups:
-                raise ValueError('Set the connection on the WAS server')
+            if groups != ['application']:
+                raise ValueError('Set the external connection in the Application installation')
+            if NATIVE_SETTINGS in was:
+                raise ValueError('Edit db.properties and run apply-file to change the DB connection')
             host = input('DB host: ').strip()
             default_port = '5432' if engine=='postgres' else '3306'
             port = input(f'DB port [{default_port}]: ').strip() or default_port
             database = input('Database name (optional for MySQL): ').strip()
-            url = tls_url(engine,host,port,database)
-            if NATIVE_SETTINGS in was:
-                seal(image, 'application', VAULT/'application'/'secrets.cms', {**was, ENDPOINT: url})
-            else:
-                seal(image, 'application', VAULT/'application'/'connection.cms', {ENDPOINT: url})
+            enabled = connection_option('DB_SSL_ENABLED', input('DB_SSL_ENABLED [true]: ').strip() or 'true')
+            url = jdbc_url(engine,host,port,database,enabled == 'true')
+            seal(image, 'application', VAULT/'application'/'connection.cms', {ENDPOINT: url})
         if args.action == 'upgrade':
             atomic(VAULT/'ready',('\n'.join(groups)+'\n').encode())
-        if args.action=='upgrade-db':
-            if not args.db_container: raise ValueError('Set --db-container to the existing PostgreSQL container')
-            run(['podman','exec','-i',args.db_container,'sh','-ec',
-                 'exec psql -X -U "${POSTGRES_USER:-postgres}" -d "$POSTGRES_DB" -v log_schema="$1"',
-                 'sh',args.log_schema], (ROOT/'db/upgrade/prepare.sql').read_bytes())
         if args.action=='finish':
-            if 'application' in groups:
-                cid = running_container(args.project, 'application')
-                run(['podman','exec',cid,'curl','-fsS','http://127.0.0.1:8080/actuator/health/readiness'])
-            else:
-                cid = running_container(args.project, engine)
-                probe = ['mysqladmin','--protocol=tcp','ping','--silent'] if engine == 'mysql' else ['pg_isready','-h','127.0.0.1','-U','postgres']
-                run(['podman','exec',cid,*probe])
+            cid = running_container(args.project, 'application')
+            run(['podman','exec',cid,'curl','-fsS','http://127.0.0.1:8080/actuator/health/readiness'])
             path=ROOT/'.env'
             clean=[line for line in path.read_text().splitlines()
                    if not re.match(r'^(?:[A-Z_]+_PASSWORD=|(?:MYSQL_)?BACKUP_[A-Z_]+=)',line)]
             atomic(path,('\n'.join(clean)+'\n').encode())
             (VAULT/'application'/'bootstrap.cms').unlink(missing_ok=True)
-            if 'application' in groups:
-                (VAULT/'application'/'native-admin.cms').unlink(missing_ok=True)
+            (VAULT/'application'/'native-admin.cms').unlink(missing_ok=True)
     print('Credential '+args.action+' complete')
 
 

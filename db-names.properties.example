@@ -6,6 +6,9 @@ app_ddl=app_ddl
 app_migration=app_migration
 
 # PostgreSQL schemas / MySQL catalogs (app_policy is MySQL only)
+# 단일 스키마는 DB_SCHEMA에 실제 이름을 입력하고 아래 네 줄을 기본값으로 둡니다.
+# 여러 스키마를 사용하면 DB_SCHEMA를 비워 둡니다.
+DB_SCHEMA=
 table_data=table_data
 hr_data=hr_data
 log_data=log_data

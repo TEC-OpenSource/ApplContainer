@@ -119,6 +119,17 @@ public final class Mysql extends SqlDialect {
         }
     }
 
+    // In a shared catalog the DDL login can manage only explicitly authorized business tables.
+    public void tableAccess(Connection c, String name, boolean release) throws SQLException {
+        if (!names.single()) return;
+        if (names.systemTable(name)) throw Problem.denied();
+        try (var p = c.prepareStatement("CALL " + table("appl_table_access") + "(?,?)")) {
+            p.setString(1, name);
+            p.setBoolean(2, release);
+            p.execute();
+        }
+    }
+
     public void grant(Connection c, String name) throws SQLException {
         try (var s = c.createStatement()) {
             s.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON " + table(name) + " TO " + quote(names.physical("app_crud")));

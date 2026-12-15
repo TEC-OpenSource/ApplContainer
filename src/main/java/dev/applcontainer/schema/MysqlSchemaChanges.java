@@ -52,8 +52,14 @@ final class MysqlSchemaChanges {
             checkDependencies(c, name);
             s.execute("CREATE TABLE " + db.table(work) + " LIKE " + real);
             boolean swapped = false;
+            boolean originalAccess = false;
             boolean committed = false;
             try {
+                db.tableAccess(c, work, false);
+                if (apply) {
+                    db.tableAccess(c, original, false);
+                    originalAccess = true;
+                }
                 s.execute("ALTER TABLE " + db.table(work) + " " + clause(c, before, change));
                 var shape = metadata.inspect(c, work);
                 var after =
@@ -209,6 +215,8 @@ final class MysqlSchemaChanges {
                                     + real);
                 }
                 if (!committed) s.execute("DROP TABLE IF EXISTS " + db.table(work));
+                db.tableAccess(c, work, true);
+                if (originalAccess) db.tableAccess(c, original, true);
             }
         } catch (SQLException ex) {
             throw new org.springframework.jdbc.UncategorizedSQLException(

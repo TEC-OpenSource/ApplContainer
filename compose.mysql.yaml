@@ -21,7 +21,7 @@ services:
       timeout: 3s
       retries: 30
   application:
-    image: localhost/applcontainer:1.1.0
+    image: localhost/applcontainer:1.2.0
     build:
       context: .
       dockerfile: Containerfile
@@ -32,16 +32,11 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: prototype
       DB_URL: ${MYSQL_JDBC_URL:-jdbc:mysql://mysql:3306/?sslMode=REQUIRED}
-      DB_TABLE_SCHEMA: ${DB_TABLE_SCHEMA:-table_data}
-      DB_USER_SCHEMA: ${DB_USER_SCHEMA:-hr_data}
-      DB_LOG_SCHEMA: ${DB_LOG_SCHEMA:-log_data}
-      DB_POOL_SIZE: ${DB_POOL_SIZE:-8}
-      DB_CONNECTION_TIMEOUT_MS: ${DB_CONNECTION_TIMEOUT_MS:-10000}
-      META_PASSWORD: ${META_PASSWORD:?Set META_PASSWORD in .env}
-      CRUD_PASSWORD: ${CRUD_PASSWORD:?Set CRUD_PASSWORD in .env}
-      QUERY_PASSWORD: ${QUERY_PASSWORD:?Set QUERY_PASSWORD in .env}
-      DDL_PASSWORD: ${DDL_PASSWORD:?Set DDL_PASSWORD in .env}
-      MIGRATION_PASSWORD: ${MIGRATION_PASSWORD:?Set MIGRATION_PASSWORD in .env}
+      META_PASSWORD: ${META_PASSWORD:?Set META_PASSWORD in db.properties}
+      CRUD_PASSWORD: ${CRUD_PASSWORD:?Set CRUD_PASSWORD in db.properties}
+      QUERY_PASSWORD: ${QUERY_PASSWORD:?Set QUERY_PASSWORD in db.properties}
+      DDL_PASSWORD: ${DDL_PASSWORD:?Set DDL_PASSWORD in db.properties}
+      MIGRATION_PASSWORD: ${MIGRATION_PASSWORD:?Set MIGRATION_PASSWORD in db.properties}
       EXCEL_FILE_LIMIT: ${EXCEL_FILE_LIMIT:-4MB}
       EXCEL_REQUEST_LIMIT: ${EXCEL_REQUEST_LIMIT:-5MB}
       EXCEL_ROW_LIMIT: ${EXCEL_ROW_LIMIT:-10000}

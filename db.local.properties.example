@@ -1,0 +1,9 @@
+# 소스에서 DB와 WAS를 함께 실행할 때만 db.properties로 복사합니다.
+# 선택한 DB의 초기 비밀번호와 아래 다섯 계정의 비밀번호를 입력합니다.
+POSTGRES_PASSWORD=
+MYSQL_ROOT_PASSWORD=
+META_PASSWORD=
+CRUD_PASSWORD=
+QUERY_PASSWORD=
+DDL_PASSWORD=
+MIGRATION_PASSWORD=

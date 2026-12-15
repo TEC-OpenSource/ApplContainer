@@ -5,12 +5,12 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${DB_NAME:-applcontainer}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-      META_PASSWORD: ${META_PASSWORD:?Set META_PASSWORD in .env}
-      CRUD_PASSWORD: ${CRUD_PASSWORD:?Set CRUD_PASSWORD in .env}
-      QUERY_PASSWORD: ${QUERY_PASSWORD:?Set QUERY_PASSWORD in .env}
-      DDL_PASSWORD: ${DDL_PASSWORD:?Set DDL_PASSWORD in .env}
-      MIGRATION_PASSWORD: ${MIGRATION_PASSWORD:?Set MIGRATION_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in db.properties}
+      META_PASSWORD: ${META_PASSWORD:?Set META_PASSWORD in db.properties}
+      CRUD_PASSWORD: ${CRUD_PASSWORD:?Set CRUD_PASSWORD in db.properties}
+      QUERY_PASSWORD: ${QUERY_PASSWORD:?Set QUERY_PASSWORD in db.properties}
+      DDL_PASSWORD: ${DDL_PASSWORD:?Set DDL_PASSWORD in db.properties}
+      MIGRATION_PASSWORD: ${MIGRATION_PASSWORD:?Set MIGRATION_PASSWORD in db.properties}
     volumes:
       - database:/var/lib/postgresql
       - ${DB_INIT_DIR:-./db/init}:/docker-entrypoint-initdb.d:ro,Z
@@ -24,7 +24,7 @@ services:
       start_period: 10s
 
   application:
-    image: localhost/applcontainer:1.1.0
+    image: localhost/applcontainer:1.2.0
     build:
       context: .
       dockerfile: Containerfile
@@ -35,16 +35,11 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: prototype
       DB_URL: jdbc:postgresql://${DB_HOST:-postgres}:${DB_PORT:-5432}/${DB_NAME:-applcontainer}?sslmode=${DB_SSLMODE:-prefer}&sslrootcert=${DB_SSL_ROOT_CERT:-/etc/appl-tls/ca.pem}
-      DB_TABLE_SCHEMA: ${DB_TABLE_SCHEMA:-table_data}
-      DB_USER_SCHEMA: ${DB_USER_SCHEMA:-hr_data}
-      DB_LOG_SCHEMA: ${DB_LOG_SCHEMA:-log_data}
-      DB_POOL_SIZE: ${DB_POOL_SIZE:-8}
-      DB_CONNECTION_TIMEOUT_MS: ${DB_CONNECTION_TIMEOUT_MS:-10000}
-      META_PASSWORD: ${META_PASSWORD:?Set META_PASSWORD in .env}
-      CRUD_PASSWORD: ${CRUD_PASSWORD:?Set CRUD_PASSWORD in .env}
-      QUERY_PASSWORD: ${QUERY_PASSWORD:?Set QUERY_PASSWORD in .env}
-      DDL_PASSWORD: ${DDL_PASSWORD:?Set DDL_PASSWORD in .env}
-      MIGRATION_PASSWORD: ${MIGRATION_PASSWORD:?Set MIGRATION_PASSWORD in .env}
+      META_PASSWORD: ${META_PASSWORD:?Set META_PASSWORD in db.properties}
+      CRUD_PASSWORD: ${CRUD_PASSWORD:?Set CRUD_PASSWORD in db.properties}
+      QUERY_PASSWORD: ${QUERY_PASSWORD:?Set QUERY_PASSWORD in db.properties}
+      DDL_PASSWORD: ${DDL_PASSWORD:?Set DDL_PASSWORD in db.properties}
+      MIGRATION_PASSWORD: ${MIGRATION_PASSWORD:?Set MIGRATION_PASSWORD in db.properties}
       EXCEL_FILE_LIMIT: ${EXCEL_FILE_LIMIT:-4MB}
       EXCEL_REQUEST_LIMIT: ${EXCEL_REQUEST_LIMIT:-5MB}
       EXCEL_ROW_LIMIT: ${EXCEL_ROW_LIMIT:-10000}

@@ -5,7 +5,8 @@ import re
 import tempfile
 from pathlib import Path
 
-from credentials import APPLICATION, ENDPOINT_FIELDS, LOGINS, RUNTIME_USERS, images, native_mapping, read_vault
+from credentials import (APPLICATION, CONNECTION_OPTIONS, ENDPOINT_FIELDS, LOGINS, RUNTIME_USERS,
+                         SCHEMAS, connection_option, images, native_mapping, read_vault, schema_mapping)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,13 +21,19 @@ RESERVED = {'public', 'app_meta', 'managed_data', 'mysql', 'sys', 'information_s
 
 
 def properties(path):
-    values = {}
+    values, seen = {}, set()
     for line in path.read_text(encoding='utf8').splitlines():
         if not line.strip() or line.lstrip().startswith('#'):
             continue
         key, sep, value = line.partition('=')
         key, value = key.strip(), value.strip()
-        if not sep or key in values or not re.fullmatch('[a-z][a-z0-9_]{0,62}', value):
+        if key in seen:
+            raise ValueError(f'Duplicate identifier for {key} in {path.name}')
+        seen.add(key)
+        if key == 'DB_SCHEMA' and sep and not value:
+            continue
+        pattern = r'[a-z][a-z0-9_]{0,62}' if key in ROLES else r'[A-Za-z][A-Za-z0-9_]{0,62}'
+        if not sep or not re.fullmatch(pattern, value):
             raise ValueError(f'Check identifier for {key} in {path.name}')
         values[key] = value
     return values
@@ -34,21 +41,22 @@ def properties(path):
 
 def native_names(engine, path):
     # Accept the WAS file before or after encryption, or a separate names-only DBA file.
-    supplied, seen = {}, set()
+    supplied, seen, options = {}, set(), {}
     vault = None
     for number, line in enumerate(path.read_text(encoding='utf8').splitlines(), 1):
         if not line.strip() or line.lstrip().startswith('#'):
             continue
-        match = re.fullmatch(r'\s*([a-zA-Z_]+)\s*([:=])(.*)', line)
+        match = re.fullmatch(r'\s*([a-zA-Z_]+)\s*=(.*)', line)
         if not match or match[1] in seen:
             raise ValueError(f'Invalid or duplicate setting at line {number}')
-        key, sep, value = match.groups()
+        key, value = match.groups()
         seen.add(key)
+        if key in CONNECTION_OPTIONS:
+            options[key] = connection_option(key, value.strip())
+            continue
         if key in ENDPOINT_FIELDS or key in APPLICATION:
             continue
         if key in LOGINS or key in ('CRUD_ROLE', 'QUERY_ROLE'):
-            if sep != '=':
-                raise ValueError('Use = for ' + key)
             if value == '@vault':
                 if path.resolve() != (ROOT / 'db.properties').resolve():
                     raise ValueError('Use the original WAS directory for @vault references')
@@ -67,11 +75,92 @@ def native_names(engine, path):
             raise ValueError('Use matching login and grant targets for a new native installation')
     if seen.intersection(RUNTIME_USERS) and set(RUNTIME_USERS) - seen:
         raise ValueError('Specify all four WAS login names')
-    native_mapping(engine, {k: v for k, v in supplied.items() if k not in ROLES and k != 'flyway_schema_history'})
-    return supplied
+    return supplied, options.get('DB_SSL_ENABLED', 'true') == 'true'
 
 
-def native_sql(engine, names, inputs, render, bootstrap):
+def single_schema(names):
+    return names['table_data'] == names['hr_data']
+
+
+def postgres_shared_grants(names, render):
+    # The DBA may already own the target schema. No database-wide changes or staging schemas.
+    schema = names['table_data']
+    return render("""GRANT CONNECT ON DATABASE :"db" TO app_meta_user, app_crud, app_query, app_ddl, app_migration;
+DO $install$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_namespace WHERE nspname='@schema@') THEN
+        CREATE SCHEMA "@schema@" AUTHORIZATION app_migration;
+    END IF;
+END;
+$install$;
+GRANT USAGE, CREATE ON SCHEMA "@schema@" TO app_migration, app_ddl;
+GRANT USAGE ON SCHEMA "@schema@" TO app_meta_user, app_crud, app_query;
+ALTER DEFAULT PRIVILEGES FOR ROLE app_ddl IN SCHEMA "@schema@"
+    GRANT USAGE ON SEQUENCES TO app_crud;
+ALTER ROLE app_query SET default_transaction_read_only = on;
+ALTER ROLE app_query SET search_path = pg_catalog;""").replace('@schema@', schema)
+
+
+def mysql_shared_grants(names, render, flyway=False):
+    # Never give the DDL login schema-wide access to user or audit data.
+    schema = names['table_data']
+    ddl = render('app_ddl')
+    blocked = ', '.join("'" + value.lower() + "'" for key, value in sorted(names.items())
+                        if key not in ROLES and key not in SCHEMAS)
+    permissions = 'CREATE,ALTER,DROP,INDEX,TRIGGER,SELECT,INSERT,UPDATE,DELETE'
+    target = ddl.replace("'", "''")
+    grant = f'GRANT LOCK TABLES,CREATE ON `{schema}`.* TO {ddl};'
+    if flyway:
+        grant += f" GRANT ALL ON `{schema}`.* TO {render('app_migration')} WITH GRANT OPTION;"
+    if '_' in schema:
+        escaped = grant.replace(schema + '`.*', schema.replace('_', r'\_') + '`.*')
+        grant = f"""DELIMITER //
+CREATE PROCEDURE `{schema}`.install_business_grants() SQL SECURITY INVOKER
+BEGIN
+    IF @@GLOBAL.partial_revokes THEN {grant}
+    ELSE {escaped}
+    END IF;
+END//
+DELIMITER ;
+CALL `{schema}`.install_business_grants();
+DROP PROCEDURE `{schema}`.install_business_grants;"""
+    return f"""{grant}
+DELIMITER //
+CREATE PROCEDURE `{schema}`.appl_table_access(IN t varchar(64), IN remove_grant boolean)
+SQL SECURITY DEFINER
+BEGIN
+    IF t IS NULL OR NOT REGEXP_LIKE(t, '^[A-Za-z_][A-Za-z0-9_]*$', 'c')
+        OR LOWER(t) IN ({blocked}) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid business table';
+    END IF;
+    IF remove_grant THEN
+        SET @appl_access = CONCAT('REVOKE {permissions},GRANT OPTION ON `{schema}`.`', t, '` FROM {target}');
+    ELSE
+        SET @appl_access = CONCAT('GRANT {permissions} ON `{schema}`.`', t, '` TO {target} WITH GRANT OPTION');
+    END IF;
+    PREPARE appl_grant FROM @appl_access;
+    EXECUTE appl_grant;
+    DEALLOCATE PREPARE appl_grant;
+END//
+DELIMITER ;
+GRANT EXECUTE ON PROCEDURE `{schema}`.appl_table_access TO {ddl};"""
+
+
+def migration_sql(src, engine, names, render):
+    text = src.read_text(encoding='utf8')
+    if engine == 'postgres' and single_schema(names):
+        if src.name.startswith('V3__'):
+            # Install directly into the final namespace instead of moving the V1 objects.
+            text = text[text.index('ALTER TABLE "${tables}".row_permissions DROP CONSTRAINT'):]
+            text = text.replace('ALTER FUNCTION app_meta.register_table(text,bigint) SET SCHEMA "${tables}";', '')
+            text = text.replace('GRANT USAGE ON SCHEMA "${users}","${logs}"', 'GRANT USAGE ON SCHEMA "${users}"')
+        if src.name.startswith('V1__'):
+            text = text.replace('GRANT USAGE ON ALL SEQUENCES IN SCHEMA app_meta TO app_meta_user;', '')
+        text = text.replace('app_meta.', '"${tables}".').replace('SCHEMA app_meta ', 'SCHEMA "${tables}" ')
+    return render(text)
+
+
+def native_sql(engine, names, inputs, render, bootstrap, ssl_enabled):
     # The selected DBA runs the migrations directly. No Flyway login or history is required.
     pg = engine == 'postgres'
     logins = [render(LOGINS[key]) for key in RUNTIME_USERS]
@@ -82,19 +171,27 @@ def native_sql(engine, names, inputs, render, bootstrap):
         roles.extend([render('CREATE ROLE app_migration NOLOGIN;'), 'COMMIT;'])
         # Use the connected database, never a database selected by the configuration file.
         grants = bootstrap[bootstrap.index('REVOKE ALL ON DATABASE'):].split('COMMIT;')[0]
+        if single_schema(names):
+            grants = postgres_shared_grants(names, render)
         if logins.count(render('app_query')) > 1:
             # Only the query pool may be read-only when its login also handles writes.
             grants = grants.replace(render('ALTER ROLE app_query SET default_transaction_read_only = on;'), '')
+            grants = grants.replace(render('ALTER ROLE app_query SET search_path = pg_catalog;'), '')
         grants = grants.replace(render('ALTER ROLE app_query SET '),
                                 render('ALTER ROLE app_query IN DATABASE :"DBNAME" SET '))
         install = ['\\set ON_ERROR_STOP on', 'BEGIN;', 'SET LOCAL search_path = pg_catalog;',
                    grants.replace(':"db"', ':"DBNAME"'), render('SET LOCAL ROLE app_migration;')]
     else:
         roles = ['-- Store the generated passwords securely. Do not log the client output.']
-        roles.extend(f'CREATE USER {account} IDENTIFIED BY RANDOM PASSWORD REQUIRE SSL;' for account in accounts)
+        requirement = 'SSL' if ssl_enabled else 'NONE'
+        roles.extend(f'CREATE USER {account} IDENTIFIED BY RANDOM PASSWORD REQUIRE {requirement};'
+                     for account in accounts)
         install = ['SET NAMES utf8mb4;']
-        for key in ('app_policy', 'table_data', 'hr_data', 'log_data'):
-            install.append(f'CREATE DATABASE `{names[key]}` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;')
+        if single_schema(names):
+            install.append(f'CREATE DATABASE IF NOT EXISTS `{names["table_data"]}` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;')
+        else:
+            for key in ('app_policy', 'table_data', 'hr_data', 'log_data'):
+                install.append(f'CREATE DATABASE `{names[key]}` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;')
         grants = bootstrap.split("docker_process_sql <<'SQL'\n", 1)[1].split('\nSQL\n', 1)[0]
         # Database-level GRANT treats underscores as wildcards unless partial_revokes is enabled.
         schema = names['table_data']
@@ -102,8 +199,10 @@ def native_sql(engine, names, inputs, render, bootstrap):
         grants = '\n'.join(line for line in grants.splitlines() if not line.startswith('GRANT ALL ON '))
         if render('app_migration') in grants:
             raise ValueError('Unexpected grant to migration account')
-        scope = ' ON ' + schema + '.* '
-        if '_' in schema:
+        scope = ' ON ' + render('table_data.*') + ' '
+        if single_schema(names):
+            grants = mysql_shared_grants(names, render) + '\n' + grants[grants.index('CREATE FUNCTION '):]
+        elif '_' in schema:
             scoped = [line for line in grants.splitlines() if scope in line]
             if len(scoped) != 2:
                 raise ValueError('Check MySQL database grant templates')
@@ -122,14 +221,16 @@ def native_sql(engine, names, inputs, render, bootstrap):
         # This upgrade only retires obsolete objects. Never touch unrelated roles on a fresh server.
         if pg and src.name == 'V7__retire_obsolete_objects.sql':
             continue
-        text = render(src.read_text(encoding='utf8'))
+        text = migration_sql(src, engine, names, render)
         for marker, key in placeholders.items():
             text = text.replace('${' + marker + '}', names[key])
         if '${' in text:
             raise ValueError('Unresolved migration placeholder in ' + src.name)
         install.extend(['', '-- ' + src.name, text.rstrip()])
     if pg:
-        install.extend(['DROP SCHEMA app_meta RESTRICT;', 'RESET ROLE;', 'COMMIT;'])
+        if not single_schema(names):
+            install.append('DROP SCHEMA app_meta RESTRICT;')
+        install.extend(['RESET ROLE;', 'COMMIT;'])
     checks = ['-- Confirm the installation before starting the WAS.']
     if pg:
         checks.append('\\set ON_ERROR_STOP on')
@@ -147,9 +248,16 @@ def native_sql(engine, names, inputs, render, bootstrap):
 
 
 def configure(engine, path, output, target):
+    if target not in ('native', 'application', 'dba'):
+        raise ValueError('Choose the DBA SQL or WAS configuration to generate')
     native = target == 'native'
     defaults = properties(ROOT / 'db-names.properties.example')
-    supplied = native_names(engine, path) if native else properties(path)
+    if native:
+        supplied, ssl_enabled = native_names(engine, path)
+    else:
+        supplied = properties(path)
+    supplied = schema_mapping(engine, supplied)
+    native_mapping(engine, {k: v for k, v in supplied.items() if k not in ROLES})
     if supplied.keys() - defaults.keys():
         raise ValueError('Unknown database name setting')
     names = {**defaults, **supplied}
@@ -162,14 +270,12 @@ def configure(engine, path, output, target):
             raise ValueError('Specify all four WAS login names to share a DB account')
         if names['app_migration'] in logins:
             raise ValueError('Keep the installation owner separate from WAS logins')
-    elif len(set(names.values())) != len(names):
-        raise ValueError('Database names must be distinct')
+    elif len({names[key] for key in ROLES}) != len(ROLES):
+        raise ValueError('Database accounts must be distinct')
     for key, value in names.items():
-        if native and key == 'flyway_schema_history' and not re.fullmatch('[a-z][a-z0-9_]{0,62}', value):
-            raise ValueError('Invalid history table name')
         if native and key in ROLES and not re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_.-]{0,62}', value):
             raise ValueError('Invalid DB account for ' + key)
-        if native and value == 'app_meta':
+        if native and key not in ROLES and value.lower() == 'app_meta':
             continue
         if value.lower().startswith(('pg_', 'appl_work_', 'appl_saved_')) or value.lower() in RESERVED:
             raise ValueError(f'Reserved database name for {key}')
@@ -202,7 +308,21 @@ def configure(engine, path, output, target):
     def render(text):
         if shared:
             text = recipients.sub(distinct_recipients, text)
-        return token.sub(lambda m: identifiers.get(m[0], m[0]), text)
+        def substitute(match):
+            key = match[0]
+            if key not in identifiers:
+                return key
+            value = identifiers[key]
+            if key in ROLES or value == key:
+                return value
+            # Object names inside catalog comparisons and the shell catalog list are values.
+            before = text[match.start() - 1:match.start()]
+            if before == "'" or text.startswith('for name in ', text.rfind('\n', 0, match.start()) + 1):
+                return value
+            quote = '"' if engine == 'postgres' else '`'
+            return quote + value + quote
+
+        return token.sub(substitute, text)
 
     dialect = 'postgresql' if engine == 'postgres' else 'mysql'
     migrations = ROOT / 'src/main/resources/db/migration' / dialect
@@ -214,7 +334,9 @@ def configure(engine, path, output, target):
     files = {}
     if target == 'application':
         for src in inputs:
-            files[f'templates/{src.name}'] = render(src.read_text())
+            if single_schema(names) and src.name.startswith('V7__retire'):
+                continue
+            files[f'templates/{src.name}'] = migration_sql(src, engine, names, render)
         settings = {f'appl.db.names[{k}]': v for k, v in names.items() if k not in ROLES}
         settings['appl.db.use-login-roles'] = 'true'
         settings['appl.db.engine'] = engine
@@ -223,15 +345,22 @@ def configure(engine, path, output, target):
     else:
         init = ROOT / ('db/init/01-roles.sql' if engine == 'postgres' else 'db/mysql/01-bootstrap.sh')
         bootstrap = render(init.read_text())
+        if not native and single_schema(names):
+            if engine == 'postgres':
+                bootstrap = bootstrap.split('REVOKE ALL ON DATABASE')[0] + postgres_shared_grants(names, render) + '\nCOMMIT;\n'
+            else:
+                bootstrap = (bootstrap[:bootstrap.index('GRANT ALL ON ')] +
+                             mysql_shared_grants(names, render, flyway=True) + '\n' +
+                             bootstrap[bootstrap.index('CREATE FUNCTION '):])
         if native:
-            files = native_sql(engine, names, inputs, render, bootstrap)
-        else:
+            files = native_sql(engine, names, inputs, render, bootstrap, ssl_enabled)
+        elif engine == 'postgres':
             files[f'init/{init.name}'] = bootstrap
-        if not native and engine == 'postgres':
             files['dba/rebind.sql'] = render((ROOT / 'db/upgrade/rebind.sql').read_text())
-        elif not native:
-            catalogs = [names[key] for key in ('app_policy', 'table_data', 'hr_data', 'log_data')]
-            create = ''.join(f'CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;\n'
+        else:
+            catalogs = dict.fromkeys(names[key] for key in ('app_policy', 'table_data', 'hr_data', 'log_data'))
+            clause = 'IF NOT EXISTS ' if single_schema(names) else ''
+            create = ''.join(f'CREATE DATABASE {clause}`{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;\n'
                              for name in catalogs)
             grants = bootstrap.split("docker_process_sql <<'SQL'\n",1)[1].split('\nSQL\n',1)[0]
             files['dba/mysql.sql'] = create + grants + '\n'
@@ -255,7 +384,7 @@ def configure(engine, path, output, target):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('engine', choices=['postgres', 'mysql'])
-    parser.add_argument('--target', choices=['database', 'application', 'native'], required=True)
+    parser.add_argument('--target', choices=['dba', 'application', 'native'], required=True)
     parser.add_argument('--names', type=Path)
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()

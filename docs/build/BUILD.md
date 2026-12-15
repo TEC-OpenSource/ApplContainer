@@ -1,6 +1,6 @@
 # 폐쇄망 반입 파일 준비
 
-인터넷에 연결된 빌드 장비에서 실행합니다. 이미 tar를 받았다면 [폐쇄망 배포 안내](../deployment/DEPLOYMENT.md)에서 설치 방법을 선택합니다.
+인터넷에 연결된 빌드 장비에서 실행합니다. 이미 tar를 받았다면 [폐쇄망 배포 안내](../README.md)에서 설치 방법을 선택합니다.
 
 ## 준비
 
@@ -24,15 +24,15 @@ python3 scripts/package-deploy.py --platform linux/arm64 --output-dir dist/arm64
 
 ## 산출물과 전달
 
-기본 출력 경로는 `dist/`입니다. 파일명은 `pom.xml`의 버전을 따릅니다. 아래는 1.1.0 예시입니다.
+기본 출력 경로는 `dist/`입니다. 파일명은 `pom.xml`의 버전을 따릅니다. 아래는 1.2.0 예시입니다.
 
 | 대상 서버 | 배포 파일 | 체크섬 파일 |
 |---|---|---|
-| Linux AMD64 (x86_64) | `applcontainer-1.1.0-linux-amd64.tar` | `applcontainer-1.1.0-linux-amd64.tar.sha256` |
-| Linux ARM64 (aarch64) | `applcontainer-1.1.0-linux-arm64.tar` | `applcontainer-1.1.0-linux-arm64.tar.sha256` |
+| Linux AMD64 (x86_64) | `applcontainer-1.2.0-linux-amd64.tar` | `applcontainer-1.2.0-linux-amd64.tar.sha256` |
+| Linux ARM64 (aarch64) | `applcontainer-1.2.0-linux-arm64.tar` | `applcontainer-1.2.0-linux-arm64.tar.sha256` |
 
 1. 출력 경로에서 `sha256sum -c 파일명.tar.sha256`으로 해당 tar를 검증합니다.
-2. 서버 CPU에 맞는 tar와 체크섬 파일을 함께 전달합니다. DB 서버와 WAS 서버의 CPU가 같으면 같은 파일을 사용합니다.
-3. 설치 담당자는 반입 후 [최초 기동](../deployment/README.txt) 1단계에 따라 tar와 압축을 푼 파일을 각각 확인합니다.
+2. 애플리케이션을 실행할 서버의 CPU에 맞는 tar와 체크섬 파일을 함께 전달합니다.
+3. 설치 담당자는 반입 후 [최초 기동](../installation/README.txt) 1단계에 따라 tar와 압축을 푼 파일을 각각 확인합니다.
 
-각 tar에는 WAS·PostgreSQL·MySQL 이미지, 통합·DB 전용·WAS 전용 구성, 설치 스크립트, 문서와 예제가 들어 있습니다. 설치할 때 선택한 구성에 필요한 이미지만 불러옵니다.
+각 tar에는 WAS·PostgreSQL·MySQL 이미지, FULL·Application 구성, 설치 스크립트, 문서와 예제가 들어 있습니다. FULL은 WAS와 선택한 DB 이미지를, Application은 WAS 이미지만 불러옵니다. 배포본 최상위의 `README.txt`에서 시작하고 상세 절차는 `docs/`에서 확인합니다.

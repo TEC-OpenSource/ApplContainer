@@ -1,0 +1,60 @@
+외부 DB 연결 암호화
+
+Application으로 설치하고 외부 DB에 연결할 때 사용합니다.
+네이티브 DB의 db.properties에서 DB_SSL_ENABLED=true가 기본값입니다.
+인증서 없이 접속하려면 DB_SSL_ENABLED=false를 지정하고 아래 인증서 등록 단계를 건너뜁니다.
+같은 서버여도 WAS 컨테이너의 127.0.0.1은 WAS 자신입니다. DB_HOST에는 컨테이너에서 접근 가능한
+서버 IP를 입력합니다. DB가 해당 주소에서 연결을 받고 계정과 방화벽이 접속을 허용해야 합니다.
+
+TLS를 끄면 통신 내용이 암호화되지 않고 서버 신원도 확인하지 않습니다. MySQL은 로그인 시
+서버에서 RSA 공개 키를 받을 수 있습니다. 신뢰할 수 있는 격리된 환경에서만 사용합니다.
+기존 MySQL 계정의 REQUIRE SSL이나 서버의 TLS 필수 정책은 변경되지 않습니다.
+TLS 검증에 실패해도 자동으로 암호화를 해제하지 않습니다.
+
+이미 사내 인증서를 사용하는 DB라면 DBA와 호스트 이름, 포트, CA 인증서를 확인하고 2단계로 이동합니다.
+
+WAS에 저장한 접속 정보는 .keys와 .vault로 보호합니다. DB와 통신할 때는 별도로 TLS를 사용합니다.
+DB 서버 인증서의 SAN에 등록된 호스트 이름으로 WAS에서 DB에 접속할 수 있어야 합니다.
+FULL의 기본 내부 연결과 브라우저의 HTTPS 설정은 이 절차에 포함되지 않습니다.
+
+1. DB 담당자 — 서버 인증서 설정
+
+   DBA와 DB 접속 주소, 포트, 서버 인증서의 호스트 이름과 CA 인증서를 확인합니다.
+   서버 개인 키는 DB 서버에서만 관리합니다. WAS에는 검증에 필요한 CA 인증서만 전달합니다.
+
+   PostgreSQL은 SHOW ssl; 결과가 on인지 확인합니다. pg_hba.conf에서 WAS 접속 대역과
+   계정에 적용되는 hostssl 규칙을 확인합니다.
+
+   MySQL은 TLS 세션에서 SHOW SESSION STATUS LIKE 'Ssl_cipher'; 값이 있는지 확인합니다.
+   서버 정책에 따라 require_secure_transport 또는 계정의 REQUIRE SSL을 확인합니다.
+
+2. WAS 담당자 — CA 인증서 등록
+
+   application 구성을 선택하면 db-tls/가 생성됩니다. 아래 명령에서 company-ca.pem은
+   DBA와 지문을 대조한 CA 인증서입니다. 기존 인증서나 저장소가 있으면 교체 대상을 먼저 확인합니다.
+
+   PostgreSQL
+
+     cp company-ca.pem db-tls/ca.pem
+
+   MySQL
+
+   JDK의 keytool을 사용할 수 있는 장비에서 신뢰할 CA 공개 인증서를 JKS에 등록합니다.
+   아래 명령은 WAS 설치 디렉터리에서 실행하는 예입니다. 별도 장비에서 만들었다면 ca.jks만 반입합니다.
+
+     keytool -importcert -alias company-db-ca -file company-ca.pem -storetype JKS -keystore db-tls/ca.jks
+     keytool -list -keystore db-tls/ca.jks -storetype JKS
+
+   WAS의 실행 계정(컨테이너 UID 10001)이 디렉터리와 파일을 읽을 수 있어야 합니다.
+   umask 077을 적용했다면 복사한 CA 파일의 권한도 확인합니다. 공개 인증서만 담은 ca.pem이나
+   ca.jks는 0644로 설정할 수 있습니다. 이 권한을 개인 키나 db.properties에 적용하지 않습니다.
+   다른 호스트 경로를 쓰려면 .env에 DB_TLS_DIR을 지정합니다. 컨테이너 경로는 /etc/appl-tls입니다.
+
+3. 원래 설치 절차로 돌아가기
+
+   DB_SSL_ENABLED=true로 설정하면 PostgreSQL은
+   verify-full, MySQL은 VERIFY_IDENTITY로 인증서와 호스트 이름을 확인합니다.
+   DB_HOST에는 프로토콜과 포트가 없는 호스트 이름을 입력합니다. 포트는 별도 항목입니다.
+
+   이미 실행 중인 WAS에서 새 주소와 인증서를 검사할 때는 docs/operations/DB-ACCOUNTS.txt를 따릅니다.
+   인증서 오류가 나면 접속 이름, 유효기간, 발급 기관, 중간 인증서와 파일 권한을 확인합니다.

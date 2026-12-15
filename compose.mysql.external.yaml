@@ -1,6 +1,6 @@
 services:
   application:
-    image: localhost/applcontainer:1.1.0
+    image: localhost/applcontainer:1.2.0
     build:
       context: .
       dockerfile: Containerfile
@@ -10,12 +10,6 @@ services:
     restart: unless-stopped
     environment:
       SPRING_PROFILES_ACTIVE: prototype
-      DB_URL: ${MYSQL_JDBC_URL:-jdbc:mysql://unconfigured.invalid:3306/?sslMode=VERIFY_IDENTITY}
-      DB_TABLE_SCHEMA: ${DB_TABLE_SCHEMA:-table_data}
-      DB_USER_SCHEMA: ${DB_USER_SCHEMA:-hr_data}
-      DB_LOG_SCHEMA: ${DB_LOG_SCHEMA:-log_data}
-      DB_POOL_SIZE: ${DB_POOL_SIZE:-8}
-      DB_CONNECTION_TIMEOUT_MS: ${DB_CONNECTION_TIMEOUT_MS:-10000}
       EXCEL_FILE_LIMIT: ${EXCEL_FILE_LIMIT:-4MB}
       EXCEL_REQUEST_LIMIT: ${EXCEL_REQUEST_LIMIT:-5MB}
       EXCEL_ROW_LIMIT: ${EXCEL_ROW_LIMIT:-10000}

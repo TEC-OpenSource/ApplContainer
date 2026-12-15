@@ -17,26 +17,45 @@
 | 업무 데이터 계정 | `CRUD_USER=corp_writer` | `app_crud=corp_writer` |
 | SQL 조회 계정 | `QUERY_USER=corp_reader` | `app_query=corp_reader` |
 | 테이블 구조 관리 계정 | `DDL_USER=corp_ddl` | `app_ddl=corp_ddl` |
-| 사용자 스키마 | `hr_data : corp_hr` | `hr_data=corp_hr` |
-| 사용자 테이블 | `users : app_meta` | `users=app_meta` |
-| 감사 이력 | `audit_log : corp_events` | `audit_log=corp_events` |
+| 사용자 스키마 | `hr_data=corp_hr` | `hr_data=corp_hr` |
+| 사용자 테이블 | `users=app_meta` | `users=app_meta` |
+| 감사 이력 | `audit_log=corp_events` | `audit_log=corp_events` |
 
 위 예시는 DBA가 직접 설치할 때 사용합니다. Flyway로 설치하면 임시 스키마 이름인 `app_meta`를 테이블명으로 지정할 수 없습니다. 이때는 `users=corp_accounts`처럼 다른 이름을 사용합니다.
 
 위 설정으로 사용자 테이블은 `corp_hr.app_meta`, 감사 이력은 `log_data.corp_events`가 됩니다. 왼쪽은 논리 이름, 오른쪽은 실제 이름입니다. 스키마와 테이블은 따로 지정합니다. 컬럼명, 함수명, 트리거명, 제약 조건명은 개별 매핑 대상에 포함되지 않습니다.
 
+## 스키마를 하나만 사용하는 경우
+
+DBA가 ApplContainer 전용 스키마로 `TEST`를 지정하고 사용자 테이블 이름을 `TABLE`로 정했다면 아래 항목을 수정합니다. 따옴표는 입력하지 않습니다.
+
+```properties
+DB_SCHEMA=TEST
+users=TABLE
+table_registry=App_Registry
+audit_log=AUDIT_LOG
+```
+
+`table_data`, `hr_data`, `log_data`, `app_policy`는 기본값으로 둡니다. 시스템 테이블과 업무 테이블이 모두 `TEST`에 생성됩니다. 업무 테이블 목록에서는 시스템 테이블이 제외됩니다. 다른 서비스의 테이블이 있는 스키마는 사용하지 않습니다.
+
+- PostgreSQL에서 `DB_NAME`은 접속할 데이터베이스입니다. `DB_SCHEMA`는 그 안의 스키마입니다. DBA가 `CREATE SCHEMA TEST`로 생성했다면 실제 이름은 `test`입니다. 대문자를 유지하려면 `CREATE SCHEMA "TEST"`로 생성합니다.
+- MySQL에서 `DB_SCHEMA`는 데이터베이스 이름입니다. `DB_NAME`은 비워 두거나 같은 이름을 지정합니다. 대소문자를 구분하려면 설치 전에 `SELECT @@lower_case_table_names` 결과가 `0`인지 확인합니다.
+- ApplContainer SQL 입력 화면에서 대문자를 유지할 업무 테이블명은 큰따옴표로 감쌉니다. 예를 들어 `SELECT * FROM "TEST"."ASSETS"`로 조회합니다.
+
+스키마를 분리할 때는 `DB_SCHEMA=`를 비워 두고 각 스키마의 실제 이름을 지정합니다. 일부 스키마만 합치거나 대소문자로만 구분하는 설정은 사용할 수 없습니다.
+
 ## 설치 시 확인할 이름
 
 | 구분 | 규칙 |
 |---|---|
-| 시스템 스키마·테이블 | 영문 소문자로 시작하고 소문자, 숫자, 밑줄만 사용. 최대 63자 |
+| 시스템 스키마·테이블 | 영문자로 시작하고 영문 대소문자, 숫자, 밑줄만 사용. 최대 63자 |
 | 네이티브 설치 SQL의 계정명 | 영문자로 시작하고 영문자, 숫자, 밑줄, 마침표, 하이픈 사용. PostgreSQL 최대 63자, MySQL 최대 32자 |
-| Flyway 설치용 이름 파일 | 계정명도 소문자, 숫자, 밑줄만 사용. 계정·스키마·테이블 이름을 서로 다르게 지정 |
+| Flyway 설치용 이름 파일 | 계정명은 영문 소문자로 시작하고 소문자, 숫자, 밑줄만 사용. 계정 다섯 개를 구분 |
 | 업무 테이블·컬럼 | 두 DB에서 함께 사용할 때는 영문 소문자와 숫자, 밑줄로 작성하고 63바이트 이내로 지정하는 것을 권장 |
 
-- 서로 다른 시스템 테이블에 같은 물리 이름을 지정하지 않습니다. 스키마 이름도 서로 달라야 합니다.
+- 시스템 테이블의 실제 이름은 대소문자를 무시하고 비교했을 때도 서로 달라야 합니다.
 - DB 예약어와 시스템 스키마 이름을 피합니다. `pg_`, `appl_work_`, `appl_saved_`로 시작하는 이름은 설치에 사용하지 않습니다.
-- PostgreSQL은 설치 중 `app_meta`와 `managed_data`를 임시 스키마로 사용합니다. 두 이름은 최종 스키마에 지정할 수 없습니다. 네이티브 설치에서는 `app_meta`를 **테이블명**으로 사용할 수 있습니다.
+- PostgreSQL의 분리형 설치에서는 `app_meta`와 `managed_data`를 임시 스키마로 사용합니다. 두 이름은 최종 스키마에 지정할 수 없습니다. 네이티브 설치에서는 `app_meta`를 **테이블명**으로 사용할 수 있습니다.
 - `table_data`는 업무 테이블을 저장하는 위치입니다. MySQL에서는 `app_policy`에 등록 정보와 권한을 보관합니다. 업무 테이블명은 등록·권한 관리에 쓰는 시스템 테이블명과 겹치지 않게 지정합니다.
 
 ### PostgreSQL 제약 조건 이름
@@ -66,7 +85,7 @@
 
 ## DBA 직접 설치 시 확인할 사항
 
-1. [최초 설치 절차](NATIVE-DB.txt)에 따라 SQL을 생성하고 `01-accounts.sql`의 계정 수와 소유자를 확인합니다.
+1. [최초 설치 절차](../installation/NATIVE-DB.txt)에 따라 SQL을 생성하고 `01-accounts.sql`의 계정 수와 소유자를 확인합니다.
 2. `02-install.sql`의 테이블, 외래 키, 함수·트리거 내부 참조와 권한 부여 대상이 실제 이름과 일치하는지 확인합니다.
 3. 설치 후 `03-check.sql`의 결과와 [테이블 정의서](DB-TABLES.md)를 대조합니다. 시스템 테이블의 이름만 달라진 경우에도 컬럼과 제약 조건은 유지합니다.
 4. WAS에서 기존 설정을 사용한다면 계정별 권한, 사용자 로그인, 테이블 등록 및 감사 이력 조회까지 확인합니다.

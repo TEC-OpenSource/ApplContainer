@@ -94,6 +94,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
                                     try (var statement = c.createStatement()) {
                                         statement.execute(create);
                                     }
+                                mysql.tableAccess(c, name, false);
                                 return dialect.relation(c, name);
                             });
             try {
@@ -118,6 +119,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
                                         try (var statement = c.createStatement()) {
                                             statement.execute("DROP TABLE " + dialect.table(name));
                                         }
+                                    mysql.tableAccess(c, name, true);
                                 }
                                 return null;
                             });

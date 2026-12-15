@@ -3,13 +3,13 @@
 현재 버전의 시스템 테이블과 메인 관리자가 있는 DB에 새 WAS를 연결합니다.
 이 방식은 Flyway, 최초 관리자 생성, 기동 시 MySQL 트리거 생성을 건너뜁니다.
 빈 DB에 처음 설치하려면 NATIVE-DB.txt 또는 FLYWAY.txt를 따릅니다.
-운영 중인 WAS에서 접속 정보만 바꿀 때는 DB-ACCOUNTS.txt를 따릅니다.
+운영 중인 WAS에서 접속 정보만 바꿀 때는 docs/operations/DB-ACCOUNTS.txt를 따릅니다.
 
 1. 설치 전 확인
 
-   DBA가 DB-TABLES.md를 참고해 실제 테이블, 컬럼, 키, 권한, 함수와 트리거를 확인합니다.
+   DBA가 docs/database/DB-TABLES.md를 참고해 실제 테이블, 컬럼, 키, 권한, 함수와 트리거를 확인합니다.
    사용자 지정 이름을 쓴다면 PostgreSQL 등록 함수와 MySQL 권한·되돌리기 트리거의 참조도 확인합니다.
-   설치할 WAS와 일치하는 DB 구조가 필요합니다. 설정 파일만으로 DB가 업그레이드되지는 않습니다.
+   설치할 WAS와 일치하는 DB 구조가 필요합니다.
 
    README.txt 1단계까지 진행한 뒤 아래 명령 중 하나를 실행합니다.
 
@@ -17,7 +17,7 @@
    MySQL         python3 scripts/select-install.py mysql application
 
    .env에서 APP_BIND와 APP_PORT를 확인합니다. DB 계정명과 비밀번호는 .env에 넣지 않습니다.
-   DB-TLS.txt 2단계에 따라 CA를 등록합니다.
+   TLS를 사용할 때만 docs/database/DB-TLS.txt 2단계에 따라 CA를 등록합니다.
 
 2. 접속 정보 입력
 
@@ -36,27 +36,36 @@
    등호 뒤부터 줄 끝까지가 입력값입니다. 따옴표나 공백을 덧붙이지 않습니다.
    운영 환경은 네 계정을 분리합니다. 격리된 테스트 DB에서 계정을 합칠 때는 NATIVE-DB.txt를 참고합니다.
 
-   다음 세 줄의 주석을 해제하고 실제 주소를 입력합니다. PostgreSQL 예시입니다.
+   다음 항목을 실제 접속 정보에 맞게 변경합니다. PostgreSQL 예시입니다.
 
    DB_HOST=db.example.internal
    DB_PORT=5432
    DB_NAME=applcontainer
+   DB_SSL_ENABLED=true
 
    MySQL은 기본 포트가 3306이며 DB_NAME은 비워도 됩니다.
-   DB 주소를 파일에 지정하면 그 값이 기존 connection 설정이나 .env 주소보다 우선합니다.
-   이미 암호화한 주소 또는 기존 .env의 접속 설정을 그대로 쓸 때는 주소 항목을 추가할 필요가 없습니다.
+   TLS를 사용하지 않는 경우 docs/database/DB-TLS.txt에서 접속 조건을 확인하고 DB_SSL_ENABLED=false로 지정합니다.
 
 3. 스키마와 시스템 테이블 이름 확인
 
-   DB에서 이름을 바꾼 항목만 주석을 해제합니다. 왼쪽에는 논리 이름, 오른쪽에는 실제 이름을 적습니다.
+   기본값을 그대로 사용하거나 등호 오른쪽에 실제 이름을 적습니다.
 
-   hr_data : corp_hr
-   users : app_meta
-   audit_log : corp_audit
+   hr_data=corp_hr
+   users=app_meta
+   audit_log=corp_audit
 
    이 예에서는 corp_hr.app_meta와 log_data.corp_audit를 사용합니다. 사용자 업무 테이블은
    기존 등록 정보를 사용합니다. DB의 테이블명이나 계정명이 바뀌지는 않습니다.
    실제 권한을 받을 역할이 접속 계정과 다르면 DBA와 확인한 CRUD_ROLE, QUERY_ROLE도 지정합니다.
+
+   단일 스키마로 설치했다면 DB_SCHEMA에 실제 이름을 지정하고 table_data, hr_data, log_data,
+   app_policy는 기본값으로 둡니다. 아래 예에서 사용자 테이블은 TEST.TABLE입니다.
+
+   DB_SCHEMA=TEST
+   users=TABLE
+
+   DB_NAME은 접속할 DB입니다. PostgreSQL에서는 그 안의 스키마를 DB_SCHEMA로 지정합니다.
+   MySQL은 DB_NAME을 비워 두거나 DB_SCHEMA와 같은 이름을 사용합니다. 자세한 규칙은 docs/database/DB-NAMING.md를 참고합니다.
 
 4. 기동과 확인
 
@@ -68,4 +77,4 @@
 
    기존 메인 관리자로 로그인한 뒤 CHECKLIST.txt에 따라 사용자, 권한, 업무 데이터와 이력을 확인합니다.
    오류가 나면 평문이 파일에 남아 있는지 먼저 확인합니다. 인증에 실패해도 이미 저장된 값은
-   자동으로 이전 값으로 돌아가지 않습니다. 재시도 전에 DB-ACCOUNTS.txt를 참고합니다.
+   자동으로 이전 값으로 돌아가지 않습니다. 재시도 전에 docs/operations/DB-ACCOUNTS.txt를 참고합니다.

@@ -7,10 +7,12 @@ from pathlib import Path
 import subprocess
 import sys
 
-from credentials import atomic, ROOT
+from credentials import atomic, INSTALL_MODES, ROOT
 
 
 def select(engine, role):
+    if engine not in ('postgres', 'mysql') or role not in INSTALL_MODES:
+        raise ValueError('Select FULL or Application for PostgreSQL or MySQL.')
     directory = ROOT / 'profiles' / engine / role
     manifest = (ROOT / 'IMAGES.txt').read_text().splitlines()
     settings = (directory / '.env.example').read_bytes()
@@ -22,7 +24,7 @@ def select(engine, role):
             raise ValueError('This directory already has another installation profile. Extract the archive in a new directory.')
     if not (ROOT / 'deployment-engine').exists() and any((ROOT / name).exists() for name in ('.env','.keys','.vault','compose.yaml')):
         raise ValueError('Select the profile in a fresh directory before copying existing settings.')
-    required = (['application'] if role == 'application' else [engine] if role == 'database' else ['application',engine])
+    required = ['application', engine] if role == 'full' else ['application']
     for name in required:
         repository = 'localhost/applcontainer' + ('' if name == 'application' else '-' + name)
         entry, = [line.split() for line in manifest if line.startswith(repository + ':')]
@@ -38,19 +40,18 @@ def select(engine, role):
     atomic(ROOT / '.env.example',settings,0o644)
     if not (ROOT / '.env').exists():
         atomic(ROOT / '.env',settings)
-    if 'application' in required:
-        for name in ('db-site', 'db-tls'):
-            directory = ROOT / name
-            if not directory.exists():
-                directory.mkdir()
-                directory.chmod(0o755)
+    for name in ('db-site', 'db-tls'):
+        directory = ROOT / name
+        if not directory.exists():
+            directory.mkdir()
+            directory.chmod(0o755)
     print(f'{engine} / {role} 준비 완료. .env를 확인한 뒤 README.txt의 기동 절차를 따르세요.')
 
 
 if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('engine',choices=('postgres','mysql'))
-    parser.add_argument('role',choices=('combined','database','application'))
+    parser.add_argument('role',type=str.lower,choices=INSTALL_MODES)
     args=parser.parse_args()
     os.umask(0o077)
     try:

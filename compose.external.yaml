@@ -1,18 +1,12 @@
 services:
   application:
-    image: localhost/applcontainer:1.1.0
+    image: localhost/applcontainer:1.2.0
     entrypoint: ["/bin/sh", "/opt/appl-scripts/start-service.sh", "application"]
     tmpfs:
       - /run/appl-private:mode=1777
     restart: unless-stopped
     environment:
       SPRING_PROFILES_ACTIVE: prototype
-      DB_URL: jdbc:postgresql://${DB_HOST:-unconfigured.invalid}:${DB_PORT:-5432}/${DB_NAME:-applcontainer}?sslmode=${DB_SSLMODE:-verify-full}&sslrootcert=${DB_SSL_ROOT_CERT:-/etc/appl-tls/ca.pem}
-      DB_TABLE_SCHEMA: ${DB_TABLE_SCHEMA:-table_data}
-      DB_USER_SCHEMA: ${DB_USER_SCHEMA:-hr_data}
-      DB_LOG_SCHEMA: ${DB_LOG_SCHEMA:-log_data}
-      DB_POOL_SIZE: ${DB_POOL_SIZE:-8}
-      DB_CONNECTION_TIMEOUT_MS: ${DB_CONNECTION_TIMEOUT_MS:-10000}
       EXCEL_FILE_LIMIT: ${EXCEL_FILE_LIMIT:-4MB}
       EXCEL_REQUEST_LIMIT: ${EXCEL_REQUEST_LIMIT:-5MB}
       EXCEL_ROW_LIMIT: ${EXCEL_ROW_LIMIT:-10000}

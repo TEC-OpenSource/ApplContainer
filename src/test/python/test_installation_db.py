@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts"))
 install = runpy.run_path(str(ROOT / 'scripts/configure-db.py'))
-tls_url = runpy.run_path(str(ROOT / 'scripts/credentials.py'))['tls_url']
+jdbc_url = runpy.run_path(str(ROOT / 'scripts/credentials.py'))['jdbc_url']
 
 
 class InstallationDatabaseTest(unittest.TestCase):
@@ -33,11 +33,11 @@ class InstallationDatabaseTest(unittest.TestCase):
             output = base / 'site'
             install['configure']('postgres', config, output, 'application')
             migration = (output / 'templates/V3__users_and_policies.sql').read_text()
-            self.assertIn('ALTER TABLE app_meta.employees SET SCHEMA "${users}"', migration)
+            self.assertIn('ALTER TABLE app_meta."employees" SET SCHEMA "${users}"', migration)
             self.assertFalse(any('company_ddl' in f.read_text() for f in output.rglob('*') if f.is_file()))
-            install['configure']('postgres', config, base / 'database', 'database')
+            install['configure']('postgres', config, base / 'database', 'dba')
             rebind = (base / 'database/dba/rebind.sql').read_text()
-            self.assertIn(':"table_schema".company_registry', rebind)
+            self.assertIn(':"table_schema"."company_registry"', rebind)
             self.assertIn("'company_ddl'::regrole", rebind)
             config.write_text('users=other_users\n')
             with self.assertRaises(ValueError):
@@ -52,13 +52,13 @@ class InstallationDatabaseTest(unittest.TestCase):
                     install['configure']('postgres', config, Path(tmp) / 'site', 'application')
                 self.assertFalse((Path(tmp) / 'site').exists())
 
-    def test_encrypted_endpoint_requires_server_identity(self):
-        self.assertIn('sslmode=verify-full', tls_url('postgres', 'db.internal', '5432', 'work'))
-        self.assertIn('sslMode=VERIFY_IDENTITY', tls_url('mysql', '::1', '3306', ''))
+    def test_default_endpoint_requires_server_identity(self):
+        self.assertIn('sslmode=verify-full', jdbc_url('postgres', 'db.internal', '5432', 'work'))
+        self.assertIn('sslMode=VERIFY_IDENTITY', jdbc_url('mysql', '::1', '3306', ''))
         for args in [('mysql', 'db?sslMode=DISABLED', '3306', ''),
                      ('postgres', 'db', '0', 'work'), ('postgres', 'db', '5432', '')]:
             with self.assertRaises(ValueError):
-                tls_url(*args)
+                jdbc_url(*args)
 
 
 class WasCredentialTest(unittest.TestCase):
@@ -249,14 +249,68 @@ class ExistingDatabaseTest(unittest.TestCase):
         self.config = ''.join(f'{key}={value}\n{key.replace("_USER", "_PASSWORD")}=p #$:=${{text}}\n'
                               for key, value in credentials.LOGINS.items() if key in credentials.RUNTIME_USERS)
 
+    def test_was_template_and_db_defaults(self):
+        import credentials
+        for file in ('.env.example', '.env.mysql.example', 'deploy/application/.env.example'):
+            settings = (ROOT / file).read_text()
+            self.assertNotRegex(settings, r'(?m)^(DB_|MYSQL_|POSTGRES_|(?:META|QUERY|DDL|CRUD|MIGRATION)_(?:USER|PASSWORD))')
+        template = (ROOT / 'db.properties.example').read_text()
+        mappings = install['properties'](ROOT / 'db-names.properties.example')
+        for key in mappings.keys() - install['ROLES'] - {'flyway_schema_history'}:
+            self.assertIn(f'\n{key}={key}\n', template)
+        for engine, port, tls in [('mysql', '3306', 'VERIFY_IDENTITY'), ('postgres', '5432', 'verify-full')]:
+            source = template.replace('DB_HOST=\n', 'DB_HOST=db.internal\n')
+            if engine == 'postgres':
+                source = source.replace('DB_NAME=\n', 'DB_NAME=work\n')
+            for key in credentials.RUNTIME_FIELDS:
+                source = source.replace(key + '=\n', key + '=test\n')
+            values, cleaned = credentials.native_values(source, engine, {})
+            self.assertIn('db.internal:' + port + '/', values[credentials.ENDPOINT])
+            self.assertIn(tls, values[credentials.ENDPOINT])
+            self.assertIn('DB_SSL_ENABLED=true', cleaned)
+            self.assertIn('DB_POOL_SIZE=8\n', values[credentials.NATIVE_SETTINGS])
+            self.assertIn('DB_CONNECTION_TIMEOUT_MS=10000\n', values[credentials.NATIVE_SETTINGS])
+            self.assertEqual(credentials.native_values(cleaned, engine, values), (values, cleaned))
+
+    def test_explicit_plaintext_and_switch_back_using_vault(self):
+        import credentials
+        for engine, off, on in [('mysql', 'sslMode=DISABLED', 'VERIFY_IDENTITY'),
+                                ('postgres', 'sslmode=disable', 'verify-full')]:
+            source = self.config + 'DB_HOST=192.0.2.3\nDB_NAME=work\nDB_SSL_ENABLED=false\n'
+            values, cleaned = credentials.native_values(source, engine, {})
+            url = values[credentials.ENDPOINT]
+            self.assertIn(off, url)
+            self.assertNotIn('appl-tls', url)
+            self.assertNotIn('192.0.2.3', cleaned)
+            self.assertIn('DB_SSL_ENABLED=false', cleaned)
+            self.assertEqual(credentials.native_values(cleaned, engine, values), (values, cleaned))
+            for setting in ('DB_SSL_ENABLED=true\n', ''):
+                secure, _ = credentials.native_values(cleaned.replace('DB_SSL_ENABLED=false\n', setting), engine, values)
+                self.assertIn(on, secure[credentials.ENDPOINT])
+                self.assertNotIn('allowPublicKeyRetrieval', secure[credentials.ENDPOINT])
+
+    def test_reject_malformed_options_and_colon_mapping(self):
+        import credentials
+        for option in ('hr_data : test', 'users:test_users', 'DB_SSL_ENABLED=',
+                       'DB_SSL_ENABLED=false\nDB_SSL_ENABLED=true', 'DB_SSL_ENABLED=no',
+                       'DB_SSL_ENABLED=false&other', 'DB_CONNECTION_TIMEOUT_MS=249', 'DB_POOL_SIZE=0',
+                       'DB_POOL_SIZE=-5', 'DB_POOL_SIZE=abc', 'DB_POOL_SIZE=2147483648'):
+            source = self.config + 'DB_HOST=server\nDB_NAME=work\n' + option
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                credentials.native_values(source, 'postgres', {})
+            with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
+                path = Path(tmp) / 'config'
+                path.write_text(source)
+                install['configure']('mysql', path, Path(tmp) / 'sql', 'native')
+
     def test_encrypt_once_and_edit_one_field(self):
         import credentials
         for engine in ('postgres', 'mysql'):
             with self.subTest(engine=engine):
-                source = self.config + 'users : app_meta\nDB_HOST=corp.example\nDB_NAME=corp\n'
+                source = self.config + 'users=app_meta\nDB_HOST=corp.example\nDB_NAME=corp\n'
                 values, cleaned = credentials.native_values(source, engine, {})
                 self.assertEqual(10, cleaned.count('=@vault'))
-                self.assertIn('users : app_meta', cleaned)
+                self.assertIn('users=app_meta', cleaned)
                 self.assertNotIn('corp.example', cleaned)
                 self.assertNotIn('app_query', cleaned)
                 self.assertNotIn('MIGRATION_PASSWORD', values)
@@ -289,11 +343,40 @@ class ExistingDatabaseTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     credentials.check_names(dict(credentials.LOGINS, CRUD_USER='app_query'), engine)
 
+    def test_shared_schema_applies_to_the_was_and_saved_settings(self):
+        import credentials
+        for engine in ('postgres', 'mysql'):
+            with self.subTest(engine=engine):
+                active = credentials.SCHEMAS if engine == 'mysql' else credentials.SCHEMAS[:3]
+                names = 'users=TABLE\ntable_registry=App_Registry\n'
+                defaults = ''.join(f'{key}={key}\n' for key in active)
+                source = self.config + 'DB_SCHEMA=TEST\n' + defaults + names
+                initial, stored = credentials.native_values(source, engine, {})
+                reloaded, _ = credentials.native_values(stored, engine, initial)
+                explicit, _ = credentials.native_values(
+                    self.config + ''.join(f'{key}=TEST\n' for key in active) + names, engine, {})
+                settings = initial[credentials.NATIVE_SETTINGS]
+                self.assertEqual(settings, reloaded[credentials.NATIVE_SETTINGS])
+                self.assertEqual(settings, explicit[credentials.NATIVE_SETTINGS])
+                for key in active:
+                    self.assertIn(f'appl.db.names[{key}]=TEST\n', settings)
+                self.assertIn('appl.db.names[users]=TABLE\n', settings)
+                self.assertIn('appl.db.names[table_registry]=App_Registry\n', settings)
+
+    def test_invalid_schema_and_table_combinations(self):
+        import credentials
+        for engine in ('postgres', 'mysql'):
+            for names in ('DB_SCHEMA=TEST\nhr_data=Other', 'DB_SCHEMA=PG_Test', 'DB_SCHEMA=PUBLIC',
+                          'DB_SCHEMA=Bad.Name', 'table_data=X\nhr_data=x', 'hr_data=X\nlog_data=X',
+                          'users=Audit_Log', 'users=APPL_WORK_temp', 'users=FLYWAY_SCHEMA_HISTORY'):
+                with self.subTest(engine=engine, names=names), self.assertRaises(ValueError):
+                    credentials.native_values(self.config + names, engine, {})
+
     def test_invalid_or_ambiguous_names(self):
         import credentials
-        for extra in ('users : table_registry', 'users : bad.name', 'hr_data : public', 'users : foo; DROP',
-                      'META_USER=repeated', 'META_ROLE=invalid', 'unknown : employees', 'users:a\nusers:b',
-                      'DB_HOST=@vault', 'users : pg_catalog', 'DB_HOST=host?options'):
+        for extra in ('users=table_registry', 'users=bad.name', 'hr_data=public', 'users=foo; DROP',
+                      'META_USER=repeated', 'META_ROLE=invalid', 'unknown=employees', 'users:a\nusers:b',
+                      'DB_HOST=@vault', 'users=pg_catalog', 'DB_HOST=host?options'):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 credentials.native_values(self.config + extra, 'postgres', {})
 
@@ -303,7 +386,7 @@ class ExistingDatabaseTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             config = base / 'db.properties'
-            config.write_text(self.config)
+            config.write_text(self.config + 'DB_HOST=db.internal\n')
             (base / 'db-names.properties.example').write_bytes((ROOT / 'db-names.properties.example').read_bytes())
             directory = base / 'application'
             directory.mkdir()
@@ -314,7 +397,7 @@ class ExistingDatabaseTest(unittest.TestCase):
                     patch.object(credentials, 'encrypt', side_effect=ValueError('seal failed')):
                 with self.assertRaisesRegex(ValueError, 'seal failed'):
                     credentials.apply_file('image', 'mysql')
-            self.assertEqual(config.read_text(), self.config)
+            self.assertEqual(config.read_text(), self.config + 'DB_HOST=db.internal\n')
             self.assertEqual(vault.read_bytes(), b'previous')
 
     def test_file_probe_keeps_supplied_and_saved_values_separate(self):
@@ -347,15 +430,15 @@ QUERY_USER=corp_reader
 DDL_USER=Corp-DDL
 META_PASSWORD=do-not-export:$#=
 DB_HOST=private.example
-hr_data : employees
-table_data : business
-log_data : events
-app_policy : policies
-users : app_meta
-table_registry : registry
-audit_log : changes
-row_permissions : old_grants
-update_undo : undo_log
+hr_data=employees
+table_data=business
+log_data=events
+app_policy=policies
+users=app_meta
+table_registry=registry
+audit_log=changes
+row_permissions=old_grants
+update_undo=undo_log
 """
 
     def generate(self, engine, base, config):
@@ -407,14 +490,14 @@ update_undo : undo_log
             roles, sql, check = self.generate('postgres', Path(tmp), self.config)
             self.assertIn('CREATE ROLE "Corp.Meta" LOGIN', roles)
             self.assertIn('CREATE ROLE "app_migration" NOLOGIN', roles)
-            self.assertIn('ALTER TABLE app_meta.app_meta SET SCHEMA "employees"', sql)
-            self.assertIn('DROP CONSTRAINT old_grants_table_id_user_id_fkey', sql)
-            self.assertIn('DROP CONSTRAINT undo_log_pkey', sql)
-            self.assertIn('INSERT INTO "business".registry', sql)
+            self.assertIn('ALTER TABLE app_meta."app_meta" SET SCHEMA "employees"', sql)
+            self.assertIn('DROP CONSTRAINT "old_grants_table_id_user_id_fkey"', sql)
+            self.assertIn('DROP CONSTRAINT "undo_log_pkey"', sql)
+            self.assertIn('INSERT INTO "business"."registry"', sql)
             self.assertIn('ALTER ROLE "corp_reader" IN DATABASE :"DBNAME"', sql)
             self.assertNotIn('app_backup', sql)
             self.assertLess(sql.index('V9__'), sql.index('V10__'))
-            self.assertIn('FROM employees.app_meta', check)
+            self.assertIn('FROM "employees"."app_meta"', check)
             self.assertEqual(check.count('AS object_name'), 14)
 
     def test_mysql_uses_configured_names_in_routines_and_grants(self):
@@ -423,12 +506,21 @@ update_undo : undo_log
             self.assertEqual(roles.count('IDENTIFIED BY RANDOM PASSWORD REQUIRE SSL'), 4)
             self.assertIn("CREATE USER 'Corp.Meta'@'%'", roles)
             self.assertIn("CONCAT('business/',t)", sql)
-            self.assertIn('FROM policies.policy_lock', sql)
-            self.assertIn('ON employees.app_meta FOR EACH ROW', sql)
-            self.assertIn("ON events.changes TO 'Corp.Meta'@'%'", sql)
+            self.assertIn('FROM `policies`.policy_lock', sql)
+            self.assertIn('ON `employees`.`app_meta` FOR EACH ROW', sql)
+            self.assertIn("ON `events`.`changes` TO 'Corp.Meta'@'%'", sql)
             self.assertNotIn('app_migration', sql)
             self.assertNotIn('GRANT ALL ON', sql)
             self.assertEqual(check.count('AS object_name'), 15)
+
+    def test_mysql_account_tls_follows_settings_only_on_explicit_opt_out(self):
+        for option, requirement in [('', 'SSL'), ('true', 'SSL'), ('false', 'NONE')]:
+            with self.subTest(option=option), tempfile.TemporaryDirectory() as tmp:
+                config = self.config + 'DB_POOL_SIZE=3\nDB_CONNECTION_TIMEOUT_MS=500\n'
+                if option:
+                    config += 'DB_SSL_ENABLED=' + option + '\n'
+                roles, _, _ = self.generate('mysql', Path(tmp), config)
+                self.assertEqual(roles.count('REQUIRE ' + requirement + ';'), 4)
 
     def test_mysql_scopes_database_grants_for_both_server_modes(self):
         with tempfile.TemporaryDirectory() as tmp:

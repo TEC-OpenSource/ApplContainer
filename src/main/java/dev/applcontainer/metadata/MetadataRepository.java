@@ -19,17 +19,8 @@ public class MetadataRepository {
         this.ddl = ddl;
     }
 
-    private static final Set<String> SYSTEM =
-            Set.of(
-                    "table_registry",
-                    "table_permissions",
-                    "row_permissions",
-                    "row_edit_grants",
-                    "attribute_mappings",
-                    "import_requests");
-
     private boolean business(String name) {
-        if (name == null || SYSTEM.stream().anyMatch(key -> ddl.names().physical(key).equals(name))) return false;
+        if (name == null || ddl.names().systemTable(name)) return false;
         if (!dialect.mysql()) return true;
         String lower = name.toLowerCase(Locale.ROOT);
         return name.matches("[A-Za-z_][A-Za-z_0-9]*")
@@ -77,6 +68,7 @@ public class MetadataRepository {
     }
 
     public TableInfo inspect(Connection c, String name) throws SQLException {
+        if (ddl.names().systemTable(name)) throw Problem.denied();
         long relation = dialect.relation(c, name);
         if (relation < 0) throw Problem.conflict();
         String catalog = dialect.catalog(c), schema = dialect.mysql() ? null : dialect.schema();

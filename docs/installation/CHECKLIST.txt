@@ -5,8 +5,8 @@ ApplContainer 설치·인수 점검표
 
 1. 반입 전
 
-   [ ] 각 서버에서 uname -m으로 CPU를 확인했습니다. x86_64는 amd64, aarch64는 arm64입니다.
-   [ ] 서버별 tar와 .tar.sha256이 같은 배포본입니다. 새 기능에 필요한 스크립트가 포함되어 있습니다.
+   [ ] 애플리케이션 서버에서 uname -m으로 CPU를 확인했습니다. x86_64는 amd64, aarch64는 arm64입니다.
+   [ ] 반입한 tar와 .tar.sha256이 같은 배포본입니다. 새 기능에 필요한 스크립트가 포함되어 있습니다.
    [ ] 설치 계정으로 podman info, podman-compose --version, python3 --version을 실행할 수 있습니다.
    [ ] 압축 해제 위치와 Podman 저장소의 여유 공간을 확인했습니다.
    [ ] 기존 컨테이너, 볼륨, 네트워크와 새 설치의 프로젝트 이름, 웹 포트가 겹치지 않습니다.
@@ -21,9 +21,9 @@ ApplContainer 설치·인수 점검표
 
 2. 담당자 간 확인
 
-   [ ] DB 종류, 설치 방식, 운영 계정, 서버별 설치 경로와 Compose 프로젝트 이름을 기록했습니다.
-   [ ] 웹 접속 주소와 허용 대역을 정했습니다. 통합 설치에서는 DB 포트를 호스트에 공개하지 않습니다.
-   [ ] 분리 설치라면 DB 호스트 이름, 포트, DB 이름, CA 인증서와 접속 허용 대역을 확인했습니다.
+   [ ] DB 종류, 설치 방식, 운영 계정, 설치 경로와 Compose 프로젝트 이름을 기록했습니다.
+   [ ] 웹 접속 주소와 허용 대역을 정했습니다. FULL에서는 DB 포트를 호스트에 공개하지 않습니다.
+   [ ] Application은 DB 접속 주소, 포트, DB 이름과 허용 대역을 확인했습니다. TLS를 사용하면 CA 인증서를 준비했습니다.
    [ ] DBA가 직접 설치하면 시스템 테이블 14개(PostgreSQL) 또는 15개(MySQL)를 확인했습니다.
        Flyway 설치는 WAS 기동 후 이력 테이블이 하나 더 생깁니다.
    [ ] 변경한 스키마·테이블 이름과 계정별 권한을 DBA와 대조했습니다.
@@ -32,13 +32,13 @@ ApplContainer 설치·인수 점검표
 
 3. 기동 후
 
-   아래는 통합 설치 예시입니다. 설치 때 지정한 프로젝트 이름을 사용합니다.
+   아래는 FULL 예시입니다. 설치 때 지정한 프로젝트 이름을 사용합니다.
 
       export COMPOSE_PROJECT_NAME=applcontainer
       podman-compose -p "$COMPOSE_PROJECT_NAME" ps
       python3 scripts/credentials.py check
 
-   [ ] 통합 설치는 DB와 application, 분리 설치는 각 서버에서 해당 서비스가 실행 중입니다.
+   [ ] FULL은 application과 선택한 DB가, Application은 application만 실행 중입니다.
    [ ] check가 성공했습니다. db.properties를 사용한다면 계정명과 비밀번호가 @vault로 바뀌었습니다.
    [ ] WAS에서 다음 명령이 성공하고 상태가 UP입니다. 주소와 포트는 APP_BIND와 APP_PORT에 맞춥니다.
 
@@ -57,4 +57,4 @@ ApplContainer 설치·인수 점검표
        EAI를 사용하지 않으면 메인 관리자만 로그인할 수 있습니다.
 
    별도 테스트 환경에서는 example/README.md에 따라 자산 3,000건과 담당 팀으로 JOIN을 확인할 수 있습니다.
-   실패 항목이 있으면 작업 시각, 구성, 오류 문구와 조치 결과를 기록하고 TROUBLESHOOTING.txt를 참고합니다.
+   실패 항목이 있으면 작업 시각, 구성, 오류 문구와 조치 결과를 기록하고 docs/operations/TROUBLESHOOTING.txt를 참고합니다.

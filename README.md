@@ -43,7 +43,7 @@
 
 ## 데이터베이스 구성
 
-설치 시 PostgreSQL 18 또는 MySQL 9.7 LTS를 선택함. 아래는 PostgreSQL 기준이며 MySQL은 테이블 등록·권한을 별도 `app_policy`에 저장함. [DB 선택 및 MySQL 설치](docs/deployment/MYSQL.md)
+설치 시 PostgreSQL 18 또는 MySQL 9.7 LTS를 선택함. 아래는 PostgreSQL 기본 구성임. MySQL은 기본적으로 등록 정보와 권한을 `app_policy`에 저장함. 외부 DB는 한 스키마에 모든 테이블을 구성할 수 있음. [DB 선택 및 MySQL 설치](docs/database/MYSQL.md)
 
 | 스키마 | 용도 |
 |---|---|
@@ -62,22 +62,46 @@
 
 ## 배포 구성
 
-Linux AMD64와 ARM64용 폐쇄망 배포 파일을 제공함. 서버 CPU에 맞는 파일을 받아 PostgreSQL 또는 MySQL을 선택함
+Linux AMD64와 ARM64용 폐쇄망 배포 파일을 제공함. 서버 CPU에 맞는 파일을 받아 설치 방식과 DB를 선택함
 
-* **통합 설치** · 한 서버에서 WAS와 DB를 함께 실행하고 웹 포트만 공개함
-* **분리 설치** · DB와 WAS를 같은 서버 또는 별도 서버에 각각 설치함. 설치 경로와 암호화 키를 따로 관리함
-* **외부 DB 연결** · 기존 DB에 WAS만 연결하거나, 처음 설치할 때 DBA가 실행할 SQL을 회사의 계정명과 테이블명에 맞춰 생성함
+| 설치 방식 | 실행할 컨테이너 | 사용 환경 |
+|---|---|---|
+| FULL | 애플리케이션과 PostgreSQL 또는 MySQL | 한 서버에 WAS와 DB를 함께 설치할 때 |
+| Application | 애플리케이션 | 같은 서버 또는 다른 서버에서 운영하는 DB에 연결할 때 |
 
-외부 DB의 계정명·테이블명 설정과 DBA용 SQL 생성은 v1.1부터 지원함
+### Application 설치
+
+[최초 기동](docs/installation/README.txt) 1단계에 따라 압축을 풀고 체크섬을 확인한 뒤 사용할 DB에 맞는 명령 하나를 실행함
+
+```sh
+# PostgreSQL
+python3 scripts/select-install.py postgres application
+
+# MySQL
+python3 scripts/select-install.py mysql application
+```
+
+아래는 시스템 테이블과 메인 관리자가 있는 [기존 DB에 연결](docs/installation/EXTERNAL-DB.txt)하는 예시임. `.env`에서 웹 주소와 포트를 확인하고 `db.properties`에 DB 접속 정보와 스키마·테이블 이름을 입력함. TLS 사용 시 [CA 인증서](docs/database/DB-TLS.txt)를 먼저 등록함
+
+```sh
+umask 077
+test -f db.properties || cp db.properties.example db.properties
+vi db.properties
+sh scripts/start.sh
+```
+
+기동 시 WAS가 DB 접속 정보를 암호화해 저장함. 기존 메인 관리자 계정으로 로그인함
+
+빈 DB에 처음 연결할 때는 [DBA가 설치 SQL을 실행하는 방법](docs/installation/NATIVE-DB.txt) 또는 [WAS에서 Flyway로 설치하는 방법](docs/installation/FLYWAY.txt)을 따름
 
 ## 관련 문서
 
 - [화면 사용법](docs/usage/USAGE.md) · [자산 3,000건과 담당 팀 조회 예제](example/README.md)
-- [폐쇄망 배포 안내](docs/deployment/DEPLOYMENT.md) · [최초 기동](docs/deployment/README.txt) · [설치 점검표](docs/deployment/CHECKLIST.txt)
-- [DBA용 테이블 정의서](docs/deployment/DB-TABLES.md) · [DB 명명 규칙](docs/deployment/DB-NAMING.md)
-- [네이티브 DB 최초 설치](docs/deployment/NATIVE-DB.txt) · [기존 DB 연결](docs/deployment/EXTERNAL-DB.txt)
-- [운영](docs/deployment/OPERATIONS.txt) · [DB 접속 정보 변경](docs/deployment/DB-ACCOUNTS.txt) · [오류 확인](docs/deployment/TROUBLESHOOTING.txt)
-- [업그레이드](docs/deployment/UPGRADE.txt) · [PostgreSQL 서버 이관](docs/deployment/SERVER-MIGRATION.txt) · [MySQL 서버 이관](docs/deployment/MYSQL-MIGRATION.md)
+- [문서 목록과 설치 안내](docs/README.md) · [최초 기동](docs/installation/README.txt) · [설치 점검표](docs/installation/CHECKLIST.txt)
+- [DBA용 테이블 정의서](docs/database/DB-TABLES.md) · [DB 명명 규칙](docs/database/DB-NAMING.md)
+- [네이티브 DB 최초 설치](docs/installation/NATIVE-DB.txt) · [기존 DB 연결](docs/installation/EXTERNAL-DB.txt)
+- [운영](docs/operations/OPERATIONS.txt) · [DB 접속 정보 변경](docs/operations/DB-ACCOUNTS.txt) · [오류 확인](docs/operations/TROUBLESHOOTING.txt)
+- [PostgreSQL 서버 이관](docs/migration/SERVER-MIGRATION.txt) · [MySQL 서버 이관](docs/migration/MYSQL-SERVER-MIGRATION.txt)
 - [시스템 구성과 데이터베이스 설계](docs/development/ARCHITECTURE.md) · [개발 환경 및 버전 선정](docs/development/DEVELOPMENT.md)
 - [빌드 및 반입 파일 생성](docs/build/BUILD.md) · [테스트 방법과 결과](docs/test/TEST.md)
 

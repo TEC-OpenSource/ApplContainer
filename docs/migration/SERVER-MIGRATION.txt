@@ -40,9 +40,9 @@ PostgreSQL을 다른 PostgreSQL 서버로 옮기는 절차입니다. DB 주소�
 
 3. WAS 접속 대상 변경
 
-   DB-TLS.txt에서 대상 서버의 CA와 호스트 이름을 확인합니다.
-   기존 WAS 전용 설치는 OPERATIONS.txt 3단계에 따라 주소를 변경하고 WAS를 시작합니다.
-   db.properties를 쓰는 새 WAS는 EXTERNAL-DB.txt로 연결합니다. 기존 메인 관리자를 그대로 사용합니다.
+   TLS를 사용한다면 docs/database/DB-TLS.txt에서 대상 서버의 CA와 호스트 이름을 확인합니다.
+   기존 Application 설치는 docs/operations/OPERATIONS.txt 3단계에 따라 주소를 변경하고 WAS를 시작합니다.
+   db.properties를 쓰는 새 WAS는 docs/installation/EXTERNAL-DB.txt로 연결합니다. 기존 메인 관리자를 그대로 사용합니다.
 
    Flyway를 계속 사용하는 새 WAS는 README.txt 1단계 후 아래 순서로 진행합니다.
    application 선택 후 기존 db-site/ 설정과 CA를 배치합니다. 기존 계정과 비밀번호를 사용합니다.
@@ -61,5 +61,5 @@ PostgreSQL을 다른 PostgreSQL 서버로 옮기는 절차입니다. DB 주소�
 
 4. 서비스 전환
 
-   CHECKLIST.txt에 따라 로그인, 테이블 수, 대표 행 수, 권한과 이력을 원본과 대조합니다.
+   docs/installation/CHECKLIST.txt에 따라 로그인, 테이블 수, 대표 행 수, 권한과 이력을 원본과 대조합니다.
    검증이 끝난 뒤 접속 경로를 전환합니다. 전환을 취소할 때는 대상의 신규 쓰기 여부부터 확인합니다.

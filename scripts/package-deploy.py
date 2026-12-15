@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Build one self-contained offline archive per Linux architecture."""
 import argparse
-import copy
 import hashlib
 import json
 import shutil
@@ -13,11 +12,10 @@ from pathlib import Path
 
 import yaml
 
-from credentials import LOGINS
+from credentials import INSTALL_MODES, LOGINS
 
 ROOT = Path(__file__).resolve().parent.parent
 ENGINES = ('postgres', 'mysql')
-ROLES = ('combined', 'database', 'application')
 ARCHIVES = {'application': 'application.oci.tar', 'postgres': 'postgres.oci.tar', 'mysql': 'mysql.oci.tar'}
 
 
@@ -40,15 +38,9 @@ def source_compose(name):
 
 def profile(engine, role, images, platform):
     base = 'compose.mysql' if engine == 'mysql' else 'compose'
-    suffix = {'application': '.external', 'database': '.database', 'combined': ''}[role]
+    suffix = {'application': '.external', 'full': ''}[role]
     config = source_compose(base + suffix + '.yaml')
-    for service, original in config['services'].items():
-        body = original
-        if 'extends' in original:
-            parent = original['extends']
-            body = copy.deepcopy(source_compose(parent['file'])['services'][parent['service']])
-            body.update({k: v for k, v in original.items() if k != 'extends'})
-            config['services'][service] = body
+    for service, body in config['services'].items():
         body.pop('build', None)
         body['image'] = images[service]
         body['platform'] = platform
@@ -73,7 +65,7 @@ def profile(engine, role, images, platform):
 
 
 def settings(engine, role):
-    if role == 'combined':
+    if role == 'full':
         path = ROOT / ('.env.mysql.example' if engine == 'mysql' else '.env.example')
     else:
         path = ROOT / 'deploy' / role / '.env.example'
@@ -82,14 +74,9 @@ def settings(engine, role):
         key = line.partition('=')[0]
         if not line or line.startswith('#') or key.endswith('_PASSWORD') or key in LOGINS:
             continue
-        if engine == 'mysql' and role != 'combined':
-            if key in ('DB_HOST', 'DB_NAME', 'DB_SSLMODE', 'DB_SSL_ROOT_CERT') or (role == 'application' and key == 'DB_PORT'):
-                continue
-            if key == 'DB_PORT':
-                line = 'DB_PORT=3306'
+        if key.startswith('DB_'):
+            continue
         lines.append(line.replace('APP_BIND=127.0.0.1', 'APP_BIND=0.0.0.0'))
-    if engine == 'mysql' and role == 'application':
-        lines.append('MYSQL_JDBC_URL=')
     return '\n'.join(lines) + '\n'
 
 
@@ -116,21 +103,31 @@ def export_image(package, name, tag, platform):
 def copy_files(package):
     for name in ('LICENSE', 'db.properties.example', 'db-names.properties.example', 'scripts/configure-db.py', 'scripts/select-install.py', 'scripts/start-service.sh', 'scripts/start.sh',
                  'scripts/credentials.py', 'scripts/WasDbProbe.java',
-                 'db/init/01-roles.sql', 'db/mysql/01-bootstrap.sh', 'db/upgrade/prepare.sql',
-                 'db/upgrade/prepare-mysql.sql', 'db/upgrade/rebind.sql'):
+                 'db/init/01-roles.sql', 'db/mysql/01-bootstrap.sh', 'db/upgrade/rebind.sql'):
         dst = package / name
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, dst)
     shutil.copytree(ROOT / 'src/main/resources/db/migration', package / 'db/migration')
     shutil.copytree(ROOT / 'example', package / 'example', ignore=shutil.ignore_patterns('.*'))
-    shutil.copytree(ROOT / 'docs/usage', package / 'docs/usage', ignore=shutil.ignore_patterns('.*'))
-    guides = ROOT / 'docs/deployment'
-    shutil.copyfile(guides / 'README.txt', package / 'README.txt')
-    for name in ('DB-TABLES.md', 'DB-NAMING.md'):
-        shutil.copyfile(guides / name, package / 'docs' / name)
-    for src in guides.glob('*.txt'):
-        if src.name != 'README.txt':
-            shutil.copyfile(src, package / 'docs' / src.name)
+    docs = ROOT / 'docs'
+    shutil.copyfile(docs / 'installation/README.txt', package / 'README.txt')
+    for section in ('installation', 'database', 'operations', 'migration', 'usage'):
+        destination = package / 'docs' / section
+        destination.mkdir(parents=True)
+        for src in (docs / section).iterdir():
+            if src.suffix in ('.txt', '.md') and src.name not in ('README.txt', 'MYSQL.md'):
+                shutil.copyfile(src, destination / src.name)
+
+
+def prepare_installation(package, tags, platform):
+    copy_files(package)
+    for engine in ENGINES:
+        for role in INSTALL_MODES:
+            directory = package / 'profiles' / engine / role
+            directory.mkdir(parents=True)
+            (directory / 'compose.yaml').write_text(yaml.safe_dump(profile(engine, role, tags, platform),
+                                                                  sort_keys=False, width=180))
+            (directory / '.env.example').write_text(settings(engine, role))
 
 
 def package_images(output_dir, platform):
@@ -152,14 +149,7 @@ def package_images(output_dir, platform):
         stage = Path(work)
         package = stage / 'applcontainer'
         (package / 'archives').mkdir(parents=True)
-        copy_files(package)
-        for engine in ENGINES:
-            for role in ROLES:
-                directory = package / 'profiles' / engine / role
-                directory.mkdir(parents=True)
-                (directory / 'compose.yaml').write_text(yaml.safe_dump(profile(engine, role, tags, platform),
-                                                                      sort_keys=False, width=180))
-                (directory / '.env.example').write_text(settings(engine, role))
+        prepare_installation(package, tags, platform)
         record = ''.join(export_image(package, name, tag, platform) for name, tag in tags.items())
         (package / 'IMAGES.txt').write_text(record + ''.join(f'{k} source: {v}\n' for k, v in sources.items()))
         files = sorted(p for p in package.rglob('*') if p.is_file())
