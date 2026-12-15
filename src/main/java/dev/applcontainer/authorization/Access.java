@@ -57,17 +57,17 @@ public class Access {
         }
     }
 
-    private final Store meta;
+    private final Store app;
 
-    public Access(Store meta) {
-        this.meta = meta;
+    public Access(Store app) {
+        this.app = app;
     }
 
     // One database-wide fence. Requests overlap, policy/schema writers wait for readers to finish.
     public void fence(boolean exclusive) {
-        meta.statement(
-                        meta.names().mysql()
-                                ? "SELECT id FROM {tables}.policy_lock WHERE id=1"
+        app.statement(
+                        app.names().mysql()
+                                ? "SELECT id FROM {policies}.policy_lock WHERE id=1"
                                         + (exclusive ? " FOR UPDATE" : " FOR SHARE")
                                 : exclusive
                                         ? "SELECT pg_advisory_xact_lock(204126,2)"
@@ -81,7 +81,7 @@ public class Access {
         var authentication = SecurityContextHolder.getContext().getAuthentication();
         var employee = authentication.getPrincipal() instanceof dev.applcontainer.authentication.EaiAuthentication.Employee e ? e : null;
         var actor =
-                meta.statement(
+                app.statement(
                                 "SELECT id,username,role,main_admin FROM {users}.users WHERE"
                                     + " username=? AND active AND (main_admin OR (im_managed AND im_employed AND im_generation=? AND EXISTS"
                                     + " (SELECT 1 FROM {users}.eai_settings WHERE id=1 AND enabled AND revision=?)))")
@@ -102,14 +102,14 @@ public class Access {
 
     private static final String VISIBLE =
             """
-            SELECT id,table_name,relation_id,metadata_version,public_read,edit_mode FROM {tables}.table_registry r
-            WHERE (? OR public_read OR EXISTS (SELECT 1 FROM {tables}.table_permissions p
+            SELECT id,table_name,relation_id,metadata_version,public_read,edit_mode FROM {policies}.table_registry r
+            WHERE (? OR public_read OR EXISTS (SELECT 1 FROM {policies}.table_permissions p
                 WHERE p.table_id=r.id AND p.user_id=?))
             """;
 
     private List<Entry> visible(Actor actor, Long id) {
         var query =
-                meta.statement(VISIBLE + (id == null ? " ORDER BY table_name" : " AND id=?"))
+                app.statement(VISIBLE + (id == null ? " ORDER BY table_name" : " AND id=?"))
                         .params(actor.admin(), actor.id());
         if (id != null) query = query.param(id);
         return query.query(
@@ -121,7 +121,7 @@ public class Access {
                                         r.getLong(4),
                                         r.getBoolean(5),
                                         EditMode.valueOf(r.getString(6))))
-                .list().stream().filter(entry -> !meta.names().systemTable(entry.name())).toList();
+                .list().stream().filter(entry -> !app.names().systemTable(entry.name())).toList();
     }
 
     public List<Entry> entries(Actor actor) {
@@ -133,9 +133,9 @@ public class Access {
     }
 
     public List<Mapping> mappings(long id) {
-        return meta.statement(
+        return app.statement(
                         """
-                        SELECT attribute_key,column_name,active FROM {tables}.attribute_mappings
+                        SELECT attribute_key,column_name,active FROM {policies}.attribute_mappings
                         WHERE table_id=? ORDER BY attribute_key,column_name
                         """)
                 .param(id)
@@ -145,7 +145,7 @@ public class Access {
 
     public Map<String, String> attributes(long id) {
         var result = new LinkedHashMap<String, String>();
-        meta.statement(
+        app.statement(
                         "SELECT attribute_key,attribute_value FROM {users}.user_attributes WHERE"
                                 + " user_id=? ORDER BY attribute_key")
                 .param(id)
@@ -160,8 +160,8 @@ public class Access {
         if (table.editMode() == EditMode.ATTRIBUTE)
             return new Policy(table.editMode(), mappings, attributes(actor.id()), Set.of());
         var keys =
-                meta.statement(
-                                "SELECT key_type,key_value FROM {tables}.row_edit_grants WHERE"
+                app.statement(
+                                "SELECT key_type,key_value FROM {policies}.row_edit_grants WHERE"
                                     + " table_id=? AND user_id=?")
                         .params(table.id(), actor.id())
                         .query((r, i) -> r.getString(1) + r.getString(2))

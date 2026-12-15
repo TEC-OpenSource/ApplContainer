@@ -16,11 +16,11 @@
 ## 처음 테이블을 만들 때
 
 1. 관리자로 로그인하고 **Table Management → 테이블 생성**을 엽니다.
-2. [소프트웨어 테이블 예제](../../example/first-table.md)의 `CREATE TABLE` 한 문장을 입력하고 **테이블 생성**을 누릅니다.
+2. [테스트 테이블 예제](../../example/first-table.md)의 `CREATE TABLE` 한 문장을 입력하고 **테이블 생성**을 누릅니다.
 3. **Data Editor**에서 만든 테이블을 선택합니다. **폼 입력 → 행 등록**을 누르고 필수 항목을 입력해 저장합니다. 자동 생성 키는 DB에서 채웁니다.
 4. **Table Explorer**에서 등록한 행을 확인합니다. 수정할 셀을 두 번 클릭하고 값을 바꿉니다.
 
-두 테이블을 만들어 파일을 등록하고 JOIN까지 시험하려면 [자산 3,000건과 담당 팀 예제](../../example/README.md)를 따릅니다.
+두 테이블을 만들어 파일을 등록하고 JOIN까지 시험하려면 [테스트 데이터 3,000건과 JOIN 예제](../../example/README.md)를 따릅니다.
 
 ## 데이터 조회와 셀 수정
 
@@ -47,30 +47,30 @@
 2. 아래 예시 중 한 문장만 입력하고 **변경 내용 확인**을 누릅니다.
 3. 대상과 입력값을 확인한 뒤 **행 등록**, **행 수정**, **행 삭제** 중 표시된 버튼을 누릅니다.
 
-[소프트웨어 테이블 예제](../../example/first-table.md)를 사용합니다. 수정과 삭제 예시의 `1`은 방금 등록한 테스트 행의 실제 기본 키로 바꿉니다. **삭제는 되돌릴 수 없습니다.**
+[테스트 테이블 예제](../../example/first-table.md)를 사용합니다. 수정과 삭제 예시의 `1`은 방금 등록한 테스트 행의 실제 기본 키로 바꿉니다. **삭제는 되돌릴 수 없습니다.**
 
 ```sql
-INSERT INTO software (name, version) VALUES ('테스트 도구', '1.0');
+INSERT INTO test_basic (text_value, num_value) VALUES ('XYZ', 2.50);
 ```
 
 ```sql
-UPDATE software SET version = '1.1' WHERE id = 1;
+UPDATE test_basic SET num_value = -1.25 WHERE id = 1;
 ```
 
 ```sql
-DELETE FROM software WHERE id = 1;
+DELETE FROM test_basic WHERE id = 1;
 ```
 
 `INSERT`는 관리자만 실행할 수 있습니다. 한 행을 수정하거나 삭제할 때는 `WHERE 기본키 = 값`으로 지정합니다. 입력값에는 문자열, 숫자, TRUE, FALSE, NULL을 사용할 수 있습니다. 폼과 SQL에 같은 권한을 적용합니다.
 
 ### 조건에 맞는 여러 행 수정
 
-[자산 예제](../../example/README.md)를 등록한 뒤 `sample_assets`를 선택하고 **SQL 직접 입력**에 아래 예시를 입력합니다.
+[테스트 데이터 3,000건](../../example/README.md)을 등록한 뒤 `test_rows`를 선택하고 **SQL 직접 입력**에 아래 예시를 입력합니다.
 
 ```sql
-UPDATE sample_assets
-SET team_code = 'OOPS'
-WHERE team_code = 'OPS';
+UPDATE test_rows
+SET group_code = 'G04'
+WHERE group_code = 'G01';
 ```
 
 원본 예제에서는 990행이 대상입니다. **변경 내용 확인**을 누르고 **이전**과 **다음**으로 각 행의 기본 키와 변경 전후 값을 확인합니다. 미리보기만 하려면 **취소**를 누릅니다. **990행 수정**을 누르면 한 번에 적용됩니다.
@@ -105,7 +105,7 @@ Data Editor에서 폼이나 SQL로 수정한 뒤 **최근 수정 되돌리기** 
 
 ## 테이블 등록과 구조 변경
 
-DBA가 만든 업무 테이블은 **Table Management → 테이블 목록 → 새로고침**에서 선택한 뒤 **관리 대상 등록**을 누릅니다. 기본 업무 영역은 `table_data`입니다. 구조 관리 계정이 테이블에 권한을 부여할 수 있어야 합니다. 예를 들어 기본 PostgreSQL 설치에서는 DBA가 `SET ROLE app_ddl`로 소유자를 지정해 생성할 수 있습니다.
+DBA가 만든 업무 테이블은 **Table Management → 테이블 목록 → 새로고침**에서 선택한 뒤 **관리 대상 등록**을 누릅니다. 기본 업무 영역은 `table_data`입니다. 구조 관리 계정이 테이블에 권한을 부여할 수 있어야 합니다. 예를 들어 기본 PostgreSQL 설치에서는 DBA가 `SET ROLE ddl_user`로 소유자를 지정해 생성할 수 있습니다.
 
 기존 테이블을 같은 이름의 새 테이블로 교체하면 이전 권한이 승계되지 않습니다. 새 테이블을 등록하고 권한을 다시 설정합니다.
 

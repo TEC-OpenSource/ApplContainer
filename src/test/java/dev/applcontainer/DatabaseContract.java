@@ -34,6 +34,7 @@ abstract class DatabaseContract {
 
     abstract long fixture(String name) throws SQLException;
 
+    @org.springframework.beans.factory.annotation.Value("${app.query-limit}") int queryLimit;
     @LocalServerPort int port;
     final ObjectMapper json = new ObjectMapper();
 
@@ -299,8 +300,8 @@ abstract class DatabaseContract {
         member.send(page, 403);
         member.api("GET", "/admin/history", null, 403);
         member.api("GET", item, null, 403);
-        try (var root = bootstrap(); var meta = DriverManager.getConnection(
-                root.getMetaData().getURL(), "app_meta_user", "test-meta"); var sql = meta.createStatement()) {
+        try (var root = bootstrap(); var app = DriverManager.getConnection(
+                root.getMetaData().getURL(), "app_user", "test-app"); var sql = app.createStatement()) {
             assertThrows(SQLException.class, () -> sql.executeUpdate("DELETE FROM log_data.audit_log WHERE 1=0"));
             assertThrows(SQLException.class, () -> sql.executeUpdate("UPDATE log_data.audit_log SET result='SUCCESS' WHERE 1=0"));
         }
@@ -481,14 +482,14 @@ abstract class DatabaseContract {
                 try (var r = p.executeQuery()) { assertTrue(r.next()); assertEquals(0, r.getInt(1)); }
             }
             var retry = confirmBulk(admin, path, sql);
-            s.execute("REVOKE INSERT ON log_data.audit_log FROM app_crud");
+            s.execute("REVOKE INSERT ON log_data.audit_log FROM crud_user");
             try {
                 admin.api("POST", path + "/apply", retry, 400);
                 try (var r = s.executeQuery("SELECT count(*) FROM table_data.bulk_conflict WHERE grp=1")) {
                     assertTrue(r.next()); assertEquals(2, r.getInt(1));
                 }
             } finally {
-                s.execute("GRANT INSERT ON log_data.audit_log TO app_crud");
+                s.execute("GRANT INSERT ON log_data.audit_log TO crud_user");
             }
             assertEquals(2, admin.api("POST", path + "/apply", retry, 200).get("count").asInt());
         }
@@ -604,11 +605,11 @@ abstract class DatabaseContract {
             admin.api("POST", path + "/undo", Map.of("version", 1, "operationId", receipt.get("operationId"),
                     "rows", List.of(first)), 409);
             admin.api("POST", "/tables/" + id + "/rows/undo", first, 409);
-            s.execute("REVOKE INSERT ON log_data.audit_log FROM app_crud");
+            s.execute("REVOKE INSERT ON log_data.audit_log FROM crud_user");
             try {
                 admin.api("POST", path + "/undo", receipt, 400);
             } finally {
-                s.execute("GRANT INSERT ON log_data.audit_log TO app_crud");
+                s.execute("GRANT INSERT ON log_data.audit_log TO crud_user");
             }
             admin.api("POST", path + "/undo", receipt, 200);
             try (var r = s.executeQuery("SELECT note FROM table_data.undo_batch ORDER BY k")) {
@@ -770,11 +771,11 @@ abstract class DatabaseContract {
         var original = admin.api("POST", rows, Map.of("version", 1, "values", Map.of("k", "1", "n", "7")), 200);
         var saved = admin.api("PATCH", rows + "?undoable=true", patch(original, Map.of("n", "9")), 200);
         try (var c = bootstrap(); var sql = c.createStatement()) {
-            sql.execute("REVOKE INSERT ON log_data.audit_log FROM app_crud");
+            sql.execute("REVOKE INSERT ON log_data.audit_log FROM crud_user");
             try {
                 admin.api("POST", rows + "/undo", saved.get("undo"), 400);
             } finally {
-                sql.execute("GRANT INSERT ON log_data.audit_log TO app_crud");
+                sql.execute("GRANT INSERT ON log_data.audit_log TO crud_user");
             }
         }
         assertEquals("9", admin.api("GET", rows, null, 200).at("/rows/0/values/n").asString());
@@ -1144,20 +1145,20 @@ abstract class DatabaseContract {
         var reader = fixture("example_reader");
         var example = java.nio.file.Path.of("example");
         var ids = new ArrayList<Long>();
-        for (String name : List.of("sample_teams", "sample_assets")) {
+        for (String name : List.of("test_groups", "test_rows")) {
             long id = admin.create(java.nio.file.Files.readString(example.resolve(name + ".sql")));
             ids.add(id);
             var csv = java.nio.file.Files.readString(example.resolve(name + ".csv"));
             assertEquals(
-                    name.equals("sample_teams") ? 4 : 3000,
+                    name.equals("test_groups") ? 4 : 3000,
                     uploadCsv(admin, id, "?version=1&requestId=" + UUID.randomUUID(), csv, 200)
                             .get("count")
                             .asInt());
         }
         var member = new Browser("example_reader", "fixture");
         String join =
-                "SELECT COUNT(*) FROM sample_assets a LEFT JOIN sample_teams t ON"
-                        + " a.team_code=t.team_code WHERE t.team_code IS NULL";
+                "SELECT COUNT(*) FROM test_rows r LEFT JOIN test_groups g ON"
+                        + " r.group_code=g.group_code WHERE g.group_code IS NULL";
         admin.api(
                 "PUT",
                 "/admin/tables/" + ids.getFirst() + "/permissions",
@@ -1178,10 +1179,26 @@ abstract class DatabaseContract {
         int total = 0;
         while (queries.find()) {
             var result = member.api("POST", "/query", Map.of("sql", queries.group(1)), 200);
-            assertFalse(result.get("rows").isEmpty());
-            if (total++ == 0) assertEquals("3000", result.at("/rows/0/0").asString());
+            int expected = List.of(1, 1, 10, 30, 4, 3).get(total);
+            assertEquals(Math.min(expected, queryLimit), result.get("rows").size());
+            assertEquals(expected > queryLimit, result.get("limited").asBoolean());
+            switch (total++) {
+                case 0 -> assertEquals("3000", result.at("/rows/0/0").asString());
+                case 1 -> assertEquals("-0.25", result.at("/rows/0/3").asString());
+                case 2 -> assertEquals("테스트, 0002", result.at("/rows/1/1").asString());
+                case 3 -> assertEquals("R0100", result.at("/rows/0/0").asString());
+                case 4 -> {
+                    for (int i = 0; i < result.get("rows").size(); i++)
+                        assertEquals(i == 3 ? "0" : "990", result.at("/rows/" + i + "/2").asString());
+                }
+                case 5 -> assertEquals("그룹 A", result.at("/rows/0/1").asString());
+            }
         }
         assertEquals(6, total);
+        var quoted = member.api("POST", "/query", Map.of("sql",
+                "SELECT text_value, date_value FROM test_rows WHERE row_code = 'R0003'"), 200);
+        assertEquals("테스트 \"0003\"", quoted.at("/rows/0/0").asString());
+        assertEquals("2024-02-29", quoted.at("/rows/0/1").asString());
         admin.api(
                 "PUT",
                 "/admin/tables/" + ids.getFirst() + "/permissions",

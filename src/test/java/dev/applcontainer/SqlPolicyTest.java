@@ -70,7 +70,7 @@ class SqlPolicyTest {
     @ValueSource(
             strings = {
                 "DELETE FROM trial",
-                "SELECT * FROM app_meta.users",
+                "SELECT * FROM hr_data.users",
                 "SELECT k FROM trial; SELECT k FROM trial",
                 "WITH changed AS (DELETE FROM trial) SELECT * FROM changed",
                 "SELECT unlisted(k) FROM trial",
@@ -89,7 +89,7 @@ class SqlPolicyTest {
                 "CREATE TEMP TABLE trial (k INT)",
                 "CREATE TABLE trial AS SELECT 1",
                 "ALTER TABLE trial",
-                "CREATE TABLE app_meta.trial (k INT)",
+                "CREATE TABLE hr_data.trial (k INT)",
                 "CREATE TABLE trial (k INT); CREATE TABLE t (k INT)",
                 "CREATE TABLE trial (k TEXT DEFAULT unlisted())",
                 "CREATE TABLE trial (k JSON)",

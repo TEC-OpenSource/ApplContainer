@@ -1,8 +1,8 @@
 \set ON_ERROR_STOP on
 \getenv db POSTGRES_DB
 BEGIN;
-GRANT CREATE ON DATABASE :"db" TO app_migration;
-GRANT app_ddl TO app_migration;
+GRANT CREATE ON DATABASE :"db" TO migration_user;
+GRANT ddl_user TO migration_user;
 -- Only fingerprints of the previous distribution may be translated. Flyway
 -- subsequently validates every migration, including the new fingerprints.
 \if :{?log_schema}

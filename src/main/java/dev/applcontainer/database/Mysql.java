@@ -87,7 +87,7 @@ public final class Mysql extends SqlDialect {
     }
 
     public long relation(Connection c, String name) throws SQLException {
-        try (var p = c.prepareStatement("SELECT COALESCE(" + names.qualified("app_policy","physical_id") + "(?),-1)")) {
+        try (var p = c.prepareStatement("SELECT COALESCE(" + names.qualified("policy_data","physical_id") + "(?),-1)")) {
             p.setString(1, name);
             try (var r = p.executeQuery()) {
                 return r.next() ? r.getLong(1) : -1;
@@ -132,8 +132,8 @@ public final class Mysql extends SqlDialect {
 
     public void grant(Connection c, String name) throws SQLException {
         try (var s = c.createStatement()) {
-            s.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON " + table(name) + " TO " + quote(names.physical("app_crud")));
-            s.execute("GRANT SELECT ON " + table(name) + " TO " + quote(names.physical("app_query")));
+            s.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON " + table(name) + " TO " + quote(names.physical("crud_user")));
+            s.execute("GRANT SELECT ON " + table(name) + " TO " + quote(names.physical("query_user")));
         }
     }
 
@@ -142,8 +142,8 @@ public final class Mysql extends SqlDialect {
             statement.execute(
                     "REVOKE IF EXISTS SELECT, INSERT, UPDATE, DELETE ON "
                             + table(name)
-                            + " FROM " + quote(names.physical("app_crud")));
-            statement.execute("REVOKE IF EXISTS SELECT ON " + table(name) + " FROM " + quote(names.physical("app_query")));
+                            + " FROM " + quote(names.physical("crud_user")));
+            statement.execute("REVOKE IF EXISTS SELECT ON " + table(name) + " FROM " + quote(names.physical("query_user")));
         }
     }
 
@@ -152,15 +152,15 @@ public final class Mysql extends SqlDialect {
         if (relation(c, name) != relation) throw Problem.conflict();
         try (var del =
                         c.prepareStatement(
-                                "DELETE FROM " + names.qualified("app_policy","table_registry") + " WHERE table_name=? AND"
+                                "DELETE FROM " + names.qualified("policy_data","table_registry") + " WHERE table_name=? AND"
                                         + " relation_id<>?");
                 var insert =
                         c.prepareStatement(
-                                "INSERT INTO " + names.qualified("app_policy","table_registry") + "(table_name,relation_id)"
+                                "INSERT INTO " + names.qualified("policy_data","table_registry") + "(table_name,relation_id)"
                                         + " VALUES (?,?) ON DUPLICATE KEY UPDATE relation_id=?");
                 var select =
                         c.prepareStatement(
-                                "SELECT id FROM " + names.qualified("app_policy","table_registry") + " WHERE table_name=? AND"
+                                "SELECT id FROM " + names.qualified("policy_data","table_registry") + " WHERE table_name=? AND"
                                         + " relation_id=?")) {
             del.setString(1, name);
             del.setLong(2, relation);
@@ -179,7 +179,7 @@ public final class Mysql extends SqlDialect {
     }
 
     public void checkRowReferences(Connection c, String name) throws SQLException {
-        try (var p = c.prepareStatement("SELECT " + names.qualified("app_policy","has_foreign_keys") + "(?)")) {
+        try (var p = c.prepareStatement("SELECT " + names.qualified("policy_data","has_foreign_keys") + "(?)")) {
             p.setString(1, name);
             try (var r = p.executeQuery()) {
                 r.next();
@@ -193,8 +193,8 @@ public final class Mysql extends SqlDialect {
             throws SQLException {
         String key = quote(pk.name());
         String clear =
-                "DELETE FROM " + names.qualified("app_policy","row_edit_grants") + " WHERE table_id IN (SELECT id FROM"
-                        + " " + names.qualified("app_policy","table_registry") + " WHERE table_name="
+                "DELETE FROM " + names.qualified("policy_data","row_edit_grants") + " WHERE table_id IN (SELECT id FROM"
+                        + " " + names.qualified("policy_data","table_registry") + " WHERE table_name="
                         + literal(registered)
                         + ") AND db_key=CAST(OLD."
                         + key
@@ -214,7 +214,7 @@ public final class Mysql extends SqlDialect {
                                 : clear;
                 attachTrigger(c, s, physical, event, prefix, body);
                 String invalidate = "DELETE FROM " + names.qualified("log_data","update_undo") + " WHERE table_id IN"
-                        + " (SELECT id FROM " + names.qualified("app_policy","table_registry") + " WHERE table_name=" + literal(registered)
+                        + " (SELECT id FROM " + names.qualified("policy_data","table_registry") + " WHERE table_name=" + literal(registered)
                         + ") AND row_stamp=" + keyHash("OLD." + key, pk.nativeType());
                 attachTrigger(c, s, physical, event, prefix, invalidate);
             }

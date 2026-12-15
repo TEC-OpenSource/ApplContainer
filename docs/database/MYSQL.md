@@ -26,7 +26,7 @@ MySQL 9.7 LTS 이미지 패치는 9.7.4.1로 고정합니다. JDBC 드라이버�
 | 데이터베이스 | 내용 |
 | --- | --- |
 | table_data | InnoDB 업무 테이블 |
-| app_policy | 테이블 등록, 조회·수정 권한, Excel·CSV 중복 요청, 권한 변경 잠금 |
+| policy_data | 테이블 등록, 조회·수정 권한, Excel·CSV 중복 요청, 권한 변경 잠금 |
 | hr_data | 계정, 관리자 여부, 사용자 속성과 목록 설정 |
 | log_data | 감사 이력, 일괄 수정·되돌리기 검증 정보와 Flyway 설치 이력(사용 시) |
 
@@ -41,8 +41,8 @@ MySQL 9.7 LTS 이미지 패치는 9.7.4.1로 고정합니다. JDBC 드라이버�
 프로세스가 교체 직후 중단되면 실제 테이블 ID와 레지스트리가 다를 수 있습니다. 앱은 일치하지 않는 테이블에 기존 권한을 적용하지 않습니다. DBA는 WAS와 직접 쓰는 클라이언트를 정지한 뒤 아래 정보를 대조합니다.
 
 ```sql
-SELECT id, table_name, relation_id, app_policy.physical_id(table_name) AS actual_id
-FROM app_policy.table_registry;
+SELECT id, table_name, relation_id, policy_data.physical_id(table_name) AS actual_id
+FROM policy_data.table_registry;
 SHOW TABLES FROM table_data LIKE 'appl%';
 ```
 

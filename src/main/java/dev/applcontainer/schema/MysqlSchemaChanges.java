@@ -80,7 +80,7 @@ final class MysqlSchemaChanges {
                 var grants =
                         ddl.statement(
                                         "SELECT user_id,key_type,key_value FROM"
-                                            + " {tables}.row_edit_grants WHERE table_id=? ORDER BY"
+                                            + " {policies}.row_edit_grants WHERE table_id=? ORDER BY"
                                             + " user_id,key_type,key_value")
                                 .param(entry.id())
                                 .query()
@@ -140,13 +140,13 @@ final class MysqlSchemaChanges {
                         tx -> {
                             if (reset || keysChanged)
                                 ddl.statement(
-                                                "DELETE FROM {tables}.row_edit_grants WHERE"
+                                                "DELETE FROM {policies}.row_edit_grants WHERE"
                                                         + " table_id=?")
                                         .param(entry.id())
                                         .update();
                             for (var m : invalid)
                                 ddl.statement(
-                                                "UPDATE {tables}.attribute_mappings SET"
+                                                "UPDATE {policies}.attribute_mappings SET"
                                                         + " active=false,updated_at=now(6) WHERE"
                                                         + " table_id=? AND attribute_key=? AND"
                                                         + " column_name=?")
@@ -154,7 +154,7 @@ final class MysqlSchemaChanges {
                                         .update();
                             int n =
                                     ddl.statement(
-                                                    "UPDATE {tables}.table_registry SET"
+                                                    "UPDATE {policies}.table_registry SET"
                                                         + " relation_id=?,metadata_version=metadata_version+1"
                                                         + " WHERE id=? AND relation_id=? AND"
                                                         + " metadata_version=?")
@@ -199,7 +199,7 @@ final class MysqlSchemaChanges {
                 if (swapped
                         && !committed
                         && ddl.statement(
-                                        "SELECT EXISTS(SELECT 1 FROM {tables}.table_registry WHERE"
+                                        "SELECT EXISTS(SELECT 1 FROM {policies}.table_registry WHERE"
                                                 + " id=? AND relation_id=? AND metadata_version=?)")
                                 .params(entry.id(), entry.relation(), entry.version())
                                 .query(Boolean.class)

@@ -1,13 +1,13 @@
 \set ON_ERROR_STOP on
 \getenv db POSTGRES_DB
-\getenv meta_password META_PASSWORD
-\if :{?meta_password}
+\getenv app_password APP_PASSWORD
+\if :{?app_password}
 \else
-\set meta_password `cat /run/appl-private/config/META_PASSWORD`
+\set app_password `cat /run/appl-private/config/APP_PASSWORD`
 \endif
-\if :{?meta_password}
+\if :{?app_password}
 \else
-\set meta_password `cat /run/appl-private/config/META_PASSWORD`
+\set app_password `cat /run/appl-private/config/APP_PASSWORD`
 \endif
 \getenv crud_password CRUD_PASSWORD
 \if :{?crud_password}
@@ -47,25 +47,25 @@
 \endif
 
 BEGIN;
-CREATE ROLE app_meta_user LOGIN PASSWORD :'meta_password';
-CREATE ROLE app_crud LOGIN PASSWORD :'crud_password';
-CREATE ROLE app_query LOGIN PASSWORD :'query_password';
-CREATE ROLE app_ddl LOGIN PASSWORD :'ddl_password';
-CREATE ROLE app_migration LOGIN PASSWORD :'migration_password';
+CREATE ROLE app_user LOGIN PASSWORD :'app_password';
+CREATE ROLE crud_user LOGIN PASSWORD :'crud_password';
+CREATE ROLE query_user LOGIN PASSWORD :'query_password';
+CREATE ROLE ddl_user LOGIN PASSWORD :'ddl_password';
+CREATE ROLE migration_user LOGIN PASSWORD :'migration_password';
 
 REVOKE ALL ON DATABASE :"db" FROM PUBLIC;
-GRANT CONNECT ON DATABASE :"db" TO app_meta_user, app_crud, app_query, app_ddl, app_migration;
+GRANT CONNECT ON DATABASE :"db" TO app_user, crud_user, query_user, ddl_user, migration_user;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 
-CREATE SCHEMA app_meta AUTHORIZATION app_migration;
-CREATE SCHEMA managed_data AUTHORIZATION app_ddl;
-GRANT USAGE ON SCHEMA app_meta TO app_meta_user, app_crud, app_ddl;
-GRANT USAGE ON SCHEMA managed_data TO app_crud, app_query;
-ALTER DEFAULT PRIVILEGES FOR ROLE app_ddl IN SCHEMA managed_data
-    GRANT USAGE ON SEQUENCES TO app_crud;
+CREATE SCHEMA init_system_data AUTHORIZATION migration_user;
+CREATE SCHEMA init_table_data AUTHORIZATION ddl_user;
+GRANT USAGE ON SCHEMA init_system_data TO app_user, crud_user, ddl_user;
+GRANT USAGE ON SCHEMA init_table_data TO crud_user, query_user;
+ALTER DEFAULT PRIVILEGES FOR ROLE ddl_user IN SCHEMA init_table_data
+    GRANT USAGE ON SEQUENCES TO crud_user;
 
-ALTER ROLE app_query SET default_transaction_read_only = on;
-ALTER ROLE app_query SET search_path = pg_catalog;
-GRANT CREATE ON DATABASE :"db" TO app_migration;
-GRANT app_ddl TO app_migration;
+ALTER ROLE query_user SET default_transaction_read_only = on;
+ALTER ROLE query_user SET search_path = pg_catalog;
+GRANT CREATE ON DATABASE :"db" TO migration_user;
+GRANT ddl_user TO migration_user;
 COMMIT;

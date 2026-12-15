@@ -6,26 +6,26 @@ ApplContainer의 기본 테이블명과 컬럼 정의입니다. DBA가 SQL로 �
 
 ## 테이블 목록
 
-아래 표는 스키마를 분리한 기본 구성입니다. `DB_SCHEMA`를 지정하면 모든 테이블이 해당 스키마에 생성됩니다.
+PostgreSQL과 MySQL 모두 업무 테이블은 `table_data`에, 등록 정보와 권한은 `policy_data`에 저장합니다. `DB_SCHEMA`를 지정하면 모든 테이블이 해당 스키마에 생성됩니다.
 
-| 논리 이름 | PostgreSQL 스키마 | MySQL 카탈로그 | 용도 |
-|---|---|---|---|
-| [`users`](#users) | `hr_data` | `hr_data` | 로그인 계정과 관리자 권한 |
-| [`user_attribute_columns`](#user_attribute_columns) | `hr_data` | `hr_data` | 사용자 목록의 공통 표시 항목 |
-| [`user_attributes`](#user_attributes) | `hr_data` | `hr_data` | 사용자별 속성값 |
-| [`eai_settings`](#eai_settings) | `hr_data` | `hr_data` | EAI 로그인·로그아웃 설정 |
-| [`im_settings`](#im_settings) | `hr_data` | `hr_data` | IM 연결과 증분 동기화 상태 |
-| [`table_registry`](#table_registry) | `table_data` | `app_policy` | 관리 대상 업무 테이블과 접근 정책 |
-| [`table_permissions`](#table_permissions) | `table_data` | `app_policy` | 사용자별 조회 허용 목록 |
-| [`attribute_mappings`](#attribute_mappings) | `table_data` | `app_policy` | 수정·삭제용 속성 매핑 |
-| [`row_edit_grants`](#row_edit_grants) | `table_data` | `app_policy` | 특정 행의 수정·삭제 권한 |
-| [`row_permissions`](#row_permissions) | `table_data` | `app_policy` | 이전 버전의 행 권한 기록 |
-| [`import_requests`](#import_requests) | `table_data` | `app_policy` | Excel·CSV 등록 요청 중복 방지 |
-| [`policy_lock`](#policy_lock) | — | `app_policy` | MySQL 권한 변경 동시성 제어 |
-| [`audit_log`](#audit_log) | `log_data` | `log_data` | 데이터·스키마·관리 작업 이력 |
-| [`update_undo`](#update_undo) | `log_data` | `log_data` | 최근 UPDATE 되돌리기 검증 |
-| [`bulk_update_previews`](#bulk_update_previews) | `log_data` | `log_data` | 일괄 수정 미리보기 검증 |
-| [`flyway_schema_history`](#flyway_schema_history) | `log_data` | `log_data` | Flyway를 사용할 때만 생성되는 마이그레이션 이력 |
+| 논리 이름 | 기본 스키마 | 용도 |
+|---|---|---|
+| [`users`](#users) | `hr_data` | 로그인 계정과 관리자 권한 |
+| [`user_attribute_columns`](#user_attribute_columns) | `hr_data` | 사용자 목록의 공통 표시 항목 |
+| [`user_attributes`](#user_attributes) | `hr_data` | 사용자별 속성값 |
+| [`eai_settings`](#eai_settings) | `hr_data` | EAI 로그인·로그아웃 설정 |
+| [`im_settings`](#im_settings) | `hr_data` | IM 연결과 증분 동기화 상태 |
+| [`table_registry`](#table_registry) | `policy_data` | 관리 대상 업무 테이블과 접근 정책 |
+| [`table_permissions`](#table_permissions) | `policy_data` | 사용자별 조회 허용 목록 |
+| [`attribute_mappings`](#attribute_mappings) | `policy_data` | 수정·삭제용 속성 매핑 |
+| [`row_edit_grants`](#row_edit_grants) | `policy_data` | 특정 행의 수정·삭제 권한 |
+| [`row_permissions`](#row_permissions) | `policy_data` | 이전 버전의 행 권한 기록 |
+| [`import_requests`](#import_requests) | `policy_data` | Excel·CSV 등록 요청 중복 방지 |
+| [`policy_lock`](#policy_lock) | `policy_data` | 권한 변경 동시성 제어 (MySQL 전용) |
+| [`audit_log`](#audit_log) | `log_data` | 데이터·스키마·관리 작업 이력 |
+| [`update_undo`](#update_undo) | `log_data` | 최근 UPDATE 되돌리기 검증 |
+| [`bulk_update_previews`](#bulk_update_previews) | `log_data` | 일괄 수정 미리보기 검증 |
+| [`flyway_schema_history`](#flyway_schema_history) | `log_data` | Flyway를 사용할 때만 생성되는 마이그레이션 이력 |
 
 ## 읽는 방법
 

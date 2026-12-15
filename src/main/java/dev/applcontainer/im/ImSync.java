@@ -24,7 +24,7 @@ public class ImSync {
             String success, String failure, String attempt) {}
     private static final ZoneId ZONE = ZoneId.of("Asia/Seoul");
 
-    private final Store meta;
+    private final Store app;
     private final Access access;
     private final ImAccounts accounts;
     private final ImSource source;
@@ -32,8 +32,8 @@ public class ImSync {
     private final ObjectMapper json;
     private final Audit audit;
 
-    public ImSync(Store meta, Access access, ImAccounts accounts, ImSource source, ImSecrets secrets, ObjectMapper json, Audit audit) {
-        this.meta = meta;
+    public ImSync(Store app, Access access, ImAccounts accounts, ImSource source, ImSecrets secrets, ObjectMapper json, Audit audit) {
+        this.app = app;
         this.access = access;
         this.accounts = accounts;
         this.source = source;
@@ -43,7 +43,7 @@ public class ImSync {
     }
 
     private State state(boolean lock) {
-        return meta.statement("SELECT revision,configuration,sealed_password,watermark,last_success,last_failure,last_attempt"
+        return app.statement("SELECT revision,configuration,sealed_password,watermark,last_success,last_failure,last_attempt"
                 + " FROM {users}.im_settings WHERE id=1" + (lock ? " FOR UPDATE" : ""))
                 .query((r,i) -> new State(r.getLong(1),r.getString(2)==null ? null : json.readValue(r.getString(2),ImSource.Config.class),
                         r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getString(7))).single();
@@ -63,7 +63,7 @@ public class ImSync {
 
     public void save(Edit edit) {
         access.actor().requireMainAdmin();
-        meta.transaction(c -> {
+        app.transaction(c -> {
             var old = state(true);
             access.fence(true);
             var actor = access.actor();
@@ -85,10 +85,10 @@ public class ImSync {
                     || !Objects.equals(old.config().port(),config.port()) || !Objects.equals(old.config().username(),config.username())
                     || !Objects.equals(old.config().updatedColumn(),config.updatedColumn()) || !Objects.equals(old.config().attributes(),config.attributes())
                     || !Objects.equals(old.config().idColumn(),config.idColumn()) || !Objects.equals(old.config().employmentColumn(),config.employmentColumn());
-            meta.statement("UPDATE {users}.im_settings SET revision=revision+1,configuration=?,sealed_password=?,"
+            app.statement("UPDATE {users}.im_settings SET revision=revision+1,configuration=?,sealed_password=?,"
                     + "watermark=?,last_success=?,last_attempt=NULL WHERE id=1")
                     .params(json.writeValueAsString(config),secret,reset ? null : old.watermark(),reset ? null : old.success()).update();
-            audit.record(meta,actor.id(),null,null,"IM_SETTINGS",null,Map.of("scheduled",config.scheduled()));
+            audit.record(app,actor.id(),null,null,"IM_SETTINGS",null,Map.of("scheduled",config.scheduled()));
             return null;
         });
     }
@@ -118,7 +118,7 @@ public class ImSync {
         var actor = access.actor();
         actor.requireMainAdmin();
         if (mode == null) throw Problem.invalid("동기화 방식을 선택하세요.");
-        return audit.attempt(actor.id(),null,null,"IM_SYNC", () -> meta.transaction(c ->
+        return audit.attempt(actor.id(),null,null,"IM_SYNC", () -> app.transaction(c ->
                 run(state(true),mode,target,now(),actor.id())));
     }
 
@@ -135,7 +135,7 @@ public class ImSync {
         if (actor != 0) access.actor().requireMainAdmin();
         var result = accounts.apply(rows,mode,actor);
         if (mode == ImSource.Mode.DAILY)
-            meta.statement("UPDATE {users}.im_settings SET watermark=?,last_success=?,last_attempt=? WHERE id=1")
+            app.statement("UPDATE {users}.im_settings SET watermark=?,last_success=?,last_attempt=? WHERE id=1")
                     .params(upper.toString(),upper.toString(),upper.toString()).update();
         return result;
     }
@@ -143,7 +143,7 @@ public class ImSync {
     @Scheduled(fixedDelay=60000,initialDelay=60000)
     public void daily() {
         if (!due(state(false),now())) return;
-        meta.transaction(c -> {
+        app.transaction(c -> {
             var state = state(true);
             var at = now();
             if (!due(state,at)) return null;
@@ -152,10 +152,10 @@ public class ImSync {
                 run(state,ImSource.Mode.DAILY,null,at,0);
             } catch (RuntimeException failed) {
                 c.rollback(savepoint);
-                meta.statement("UPDATE {users}.im_settings SET last_attempt=?,last_failure=? WHERE id=1")
+                app.statement("UPDATE {users}.im_settings SET last_attempt=?,last_failure=? WHERE id=1")
                         .params(at.toString(),at.toString()).update();
-                meta.statement("INSERT INTO {logs}.audit_log(actor_id,operation,result,request_id) VALUES(0,'IM_SYNC','FAILURE',?)")
-                        .param(meta.names().uuid(UUID.randomUUID())).update();
+                app.statement("INSERT INTO {logs}.audit_log(actor_id,operation,result,request_id) VALUES(0,'IM_SYNC','FAILURE',?)")
+                        .param(app.names().uuid(UUID.randomUUID())).update();
                 EventContext.event("IM_DAILY","FAILURE",0,0);
             }
             return null;

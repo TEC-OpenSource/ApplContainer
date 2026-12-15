@@ -10,7 +10,7 @@ fi
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
         ''|'#'*) ;;
-        POSTGRES_PASSWORD=*|MYSQL_ROOT_PASSWORD=*|META_PASSWORD=*|CRUD_PASSWORD=*|QUERY_PASSWORD=*|DDL_PASSWORD=*|MIGRATION_PASSWORD=*)
+        POSTGRES_PASSWORD=*|MYSQL_ROOT_PASSWORD=*|APP_PASSWORD=*|CRUD_PASSWORD=*|QUERY_PASSWORD=*|DDL_PASSWORD=*|MIGRATION_PASSWORD=*)
             export "$line" ;;
         *) echo 'Use db.local.properties.example for local Compose.' >&2; exit 1 ;;
     esac

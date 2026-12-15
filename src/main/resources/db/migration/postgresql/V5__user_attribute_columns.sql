@@ -8,4 +8,4 @@ SELECT 3 + row_number() OVER (ORDER BY attribute_key), attribute_key
 FROM (SELECT DISTINCT attribute_key FROM "${users}".user_attributes
       WHERE attribute_key NOT IN ('사번','이름','팀')) existing;
 
-GRANT SELECT, INSERT, DELETE ON "${users}".user_attribute_columns TO app_meta_user;
+GRANT SELECT, INSERT, DELETE ON "${users}".user_attribute_columns TO app_user;

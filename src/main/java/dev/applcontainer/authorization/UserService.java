@@ -31,19 +31,19 @@ public class UserService {
             String updatedAt,
             Map<String, String> attributes) {}
 
-    private final Store meta;
+    private final Store app;
     private final Access access;
     private final Audit audit;
 
-    public UserService(Store meta, Access access, Audit audit) {
-        this.meta = meta;
+    public UserService(Store app, Access access, Audit audit) {
+        this.app = app;
         this.access = access;
         this.audit = audit;
     }
 
     private List<Account> accounts(Long id) {
         var sql =
-                meta.statement(
+                app.statement(
                         "SELECT id,username,role,active,main_admin,external_id,updated_at,im_managed,im_employed"
                                 + " FROM {users}.users "
                                 + (id == null ? "ORDER BY username" : "WHERE id=? FOR UPDATE"));
@@ -73,7 +73,7 @@ public class UserService {
 
     public List<String> columns() {
         access.actor().requireAdmin();
-        return meta.statement("SELECT attribute_key FROM {users}.user_attribute_columns ORDER BY position")
+        return app.statement("SELECT attribute_key FROM {users}.user_attribute_columns ORDER BY position")
                 .query(String.class).list();
     }
 
@@ -89,11 +89,11 @@ public class UserService {
             throw Problem.invalid("속성 이름은 1~128자로 입력하고 중복을 제거하세요.");
         if (!keys.contains("사번")) throw Problem.invalid("공통 속성 목록에 사번을 포함하세요.");
         if (current.equals(keys)) return;
-        meta.statement("DELETE FROM {users}.user_attribute_columns").update();
+        app.statement("DELETE FROM {users}.user_attribute_columns").update();
         for (int i = 0; i < keys.size(); i++)
-            meta.statement("INSERT INTO {users}.user_attribute_columns(position, attribute_key) VALUES (?,?)")
+            app.statement("INSERT INTO {users}.user_attribute_columns(position, attribute_key) VALUES (?,?)")
                     .params(i + 1, keys.get(i)).update();
-        audit.record(meta, actor.id(), null, null, "USER_ATTRIBUTE_COLUMNS",
+        audit.record(app, actor.id(), null, null, "USER_ATTRIBUTE_COLUMNS",
                 Map.of("columns", current), Map.of("columns", keys));
     }
 
@@ -120,20 +120,20 @@ public class UserService {
             throw Problem.denied();
         if (old.mainAdmin() && (!update.active() || !update.role().equals("ADMIN")))
             throw Problem.denied();
-        meta.statement(
+        app.statement(
                         "UPDATE {users}.users SET"
-                            + " role=?,active=?,external_id=?,updated_at=" + (meta.names().mysql() ? "CURRENT_TIMESTAMP(6)" : "clock_timestamp()") + " WHERE"
+                            + " role=?,active=?,external_id=?,updated_at=" + (app.names().mysql() ? "CURRENT_TIMESTAMP(6)" : "clock_timestamp()") + " WHERE"
                             + " id=?")
                 .params(update.role(), update.active(), update.externalId(), id)
                 .update();
         if (!old.attributes().equals(update.attributes())) {
-            meta.statement("DELETE FROM {users}.user_attributes WHERE user_id=?")
+            app.statement("DELETE FROM {users}.user_attributes WHERE user_id=?")
                     .param(id)
                     .update();
             update.attributes()
                     .forEach(
                             (key, value) ->
-                                    meta.statement(
+                                    app.statement(
                                                     "INSERT INTO {users}.user_attributes VALUES"
                                                             + " (?,?,?)")
                                             .params(id, key, value)
@@ -142,7 +142,7 @@ public class UserService {
         String target = String.valueOf(id);
         if (!old.role().equals(update.role()))
             audit.record(
-                    meta,
+                    app,
                     actor.id(),
                     null,
                     target,
@@ -151,7 +151,7 @@ public class UserService {
                     Map.of("role", update.role()));
         if (old.active() != update.active())
             audit.record(
-                    meta,
+                    app,
                     actor.id(),
                     null,
                     target,
@@ -166,7 +166,7 @@ public class UserService {
                                 && Objects.equals(
                                         old.attributes().get(k), update.attributes().get(k)));
         audit.record(
-                meta,
+                app,
                 actor.id(),
                 null,
                 target,

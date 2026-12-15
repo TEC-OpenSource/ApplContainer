@@ -24,12 +24,12 @@ ApplContainer 운영
 
    down은 해당 프로젝트의 컨테이너를 내립니다. FULL에서는 DB도 중단됩니다.
    볼륨 삭제 옵션 -v를 붙이지 않습니다. Application에서는 외부 DB가 계속 실행됩니다.
-   Application에서 db.properties를 사용하면 start.sh가 접속 정보를 저장한 뒤 WAS를 기동합니다. 테스트용 입력이 남아 있지 않은지 확인합니다.
+   Application에서는 start.sh가 접속 정보를 저장한 뒤 WAS를 기동합니다. 테스트용 입력이 남아 있지 않은지 확인합니다.
    컨테이너가 이미 없고 기존 설정이 남아 있다면 init을 반복하지 말고 sh scripts/start.sh를 실행합니다.
 
 2. 설치 설정
 
-   .env의 기본값은 선택한 구성에 따라 달라집니다. 아래는 배포본 기준입니다.
+   배포본의 FULL과 Application은 같은 .env 기본값을 사용합니다.
 
    APP_BIND                  0.0.0.0    웹 요청을 받을 주소. 사내 IP 또는 프록시 전용 127.0.0.1로 제한 가능
    APP_PORT                  8080       웹 접속 포트
@@ -44,7 +44,12 @@ ApplContainer 운영
 
    APP_BIND는 서버가 요청을 받을 주소입니다. 사용자는 실제 호스트 이름이나 서비스 IP로 접속합니다.
    초기 관리자 ID와 비밀번호를 다시 설정해도 이미 생성한 DB의 계정은 바뀌지 않습니다.
-   네이티브 DB 접속 정보와 이름 매핑은 db.properties에서 지정합니다.
+   두 설치 방식 모두 db.properties에서 DB_POOL_SIZE와 DB_CONNECTION_TIMEOUT_MS를 변경할 수 있습니다.
+   변경 후 1단계에 따라 컨테이너를 다시 만듭니다.
+   FULL은 내부 DB 설정과 계정 정보를 자동으로 관리합니다. 연결 풀 이외의 항목은 그대로 둡니다.
+   PostgreSQL은 postgres:5432의 applcontainer DB에 접속합니다. MySQL은 mysql:3306에 접속하며
+   스키마별로 DB 이름을 지정하므로 DB_NAME이 비어 있어도 정상입니다.
+   Application은 외부 DB 접속 정보와 실제 스키마·테이블 이름을 직접 지정합니다.
    DB_CONNECTION_TIMEOUT_MS는 연결을 빌릴 때 대기할 시간입니다. 기본값은 10000ms입니다.
    DB_POOL_SIZE는 네 개의 연결 풀에 각각 적용됩니다. 기본 구성은 WAS 한 대에서 최대 32개이며
    Flyway, 접속 테스트, DBA 작업 등은 별도 연결을 사용할 수 있습니다.
@@ -53,12 +58,7 @@ ApplContainer 운영
 
    계정명과 비밀번호를 바꿀 때는 DB-ACCOUNTS.txt를 따릅니다.
    외부 DB 주소를 변경할 때는 docs/database/DB-TLS.txt에서 CA와 호스트 이름을 확인합니다.
-   db.properties를 사용하면 DB-ACCOUNTS.txt 3단계에서 주소를 테스트한 뒤 저장합니다.
-   Application에서 Flyway를 사용하면 아래 명령에서 새 주소를 입력합니다.
-
-     python3 scripts/credentials.py connection
-
-   connection은 입력한 주소를 바로 암호화해 저장합니다. DB 연결이나 데이터 이전은 수행하지 않습니다.
+   Application은 DB-ACCOUNTS.txt 3단계에서 주소를 테스트한 뒤 저장합니다.
    WAS가 실행 중이면 접속 테스트 후 재시작합니다. 서버 이관으로 WAS를 멈췄다면 새 주소를 저장한 뒤
    1단계에 따라 기동하고 실제 접속을 확인합니다.
 

@@ -50,9 +50,13 @@ def profile(engine, role, images, platform):
             if key.endswith('_PASSWORD') or (service == 'application' and key in LOGINS):
                 del env[key]
         if service == 'application':
+            if role == 'full':
+                env['DB_POOL_SIZE'] = '${DB_POOL_SIZE:-8}'
+                env['DB_CONNECTION_TIMEOUT_MS'] = '${DB_CONNECTION_TIMEOUT_MS:-10000}'
             body['ports'] = [s.replace('APP_BIND:-127.0.0.1', 'APP_BIND:-0.0.0.0') for s in body['ports']]
         body['entrypoint'] = ['/bin/sh', '/opt/appl-scripts/start-service.sh', service]
         mounts = body.setdefault('volumes', [])
+        mounts[:] = [mount for mount in mounts if ':/etc/appl-db:' not in mount]
         for mount in ('./scripts:/opt/appl-scripts:ro,z',
                       f'./.keys/{service}/private.pem:/run/appl-key.pem:ro,z',
                       f'./.vault/{service}:/run/appl-vault:ro,z'):
@@ -62,22 +66,6 @@ def profile(engine, role, images, platform):
         if '/run/appl-private:mode=1777' not in tmpfs:
             tmpfs.append('/run/appl-private:mode=1777')
     return config
-
-
-def settings(engine, role):
-    if role == 'full':
-        path = ROOT / ('.env.mysql.example' if engine == 'mysql' else '.env.example')
-    else:
-        path = ROOT / 'deploy' / role / '.env.example'
-    lines = []
-    for line in path.read_text().splitlines():
-        key = line.partition('=')[0]
-        if not line or line.startswith('#') or key.endswith('_PASSWORD') or key in LOGINS:
-            continue
-        if key.startswith('DB_'):
-            continue
-        lines.append(line.replace('APP_BIND=127.0.0.1', 'APP_BIND=0.0.0.0'))
-    return '\n'.join(lines) + '\n'
 
 
 def database_image(source, arch, tag):
@@ -101,12 +89,13 @@ def export_image(package, name, tag, platform):
 
 
 def copy_files(package):
-    for name in ('LICENSE', 'db.properties.example', 'db-names.properties.example', 'scripts/configure-db.py', 'scripts/select-install.py', 'scripts/start-service.sh', 'scripts/start.sh',
+    for name in ('LICENSE', 'db.properties.example', 'scripts/configure-db.py', 'scripts/select-install.py', 'scripts/start-service.sh', 'scripts/start.sh',
                  'scripts/credentials.py', 'scripts/WasDbProbe.java',
                  'db/init/01-roles.sql', 'db/mysql/01-bootstrap.sh', 'db/upgrade/rebind.sql'):
         dst = package / name
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, dst)
+    shutil.copyfile(ROOT / 'deploy/application/.env.example', package / '.env.example')
     shutil.copytree(ROOT / 'src/main/resources/db/migration', package / 'db/migration')
     shutil.copytree(ROOT / 'example', package / 'example', ignore=shutil.ignore_patterns('.*'))
     docs = ROOT / 'docs'
@@ -122,12 +111,11 @@ def copy_files(package):
 def prepare_installation(package, tags, platform):
     copy_files(package)
     for engine in ENGINES:
+        directory = package / 'compose' / engine
+        directory.mkdir(parents=True)
         for role in INSTALL_MODES:
-            directory = package / 'profiles' / engine / role
-            directory.mkdir(parents=True)
-            (directory / 'compose.yaml').write_text(yaml.safe_dump(profile(engine, role, tags, platform),
-                                                                  sort_keys=False, width=180))
-            (directory / '.env.example').write_text(settings(engine, role))
+            config = profile(engine, role, tags, platform)
+            (directory / (role + '.yaml')).write_text(yaml.safe_dump(config, sort_keys=False, width=180))
 
 
 def package_images(output_dir, platform):

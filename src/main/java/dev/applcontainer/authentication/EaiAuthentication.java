@@ -37,13 +37,13 @@ public class EaiAuthentication implements AuthenticationProvider {
     }
 
     private record Account(String name, String hash, String role, boolean main, boolean eligible, long generation) {}
-    private final Store meta;
+    private final Store app;
     private final BCryptPasswordEncoder passwords;
     private final EaiClient client;
     private final EaiSettings settings;
 
-    public EaiAuthentication(Store meta, BCryptPasswordEncoder passwords, EaiClient client, EaiSettings settings) {
-        this.meta = meta;
+    public EaiAuthentication(Store app, BCryptPasswordEncoder passwords, EaiClient client, EaiSettings settings) {
+        this.app = app;
         this.passwords = passwords;
         this.client = client;
         this.settings = settings;
@@ -56,7 +56,7 @@ public class EaiAuthentication implements AuthenticationProvider {
     @Override
     public Authentication authenticate(Authentication request) {
         if (!(request.getCredentials() instanceof String password) || password.isEmpty()) throw denied();
-        var account = meta.statement("SELECT username,password_hash,role,main_admin,im_managed AND im_employed,im_generation"
+        var account = app.statement("SELECT username,password_hash,role,main_admin,im_managed AND im_employed,im_generation"
                         + " FROM {users}.users WHERE username=? AND active").param(request.getName())
                 .query((r,i) -> new Account(r.getString(1),r.getString(2),r.getString(3),r.getBoolean(4),r.getBoolean(5),r.getLong(6)))
                 .optional().orElseThrow(this::denied);

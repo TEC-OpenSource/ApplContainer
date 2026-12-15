@@ -4,4 +4,4 @@ CREATE TABLE "${logs}".update_undo (
     operation_id uuid NOT NULL, fingerprint char(64) NOT NULL, row_stamp text NOT NULL,
     PRIMARY KEY (actor_id, table_id)
 );
-GRANT SELECT,INSERT,UPDATE,DELETE ON "${logs}".update_undo TO app_crud;
+GRANT SELECT,INSERT,UPDATE,DELETE ON "${logs}".update_undo TO crud_user;

@@ -29,7 +29,7 @@ class PlatformTest extends DatabaseContract {
                     .withDatabaseName("applcontainer")
                     .withUsername("bootstrap")
                     .withPassword("test-bootstrap")
-                    .withEnv("META_PASSWORD", "test-meta")
+                    .withEnv("APP_PASSWORD", "test-app")
                     .withEnv("CRUD_PASSWORD", "test-crud")
                     .withEnv("QUERY_PASSWORD", "test-query")
                     .withEnv("DDL_PASSWORD", "test-ddl")
@@ -43,8 +43,8 @@ class PlatformTest extends DatabaseContract {
     static void settings(DynamicPropertyRegistry props) {
         props.add("DB_URL", postgres::getJdbcUrl);
         Map.of(
-                        "META_PASSWORD",
-                        "test-meta",
+                        "APP_PASSWORD",
+                        "test-app",
                         "CRUD_PASSWORD",
                         "test-crud",
                         "QUERY_PASSWORD",
@@ -205,7 +205,7 @@ class PlatformTest extends DatabaseContract {
             assertTrue(r.next());
             assertTrue(r.getInt(1) >= 6);
         }
-        try (var c = DriverManager.getConnection(postgres.getJdbcUrl(), "app_query", "test-query");
+        try (var c = DriverManager.getConnection(postgres.getJdbcUrl(), "query_user", "test-query");
                 var s = c.createStatement()) {
             assertThrows(
                     SQLException.class, () -> s.executeQuery("SELECT username FROM hr_data.users"));
@@ -221,7 +221,7 @@ class PlatformTest extends DatabaseContract {
         long id = admin.create("CREATE TABLE qa_atomic (k INT PRIMARY KEY, label TEXT)");
         try (var c = bootstrap();
                 var s = c.createStatement()) {
-            s.execute("REVOKE INSERT ON log_data.audit_log FROM app_crud, app_ddl");
+            s.execute("REVOKE INSERT ON log_data.audit_log FROM crud_user, ddl_user");
             try {
                 admin.api(
                         "POST",
@@ -234,13 +234,13 @@ class PlatformTest extends DatabaseContract {
                         Map.of("sql", "CREATE TABLE qa_rollback (k INT)"),
                         400);
             } finally {
-                s.execute("GRANT INSERT ON log_data.audit_log TO app_crud, app_ddl");
+                s.execute("GRANT INSERT ON log_data.audit_log TO crud_user, ddl_user");
             }
             try (var r =
                     s.executeQuery(
                             "SELECT (SELECT count(*) FROM table_data.qa_atomic),"
                                     + " to_regclass('table_data.qa_rollback') IS NULL, NOT"
-                                    + " EXISTS(SELECT 1 FROM table_data.table_registry WHERE"
+                                    + " EXISTS(SELECT 1 FROM policy_data.table_registry WHERE"
                                     + " table_name='qa_rollback')")) {
                 assertTrue(r.next());
                 assertEquals(0, r.getInt(1));
@@ -275,7 +275,7 @@ class PlatformTest extends DatabaseContract {
                 400);
         try (var c = bootstrap();
                 var s = c.createStatement()) {
-            s.execute("SET ROLE app_ddl");
+            s.execute("SET ROLE ddl_user");
             s.execute("ALTER TABLE table_data.qa_replaced RENAME TO qa_old");
             s.execute("CREATE TABLE table_data.qa_replaced(k text PRIMARY KEY)");
         }
@@ -312,7 +312,7 @@ class PlatformTest extends DatabaseContract {
         var admin = new Browser("admin", "admin");
         try (var c = bootstrap();
                 var s = c.createStatement()) {
-            s.execute("SET ROLE app_ddl");
+            s.execute("SET ROLE ddl_user");
             s.execute(
                     "CREATE TABLE table_data.qa_series (k int PRIMARY KEY, v int GENERATED ALWAYS"
                             + " AS (k+1) STORED)");
@@ -355,7 +355,7 @@ class PlatformTest extends DatabaseContract {
                         try (var r =
                                 probe.executeQuery(
                                         "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE"
-                                            + " usename='app_query' AND wait_event_type='Lock')")) {
+                                            + " usename='query_user' AND wait_event_type='Lock')")) {
                             r.next();
                             waiting = r.getBoolean(1);
                         }
@@ -373,7 +373,7 @@ class PlatformTest extends DatabaseContract {
 
     @Override
     void awaitRowLock() throws Exception {
-        awaitBlocked("app_crud", "");
+        awaitBlocked("crud_user", "");
     }
 
     long fixture(String name) throws SQLException {
@@ -549,11 +549,11 @@ class PlatformTest extends DatabaseContract {
         var confirm = Map.of("sql", sql, "token", token, "confirmation", "alter_fixture");
         try (var c = bootstrap();
                 var s = c.createStatement()) {
-            s.execute("REVOKE INSERT ON log_data.audit_log FROM app_ddl");
+            s.execute("REVOKE INSERT ON log_data.audit_log FROM ddl_user");
             try {
                 admin.api("POST", path, confirm, 400);
             } finally {
-                s.execute("GRANT INSERT ON log_data.audit_log TO app_ddl");
+                s.execute("GRANT INSERT ON log_data.audit_log TO ddl_user");
             }
             assertEquals(
                     "kept",
@@ -706,7 +706,7 @@ class PlatformTest extends DatabaseContract {
             sql.execute("SET LOCAL statement_timeout='12s'");
             sql.execute("UPDATE table_data.lock_events SET label='pending' WHERE k=1");
             var request = pool.submit(() -> admin.api("PATCH", rows, update, 409));
-            awaitBlocked("app_crud", "transactionid");
+            awaitBlocked("crud_user", "transactionid");
             sql.execute("SELECT k FROM table_data.lock_events WHERE k=2 FOR UPDATE");
             assertTrue(request.get().get("message").asString().contains("새로고침"));
             c.rollback();
@@ -785,9 +785,9 @@ class PlatformTest extends DatabaseContract {
             var write =
                     pool.submit(
                             () -> user.api("PATCH", rows, patch(row, Map.of("value", "ok")), 200));
-            awaitBlocked("app_crud", "");
+            awaitBlocked("crud_user", "");
             var change = pool.submit(() -> admin.api("PUT", accountPath, revoke, 200));
-            awaitBlocked("app_meta_user", "advisory");
+            awaitBlocked("app_user", "advisory");
             c.commit();
             write.get();
             change.get();
@@ -848,7 +848,7 @@ class PlatformTest extends DatabaseContract {
             c.setAutoCommit(false);
             s.execute("LOCK TABLE table_data.excel_race IN ACCESS EXCLUSIVE MODE");
             var importing = pool.submit(() -> admin.send(upload, 200));
-            awaitBlocked("app_crud", "");
+            awaitBlocked("crud_user", "");
             var alter =
                     pool.submit(
                             () ->
@@ -861,7 +861,7 @@ class PlatformTest extends DatabaseContract {
                                                     "token",
                                                     preview.get("token").asString()),
                                             409));
-            awaitBlocked("app_meta_user", "advisory");
+            awaitBlocked("app_user", "advisory");
             c.commit();
             importing.get();
             alter.get();
@@ -888,7 +888,7 @@ class PlatformTest extends DatabaseContract {
                                             "/query",
                                             Map.of("sql", "SELECT * FROM join_schema_wait"),
                                             200));
-            awaitBlocked("app_query", "");
+            awaitBlocked("query_user", "");
             var alter =
                     pool.submit(
                             () ->
@@ -901,7 +901,7 @@ class PlatformTest extends DatabaseContract {
                                                     "token",
                                                     preview.get("token").asString()),
                                             200));
-            awaitBlocked("app_meta_user", "advisory");
+            awaitBlocked("app_user", "advisory");
             c.commit();
             assertEquals(1, read.get().get("columns").size());
             alter.get();

@@ -43,13 +43,16 @@
 
 ## 데이터베이스 구성
 
-설치 시 PostgreSQL 18 또는 MySQL 9.7 LTS를 선택함. 아래는 PostgreSQL 기본 구성임. MySQL은 기본적으로 등록 정보와 권한을 `app_policy`에 저장함. 외부 DB는 한 스키마에 모든 테이블을 구성할 수 있음. [DB 선택 및 MySQL 설치](docs/database/MYSQL.md)
+설치 시 PostgreSQL 18 또는 MySQL 9.7 LTS를 선택함. 두 DB 모두 용도에 따라 아래 네 영역으로 구분함. 외부 DB는 한 스키마에 모든 테이블을 구성할 수 있음. [DB 선택 및 MySQL 설치](docs/database/MYSQL.md)
 
 | 스키마 | 용도 |
 |---|---|
-| `table_data` | 업무 테이블, 테이블 목록, 조회 권한, 속성 매핑과 개별 행 권한 |
+| `table_data` | 사용자가 생성한 업무 테이블 |
+| `policy_data` | 테이블 등록 정보, 조회 권한, 속성 매핑, 개별 행 권한과 파일 등록 요청 |
 | `hr_data` | 로그인 계정, Role, 사용자 속성, EAI·IM 설정과 증분 기준 시각 |
 | `log_data` | 감사 이력, 수정 되돌리기와 일괄 수정 검증 정보. Flyway 사용 시 설치 이력도 저장 |
+
+스키마는 `용도_data`, DB 접속 계정은 `용도_user`로 구분함. 외부 DB에 설치할 때는 [DB 명명 규칙](docs/database/DB-NAMING.md)에 따라 회사에서 사용하는 이름을 지정할 수 있음
 
 ## 개발 환경
 
@@ -69,6 +72,10 @@ Linux AMD64와 ARM64용 폐쇄망 배포 파일을 제공함. 서버 CPU에 맞�
 | FULL | 애플리케이션과 PostgreSQL 또는 MySQL | 한 서버에 WAS와 DB를 함께 설치할 때 |
 | Application | 애플리케이션 | 같은 서버 또는 다른 서버에서 운영하는 DB에 연결할 때 |
 
+설치 방식을 선택하면 최상위에 `.env`와 `db.properties`가 생성됨. 기존 파일은 유지함. `.env`에서 웹 주소와 포트, 관리자 ID를 설정함
+
+FULL은 선택한 DB에 맞춰 `db.properties`를 자동으로 채움. 첫 기동 시 DB 계정과 시스템 테이블을 생성하므로 DB 설정을 따로 입력할 필요가 없음
+
 ### Application 설치
 
 [최초 기동](docs/installation/README.txt) 1단계에 따라 압축을 풀고 체크섬을 확인한 뒤 사용할 DB에 맞는 명령 하나를 실행함
@@ -81,22 +88,16 @@ python3 scripts/select-install.py postgres application
 python3 scripts/select-install.py mysql application
 ```
 
-아래는 시스템 테이블과 메인 관리자가 있는 [기존 DB에 연결](docs/installation/EXTERNAL-DB.txt)하는 예시임. `.env`에서 웹 주소와 포트를 확인하고 `db.properties`에 DB 접속 정보와 스키마·테이블 이름을 입력함. TLS 사용 시 [CA 인증서](docs/database/DB-TLS.txt)를 먼저 등록함
+`db.properties`에 DB 접속 정보와 스키마·테이블 이름을 입력함. TLS를 사용할 때는 [CA 인증서](docs/database/DB-TLS.txt)를 등록함
 
-```sh
-umask 077
-test -f db.properties || cp db.properties.example db.properties
-vi db.properties
-sh scripts/start.sh
-```
+* **[빈 DB에 처음 설치](docs/installation/NATIVE-DB.txt)** · 계정명과 객체 이름을 설정한 뒤 `python3 scripts/configure-db.py`를 실행함. DBA에게 `db-dba/`만 전달함. 설치가 끝나면 접속 비밀번호를 입력하고 `sh scripts/start.sh --initial-admin`으로 기동함
+* **[기존 DB에 연결](docs/installation/EXTERNAL-DB.txt)** · 기존 접속 정보와 비밀번호를 입력하고 `sh scripts/start.sh`로 기동함. 기존 메인 관리자 계정으로 로그인함
 
-기동 시 WAS가 DB 접속 정보를 암호화해 저장함. 기존 메인 관리자 계정으로 로그인함
-
-빈 DB에 처음 연결할 때는 [DBA가 설치 SQL을 실행하는 방법](docs/installation/NATIVE-DB.txt) 또는 [WAS에서 Flyway로 설치하는 방법](docs/installation/FLYWAY.txt)을 따름
+기동 시 WAS가 DB 접속 정보를 암호화해 저장함
 
 ## 관련 문서
 
-- [화면 사용법](docs/usage/USAGE.md) · [자산 3,000건과 담당 팀 조회 예제](example/README.md)
+- [화면 사용법](docs/usage/USAGE.md) · [테스트 데이터 3,000건과 JOIN 예제](example/README.md)
 - [문서 목록과 설치 안내](docs/README.md) · [최초 기동](docs/installation/README.txt) · [설치 점검표](docs/installation/CHECKLIST.txt)
 - [DBA용 테이블 정의서](docs/database/DB-TABLES.md) · [DB 명명 규칙](docs/database/DB-NAMING.md)
 - [네이티브 DB 최초 설치](docs/installation/NATIVE-DB.txt) · [기존 DB 연결](docs/installation/EXTERNAL-DB.txt)

@@ -9,7 +9,7 @@ import java.util.regex.Pattern;
 
 /** Physical database names selected at startup. Only expand application-owned SQL templates. */
 public record SchemaNames(String tables, String users, String logs, boolean mysql, Map<String, String> names) {
-    private static final Pattern MARKER = Pattern.compile("\\{(tables|users|logs)\\}(?:\\.([a-z_]+))?");
+    private static final Pattern MARKER = Pattern.compile("\\{(policies|users|logs)\\}(?:\\.([a-z_]+))?");
     private static final Set<String> REGISTRY = Set.of(
             "table_registry", "table_permissions", "row_permissions", "row_edit_grants",
             "attribute_mappings", "import_requests");
@@ -27,10 +27,9 @@ public record SchemaNames(String tables, String users, String logs, boolean mysq
         names = Map.copyOf(names);
         for (var entry : names.entrySet()) {
             // These grant targets go through the dialect's identifier quoting, never the SQL template.
-            if (!Set.of("app_crud", "app_query").contains(entry.getKey())) validate(entry.getValue());
+            if (!Set.of("crud_user", "query_user").contains(entry.getKey())) validate(entry.getValue());
         }
-        var schemas = mysql ? List.of(tables, users, logs, names.getOrDefault("app_policy", "app_policy"))
-                : List.of(tables, users, logs);
+        var schemas = List.of(tables, users, logs, names.getOrDefault("policy_data", "policy_data"));
         if (schemas.stream().distinct().count() != 1
                 && schemas.stream().map(n -> n.toLowerCase(Locale.ROOT)).distinct().count() != schemas.size())
             throw new IllegalArgumentException("Use one shared schema or distinct schema names");
@@ -41,7 +40,7 @@ public record SchemaNames(String tables, String users, String logs, boolean mysq
         }
         for (String schema : schemas) {
             validate(schema);
-            if (Set.of("app_meta", "managed_data", "information_schema",
+            if (Set.of("init_system_data", "init_table_data", "information_schema",
                     "public", "mysql", "performance_schema", "sys").contains(schema.toLowerCase(Locale.ROOT)))
                 throw new IllegalArgumentException("DB schema name");
         }
@@ -54,8 +53,12 @@ public record SchemaNames(String tables, String users, String logs, boolean mysq
             throw new IllegalArgumentException("Invalid database identifier");
     }
 
+    public String policies() {
+        return physical("policy_data");
+    }
+
     public boolean single() {
-        return tables.equals(users) && tables.equals(logs);
+        return tables.equals(users) && tables.equals(logs) && tables.equals(policies());
     }
 
     public boolean systemTable(String name) {
@@ -84,7 +87,7 @@ public record SchemaNames(String tables, String users, String logs, boolean mysq
     }
 
     public Map<String, String> placeholders() {
-        return Map.of("tables", tables, "users", users, "logs", logs);
+        return Map.of("tables", tables, "users", users, "logs", logs, "policies", policies());
     }
 
     private String quote(String identifier) {
@@ -95,7 +98,7 @@ public record SchemaNames(String tables, String users, String logs, boolean mysq
     public String sql(String template) {
         return MARKER.matcher(template).replaceAll(match -> {
             String schema = switch (match.group(1)) {
-                case "tables" -> mysql ? physical("app_policy") : tables;
+                case "policies" -> policies();
                 case "users" -> users;
                 default -> logs;
             };

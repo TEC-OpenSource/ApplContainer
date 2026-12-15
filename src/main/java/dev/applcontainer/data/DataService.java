@@ -312,7 +312,7 @@ public class DataService {
                                     try { claimed =
                                             crud.statement(
                                                             """
-                                                            INSERT INTO {tables}.import_requests(table_id,request_id,fingerprint,row_count)
+                                                            INSERT INTO {policies}.import_requests(table_id,request_id,fingerprint,row_count)
                                                             VALUES (?,?,?,?)
                                                             """ + (crud.names().mysql() ? "" : " ON CONFLICT DO NOTHING"))
                                                     .params(id, crud.names().uuid(requestId), hash, rows.size())
@@ -324,7 +324,7 @@ public class DataService {
                                     if (claimed == 0) {
                                         return crud.statement(
                                                         "SELECT row_count FROM"
-                                                                + " {tables}.import_requests WHERE"
+                                                                + " {policies}.import_requests WHERE"
                                                                 + " table_id=? AND request_id=? AND"
                                                                 + " fingerprint=?")
                                                 .params(id, crud.names().uuid(requestId), hash)

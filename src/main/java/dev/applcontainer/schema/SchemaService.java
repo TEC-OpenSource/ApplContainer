@@ -48,7 +48,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
         access.fence(true);
         // Existing registrations predate the undo triggers. Only touch the registered physical table.
         ddl.transaction(c -> {
-            var entries = ddl.statement("SELECT table_name,relation_id FROM {tables}.table_registry")
+            var entries = ddl.statement("SELECT table_name,relation_id FROM {policies}.table_registry")
                     .query((r, i) -> Map.entry(r.getString(1), r.getLong(2))).list();
             for (var entry : entries) {
                 String name = entry.getKey();
@@ -109,7 +109,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
                                         && dialect.relation(c, name) == relation
                                         && !ddl.statement(
                                                         "SELECT EXISTS(SELECT 1 FROM"
-                                                            + " {tables}.table_registry WHERE"
+                                                            + " {policies}.table_registry WHERE"
                                                             + " table_name=? AND relation_id=?)")
                                                 .params(name, relation)
                                                 .query(Boolean.class)
@@ -286,7 +286,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
                                                                         "SELECT"
                                                                             + " user_id,key_type,key_value"
                                                                             + " FROM"
-                                                                            + " {tables}.row_edit_grants"
+                                                                            + " {policies}.row_edit_grants"
                                                                             + " WHERE table_id=?"
                                                                             + " ORDER BY"
                                                                             + " user_id,key_type,key_value")
@@ -342,20 +342,20 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
                                                                 dialect, key, reset, false));
                                         if (clearGrants)
                                             ddl.statement(
-                                                            "DELETE FROM {tables}.row_edit_grants"
+                                                            "DELETE FROM {policies}.row_edit_grants"
                                                                 + " WHERE table_id=?")
                                                     .param(id)
                                                     .update();
                                         for (var m : invalid)
                                             ddl.statement(
                                                             """
-                                                            UPDATE {tables}.attribute_mappings SET active=false,updated_at=now()
+                                                            UPDATE {policies}.attribute_mappings SET active=false,updated_at=now()
                                                             WHERE table_id=? AND column_name=? AND attribute_key=?
                                                             """)
                                                     .params(id, m.column(), m.attribute())
                                                     .update();
                                         ddl.statement(
-                                                        "UPDATE {tables}.table_registry SET"
+                                                        "UPDATE {policies}.table_registry SET"
                                                             + " metadata_version=metadata_version+1"
                                                             + " WHERE id=?")
                                                 .param(id)

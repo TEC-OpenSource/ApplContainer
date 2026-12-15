@@ -12,10 +12,10 @@ import java.util.*;
 public class Audit {
     private final ObjectMapper json;
 
-    private final Store meta;
+    private final Store app;
 
-    public Audit(ObjectMapper json, Store meta) {
-        this.meta = meta;
+    public Audit(ObjectMapper json, Store app) {
+        this.app = app;
         this.json = json;
     }
 
@@ -72,13 +72,13 @@ public class Audit {
             try {
                 var separate =
                         new org.springframework.transaction.support.TransactionTemplate(
-                                meta.tx().getTransactionManager());
+                                app.tx().getTransactionManager());
                 separate.setPropagationBehavior(
                         org.springframework.transaction.TransactionDefinition
                                 .PROPAGATION_REQUIRES_NEW);
                 separate.executeWithoutResult(
                         tx ->
-                                meta.statement(
+                                app.statement(
                                                 """
                                                 INSERT INTO {logs}.audit_log(actor_id, table_id, target_name, operation, result,request_id,actor_role)
                                                 VALUES (?, ?, ?, ?, 'FAILURE',?,?)
@@ -88,7 +88,7 @@ public class Audit {
                                                 table,
                                                 tableName,
                                                 operation,
-                                                meta.names().uuid(EventContext.id()),
+                                                app.names().uuid(EventContext.id()),
                                                 EventContext.role())
                                         .update());
             } catch (org.springframework.dao.DataAccessException auditFailure) {

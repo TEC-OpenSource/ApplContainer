@@ -7,23 +7,27 @@ from pathlib import Path
 import subprocess
 import sys
 
-from credentials import atomic, INSTALL_MODES, ROOT
+from credentials import atomic, full_properties, INSTALL_MODES, ROOT
 
 
 def select(engine, role):
     if engine not in ('postgres', 'mysql') or role not in INSTALL_MODES:
         raise ValueError('Select FULL or Application for PostgreSQL or MySQL.')
-    directory = ROOT / 'profiles' / engine / role
+    directory = ROOT / 'compose' / engine
     manifest = (ROOT / 'IMAGES.txt').read_text().splitlines()
-    settings = (directory / '.env.example').read_bytes()
-    compose = (directory / 'compose.yaml').read_bytes()
+    settings = {
+        '.env': (ROOT / '.env.example').read_bytes(),
+        'db.properties': (full_properties(engine).encode('utf8') if role == 'full'
+                          else (ROOT / 'db.properties.example').read_bytes()),
+    }
+    compose = (directory / (role + '.yaml')).read_bytes()
     markers = {'deployment-engine': engine, 'deployment-target': role}
     for name, value in markers.items():
         path = ROOT / name
         if path.exists() and path.read_text().strip() != value:
-            raise ValueError('This directory already has another installation profile. Extract the archive in a new directory.')
-    if not (ROOT / 'deployment-engine').exists() and any((ROOT / name).exists() for name in ('.env','.keys','.vault','compose.yaml')):
-        raise ValueError('Select the profile in a fresh directory before copying existing settings.')
+            raise ValueError('This directory already has another installation mode. Extract the archive in a new directory.')
+    if not (ROOT / 'deployment-engine').exists() and any((ROOT / name).exists() for name in ('.keys','.vault','compose.yaml')):
+        raise ValueError('Select the installation mode in a fresh directory before copying existing settings.')
     required = ['application', engine] if role == 'full' else ['application']
     for name in required:
         repository = 'localhost/applcontainer' + ('' if name == 'application' else '-' + name)
@@ -37,15 +41,17 @@ def select(engine, role):
     for name, value in markers.items():
         atomic(ROOT / name,(value+'\n').encode(),0o644)
     atomic(ROOT / 'compose.yaml',compose,0o644)
-    atomic(ROOT / '.env.example',settings,0o644)
-    if not (ROOT / '.env').exists():
-        atomic(ROOT / '.env',settings)
-    for name in ('db-site', 'db-tls'):
-        directory = ROOT / name
-        if not directory.exists():
-            directory.mkdir()
-            directory.chmod(0o755)
-    print(f'{engine} / {role} 준비 완료. .env를 확인한 뒤 README.txt의 기동 절차를 따르세요.')
+    for name, content in settings.items():
+        if not (ROOT / name).exists():
+            atomic(ROOT / name, content)
+    tls = ROOT / 'db-tls'
+    if not tls.exists():
+        tls.mkdir()
+        tls.chmod(0o755)
+    if role == 'full':
+        print(f'{engine} / FULL 준비 완료. .env를 확인한 뒤 sh scripts/start.sh를 실행하세요.')
+    else:
+        print(f'{engine} / Application 준비 완료. .env와 db.properties를 확인한 뒤 README.txt를 따르세요.')
 
 
 if __name__ == '__main__':

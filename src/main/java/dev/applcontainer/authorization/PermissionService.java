@@ -34,7 +34,7 @@ public class PermissionService {
             List<RowGrant> rowGrants,
             long legacyAssignments) {}
 
-    private final Store meta;
+    private final Store app;
     private final Store ddl;
     private final DataRepository rows;
     private final Dialect dialect;
@@ -42,12 +42,12 @@ public class PermissionService {
     private final Audit audit;
     private final MetadataRepository metadata;
 
-    public PermissionService(Store meta, Store ddl, DataRepository rows, Dialect dialect,
+    public PermissionService(Store app, Store ddl, DataRepository rows, Dialect dialect,
             Access access, Audit audit, MetadataRepository metadata) {
         this.ddl = ddl;
         this.rows = rows;
         this.dialect = dialect;
-        this.meta = meta;
+        this.app = app;
         this.access = access;
         this.audit = audit;
         this.metadata = metadata;
@@ -58,13 +58,13 @@ public class PermissionService {
         actor.requireAdmin();
         var entry = access.entry(actor, id, false);
         return new Permissions(
-                meta.statement(
+                app.statement(
                                 "SELECT id,username,active,role FROM {users}.users ORDER BY"
                                         + " username")
                         .query((r, i) -> new UserItem(r.getLong(1), r.getString(2), r.getBoolean(3), r.getString(4)))
                         .list(),
-                meta.statement(
-                                "SELECT user_id FROM {tables}.table_permissions WHERE table_id=?"
+                app.statement(
+                                "SELECT user_id FROM {policies}.table_permissions WHERE table_id=?"
                                         + " ORDER BY user_id")
                         .param(id)
                         .query(Long.class)
@@ -72,21 +72,21 @@ public class PermissionService {
                 entry.publicRead(),
                 entry.editMode(),
                 access.mappings(id),
-                meta.statement(
+                app.statement(
                                 "SELECT DISTINCT attribute_key FROM {users}.user_attributes ORDER"
                                         + " BY attribute_key")
                         .query(String.class)
                         .list(),
                 rowGrants(id),
-                meta.statement("SELECT count(*) FROM {tables}.row_permissions WHERE table_id=?")
+                app.statement("SELECT count(*) FROM {policies}.row_permissions WHERE table_id=?")
                         .param(id)
                         .query(Long.class)
                         .single());
     }
 
     private List<RowGrant> rowGrants(long id) {
-        return meta.statement(
-                        "SELECT user_id,key_value FROM {tables}.row_edit_grants WHERE table_id=?"
+        return app.statement(
+                        "SELECT user_id,key_value FROM {policies}.row_edit_grants WHERE table_id=?"
                             + " ORDER BY user_id,key_value")
                 .param(id)
                 .query((r, i) -> new RowGrant(r.getLong(1), r.getString(2)))
@@ -103,10 +103,10 @@ public class PermissionService {
         if (change.key() == null) throw Problem.invalid("행의 기본 키를 입력하세요.");
         if (!remove) {
             boolean eligible =
-                    meta.statement(
+                    app.statement(
                                     """
                                     SELECT EXISTS(SELECT 1 FROM {users}.users u WHERE u.id=? AND u.active AND u.role='USER'
-                                      AND (? OR EXISTS (SELECT 1 FROM {tables}.table_permissions p WHERE p.table_id=? AND p.user_id=u.id)))
+                                      AND (? OR EXISTS (SELECT 1 FROM {policies}.table_permissions p WHERE p.table_id=? AND p.user_id=u.id)))
                                     """)
                             .params(change.userId(), entry.publicRead(), id)
                             .query(Boolean.class)
@@ -125,7 +125,7 @@ public class PermissionService {
                     if (remove) {
                         changed =
                                 ddl.statement(
-                                                "DELETE FROM {tables}.row_edit_grants WHERE"
+                                                "DELETE FROM {policies}.row_edit_grants WHERE"
                                                     + " table_id=? AND user_id=? AND key_type=? AND"
                                                     + " key_value=?")
                                         .params(id, change.userId(), Records.keyPrefix(pk), key)
@@ -134,7 +134,7 @@ public class PermissionService {
                         key = rows.locked(c, table, key).get(pk.name());
                         if (!dialect.mysql()) {
                             ddl.statement(
-                                            "SELECT {tables}.attach_row_grant_triggers(CAST(? AS"
+                                            "SELECT {policies}.attach_row_grant_triggers(CAST(? AS"
                                                     + " oid)::regclass)")
                                     .param(entry.relation())
                                     .query((r, i) -> true)
@@ -148,7 +148,7 @@ public class PermissionService {
                                 ddl.names()
                                                 .sql(
                                                         "INSERT INTO"
-                                                            + " {tables}.row_edit_grants(table_id,user_id,key_type,key_name,key_value,db_key)")
+                                                            + " {policies}.row_edit_grants(table_id,user_id,key_type,key_name,key_value,db_key)")
                                         + " SELECT ?,?,?,?,?,"
                                         + (dialect.mysql()
                                                 ? "CAST(" + column + " AS BINARY)"
@@ -160,7 +160,7 @@ public class PermissionService {
                                         + "=?"
                                         + (dialect.mysql()
                                                 ? " ON DUPLICATE KEY UPDATE"
-                                                        + " key_name=" + dialect.quote(meta.names().physical("row_edit_grants")) + ".key_name"
+                                                        + " key_name=" + dialect.quote(app.names().physical("row_edit_grants")) + ".key_name"
                                                 : " ON CONFLICT DO NOTHING");
                         changed =
                                 ddl.sql()
@@ -197,15 +197,15 @@ public class PermissionService {
         if (g.key() != null || entry.publicRead()) throw Problem.invalid("사용자별 조회 설정을 확인하세요.");
         String sql =
                 g.enabled()
-                        ? "INSERT INTO {tables}.table_permissions(table_id,user_id) VALUES (?,?)"
+                        ? "INSERT INTO {policies}.table_permissions(table_id,user_id) VALUES (?,?)"
                                 + (dialect.mysql()
                                         ? " ON DUPLICATE KEY UPDATE"
-                                              + " user_id=" + dialect.quote(meta.names().physical("table_permissions")) + ".user_id"
+                                              + " user_id=" + dialect.quote(app.names().physical("table_permissions")) + ".user_id"
                                         : " ON CONFLICT DO NOTHING")
-                        : "DELETE FROM {tables}.table_permissions WHERE table_id=? AND user_id=?";
-        meta.statement(sql).params(id, g.userId()).update();
+                        : "DELETE FROM {policies}.table_permissions WHERE table_id=? AND user_id=?";
+        app.statement(sql).params(id, g.userId()).update();
         audit.record(
-                meta,
+                app,
                 actor.id(),
                 id,
                 null,
@@ -219,11 +219,11 @@ public class PermissionService {
         var actor = access.actor();
         actor.requireAdmin();
         var entry = access.entry(actor, id, true);
-        meta.statement("UPDATE {tables}.table_registry SET public_read=? WHERE id=?")
+        app.statement("UPDATE {policies}.table_registry SET public_read=? WHERE id=?")
                 .params(enabled, id)
                 .update();
         audit.record(
-                meta,
+                app,
                 actor.id(),
                 id,
                 null,
@@ -242,9 +242,9 @@ public class PermissionService {
         if (change.mode() == null) throw Problem.invalid("수정·삭제 권한 방식을 선택하세요.");
         if (change.previous() != entry.editMode()) throw Problem.conflict();
         if (change.mode() == entry.editMode()) return;
-        meta.statement("UPDATE {tables}.table_registry SET edit_mode=? WHERE id=?")
+        app.statement("UPDATE {policies}.table_registry SET edit_mode=? WHERE id=?")
                 .params(change.mode().name(), id).update();
-        audit.record(meta, actor.id(), id, null, "EDIT_POLICY",
+        audit.record(app, actor.id(), id, null, "EDIT_POLICY",
                 Map.of("mode", entry.editMode()), Map.of("mode", change.mode()));
     }
 
@@ -262,8 +262,8 @@ public class PermissionService {
                                                 && x.column().equals(m.column()))
                         .findFirst();
         if (remove) {
-            meta.statement(
-                            "DELETE FROM {tables}.attribute_mappings WHERE table_id=? AND"
+            app.statement(
+                            "DELETE FROM {policies}.attribute_mappings WHERE table_id=? AND"
                                     + " attribute_key=? AND column_name=?")
                     .params(id, m.attribute(), m.column())
                     .update();
@@ -271,15 +271,15 @@ public class PermissionService {
             var table = metadata.inspect(entry.name());
             if (table.relation() != entry.relation()) throw Problem.conflict();
             if (!Access.Policy.compatible(table.column(m.column()))
-                    || !meta.statement(
+                    || !app.statement(
                                     "SELECT EXISTS(SELECT 1 FROM {users}.user_attributes WHERE"
                                             + " attribute_key=?)")
                             .param(m.attribute())
                             .query(Boolean.class)
                             .single()) throw Problem.invalid("텍스트 컬럼과 등록된 사용자 속성을 선택하세요.");
-            meta.statement(
+            app.statement(
                             """
-                            INSERT INTO {tables}.attribute_mappings(table_id,attribute_key,column_name,active) VALUES (?,?,?,?)
+                            INSERT INTO {policies}.attribute_mappings(table_id,attribute_key,column_name,active) VALUES (?,?,?,?)
                             """
                                     + (dialect.mysql()
                                             ? " ON DUPLICATE KEY UPDATE"
@@ -296,7 +296,7 @@ public class PermissionService {
                     .update();
         }
         audit.record(
-                meta,
+                app,
                 actor.id(),
                 id,
                 null,

@@ -1,52 +1,86 @@
-# 외부 DB의 실제 주소와 접속 계정입니다. 저장하면 주소와 계정명, 비밀번호가 @vault로 바뀝니다.
-# DB_PORT를 비우면 PostgreSQL은 5432, MySQL은 3306을 사용합니다.
-# PostgreSQL은 DB_NAME이 필요합니다. MySQL은 비워도 됩니다.
+# Application 설치용 DB 설정
+# 등호 오른쪽만 수정합니다. 비밀번호에 포함된 공백과 따옴표는 그대로 저장됩니다.
+
+# DB 접속 주소
+# 같은 서버에 설치한 DB도 컨테이너에서 접근할 수 있는 호스트 주소를 입력합니다.
+# 포트를 비우면 PostgreSQL은 5432, MySQL은 3306을 사용합니다.
 DB_HOST=
 DB_PORT=
+
+# 접속할 데이터베이스 이름
+# PostgreSQL은 필수입니다. MySQL은 비워도 됩니다.
 DB_NAME=
 
-# true는 서버 인증서와 호스트 이름을 검증합니다. false는 통신을 암호화하지 않습니다.
+# TLS 및 연결 풀
+# true는 서버 인증서를 검증합니다. false는 통신을 암호화하지 않습니다.
 DB_SSL_ENABLED=true
 DB_POOL_SIZE=8
 DB_CONNECTION_TIMEOUT_MS=10000
 
-# 비밀번호는 = 바로 뒤에 입력합니다. 공백과 따옴표도 값에 포함됩니다.
-META_USER=
-META_PASSWORD=
-CRUD_USER=
+# DB 접속 계정
+# DBA 전달용 SQL을 만들 때는 계정명만 필요합니다. WAS 기동 전에 비밀번호를 입력합니다.
+# Application은 아래 네 계정으로 접속합니다. 설치 전용 계정은 입력하지 않습니다.
+# 기동하거나 apply-file로 저장하면 주소, 포트, DB 이름, 계정명과 비밀번호가 @vault로 바뀝니다.
+
+# 로그인, 사용자·권한 관리 및 감사 이력 조회
+APP_USER=app_user
+APP_PASSWORD=
+
+# 업무 데이터 조회, 등록, 수정, 삭제 및 파일 등록
+CRUD_USER=crud_user
 CRUD_PASSWORD=
-QUERY_USER=
+
+# SQL Query 읽기 전용 조회
+QUERY_USER=query_user
 QUERY_PASSWORD=
-DDL_USER=
+
+# 업무 테이블 생성, 등록 및 구조 변경
+DDL_USER=ddl_user
 DDL_PASSWORD=
 
-# 권한을 부여할 역할이 접속 계정과 다를 때만 지정합니다.
+# 기존 DB에서 권한을 부여할 역할이 접속 계정과 다를 때만 지정합니다.
 # CRUD_ROLE=
 # QUERY_ROLE=
 
-# 스키마 또는 MySQL 데이터베이스. 등호 오른쪽만 변경합니다. app_policy는 MySQL 전용입니다.
-# 단일 스키마는 DB_SCHEMA에 실제 이름을 입력하고 아래 네 줄을 기본값으로 둡니다.
-# 여러 스키마를 사용하면 DB_SCHEMA를 비워 둡니다.
+# 스키마 이름 (MySQL은 데이터베이스 이름)
+# 한 개만 사용하면 DB_SCHEMA에 실제 이름을 입력하고 개별 스키마 이름은 기본값으로 둡니다.
+# 네 개를 사용하면 DB_SCHEMA를 비우고 각 스키마 이름을 지정합니다.
 DB_SCHEMA=
-table_data=table_data
-hr_data=hr_data
-log_data=log_data
-app_policy=app_policy
 
-# 시스템 테이블
+# 업무 테이블은 table_data에 생성합니다. 테이블 이름은 화면에서 지정합니다.
+table_data=table_data
+
+# 사용자 및 인증 설정
+hr_data=hr_data
+
+# 테이블 등록 및 접근 권한
+policy_data=policy_data
+
+# 감사 이력 및 시스템 설치 이력
+log_data=log_data
+
+# 테이블 이름 (hr_data 스키마, 사용자 관리)
 users=users
 user_attributes=user_attributes
 user_attribute_columns=user_attribute_columns
 eai_settings=eai_settings
 im_settings=im_settings
-policy_lock=policy_lock
+
+# 테이블 이름 (policy_data 스키마, 테이블 및 권한 관리)
 table_registry=table_registry
 table_permissions=table_permissions
 row_permissions=row_permissions
 row_edit_grants=row_edit_grants
 attribute_mappings=attribute_mappings
 import_requests=import_requests
+# MySQL에서만 사용합니다.
+policy_lock=policy_lock
+
+# 테이블 이름 (log_data 스키마, 감사 이력 및 수정 되돌리기)
 audit_log=audit_log
 update_undo=update_undo
 bulk_update_previews=bulk_update_previews
+
+# 테이블 이름 (log_data 스키마, 시스템 설치 이력)
+# Flyway를 사용하는 DB에만 있습니다. DBA 직접 설치 시 생성하지 않습니다.
 flyway_schema_history=flyway_schema_history

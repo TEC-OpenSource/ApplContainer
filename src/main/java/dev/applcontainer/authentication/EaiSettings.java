@@ -31,18 +31,18 @@ public class EaiSettings {
         }
     }
 
-    private final Store meta;
+    private final Store app;
     private final Access access;
     private final Audit audit;
 
-    public EaiSettings(Store meta, Access access, Audit audit) {
-        this.meta = meta;
+    public EaiSettings(Store app, Access access, Audit audit) {
+        this.app = app;
         this.access = access;
         this.audit = audit;
     }
 
     Config current() {
-        return meta.statement("SELECT revision,enabled,endpoint,system_id,login_id,logout_id"
+        return app.statement("SELECT revision,enabled,endpoint,system_id,login_id,logout_id"
                 + " FROM {users}.eai_settings WHERE id=1").query((r,i) -> new Config(r.getLong(1),r.getBoolean(2),
                 r.getString(3),r.getString(4),r.getString(5),r.getString(6))).single();
     }
@@ -57,9 +57,9 @@ public class EaiSettings {
         var actor = access.actor();
         actor.requireMainAdmin();
         next.validate();
-        if (meta.statement("UPDATE {users}.eai_settings SET revision=revision+1,enabled=?,endpoint=?,system_id=?,"
+        if (app.statement("UPDATE {users}.eai_settings SET revision=revision+1,enabled=?,endpoint=?,system_id=?,"
                 + "login_id=?,logout_id=? WHERE id=1 AND revision=?")
                 .params(next.enabled(), next.endpoint(), next.systemId(), next.loginId(), next.logoutId(), next.revision()).update() != 1) throw Problem.conflict();
-        audit.record(meta, actor.id(), null, null, "EAI_SETTINGS", null, Map.of("enabled", next.enabled()));
+        audit.record(app, actor.id(), null, null, "EAI_SETTINGS", null, Map.of("enabled", next.enabled()));
     }
 }

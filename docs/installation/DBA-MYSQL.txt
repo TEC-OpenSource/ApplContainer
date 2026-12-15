@@ -1,0 +1,34 @@
+ApplContainer | MySQL 최초 설치 (DBA)
+
+WAS 담당자가 전달한 SQL 세 개를 순서대로 실행합니다. Python이나 Podman은 필요하지 않습니다.
+기존 ApplContainer DB에는 실행하지 않습니다. 아래 dba는 DBA가 설정한 MySQL 로그인 경로입니다.
+
+1. 대상과 권한 확인
+
+   02-install.sql에서 데이터베이스 이름과 계정을 확인합니다. 기본 구성은 새 데이터베이스 네 개를 만듭니다.
+   단일 구성에서는 전용 빈 데이터베이스 하나를 사용합니다. 문자 집합은 utf8mb4, 정렬 규칙은
+   utf8mb4_0900_bin을 사용합니다. 대소문자 구분이 필요하면 SELECT @@lower_case_table_names 결과가 0인지 확인합니다.
+
+   02 실행 계정이 관리 함수와 트리거의 DEFINER가 됩니다. information_schema.innodb_tables 조회 권한과
+   바이너리 로그 환경의 함수·트리거 생성 정책을 확인합니다. 단일 구성에서는 appl_table_access의
+   DEFINER가 업무 테이블별 권한을 부여하고 회수할 수 있어야 합니다.
+
+2. 계정 준비
+
+     mysql --login-path=dba < 01-accounts.sql
+
+   01은 WAS 접속 계정만 만듭니다. 설치 전용 계정은 만들지 않습니다.
+   접속 계정이 모두 있으면 01을 생략합니다. 일부만 있다면 누락된 계정만 생성합니다.
+   01의 실행 결과에는 새 계정의 무작위 비밀번호가 한 번 표시됩니다. 출력을 로그로 남기지 않습니다.
+   사내 비밀 전달 절차에 따라 WAS 담당자에게 전달합니다.
+   기본 설정은 REQUIRE SSL입니다. 암호화하지 않는 구성이라면 REQUIRE NONE으로 생성됩니다.
+   WAS의 접속 대역만 허용하도록 방화벽과 계정별 호스트 범위를 확인합니다.
+
+3. 설치 및 확인
+
+     mysql --login-path=dba < 02-install.sql
+     mysql --login-path=dba < 03-check.sql
+
+   DDL은 중간에 커밋될 수 있습니다. 오류가 나면 멈추고 생성된 객체를 확인합니다.
+   --force로 진행하지 않습니다. 03에서 시스템 테이블 15개의 이름과 행 수를 확인하고 설치 결과를 알립니다.
+   업무 테이블은 사용자가 별도로 생성합니다.

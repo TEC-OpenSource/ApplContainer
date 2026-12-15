@@ -38,23 +38,23 @@ public class HistoryService {
     private static final String FROM = """
              FROM {logs}.audit_log h
              LEFT JOIN {users}.users u ON u.id=h.actor_id
-             LEFT JOIN {tables}.table_registry t ON t.id=h.table_id
+             LEFT JOIN {policies}.table_registry t ON t.id=h.table_id
             """;
-    private final Store meta;
+    private final Store app;
     private final Access access;
     private final ObjectMapper json;
 
-    public HistoryService(Store meta, Access access, ObjectMapper json) {
-        this.meta = meta;
+    public HistoryService(Store app, Access access, ObjectMapper json) {
+        this.app = app;
         this.access = access;
         this.json = json;
     }
 
     public List<String> tableNames() {
         access.actor().requireAdmin();
-        return meta.statement("""
+        return app.statement("""
                 SELECT DISTINCT COALESCE(h.target_name,t.table_name) AS name
-                FROM {logs}.audit_log h LEFT JOIN {tables}.table_registry t ON t.id=h.table_id
+                FROM {logs}.audit_log h LEFT JOIN {policies}.table_registry t ON t.id=h.table_id
                 WHERE COALESCE(h.target_name,t.table_name) IS NOT NULL ORDER BY name
                 """).query(String.class).list();
     }
@@ -89,19 +89,19 @@ public class HistoryService {
         }
         if (operationId != null) {
             sql.append(" AND h.operation_id=? AND h.table_id=?");
-            params.add(meta.names().uuid(operationId));
+            params.add(app.names().uuid(operationId));
             params.add(tableId);
         }
         sql.append(" ORDER BY h.id DESC LIMIT ?");
         params.add(limit + 1);
-        var rows = meta.statement(sql.toString()).params(params).query((r, i) -> event(r)).list();
+        var rows = app.statement(sql.toString()).params(params).query((r, i) -> event(r)).list();
         if (rows.size() <= limit) return new Page(rows, null);
         return new Page(rows.subList(0, limit), rows.get(limit - 1).id());
     }
 
     public Detail detail(long id) {
         access.actor().requireAdmin();
-        return meta.statement(COLUMNS + """
+        return app.statement(COLUMNS + """
                 ,h.before_value,h.after_value,
                 EXISTS(SELECT 1 FROM {logs}.audit_log other WHERE other.table_id=h.table_id
                        AND other.operation_id=h.operation_id AND other.id<>h.id) AS has_related

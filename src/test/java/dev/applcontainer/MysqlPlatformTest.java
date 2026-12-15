@@ -27,7 +27,7 @@ class MysqlPlatformTest extends DatabaseContract {
                 .withEnv("MYSQL_ROOT_PASSWORD", "test-root")
                 .withEnv("MYSQL_ROOT_HOST", "%")
                 .withEnv("DDL_PASSWORD", "test-ddl")
-                .withEnv("META_PASSWORD", "test-meta")
+                .withEnv("APP_PASSWORD", "test-app")
                 .withEnv("CRUD_PASSWORD", "test-crud")
                 .withEnv("QUERY_PASSWORD", "test-query")
                 .withEnv("MIGRATION_PASSWORD", "test-migration")
@@ -51,7 +51,7 @@ class MysqlPlatformTest extends DatabaseContract {
     @DynamicPropertySource
     static void settings(DynamicPropertyRegistry props) {
         props.add("DB_URL", () -> url(mysql));
-        for (var name : new String[] {"meta", "ddl", "crud", "query", "migration"})
+        for (var name : new String[] {"app", "ddl", "crud", "query", "migration"})
             props.add(name.toUpperCase() + "_PASSWORD", () -> "test-" + name);
     }
 
@@ -157,11 +157,11 @@ class MysqlPlatformTest extends DatabaseContract {
                 400);
         try (var c = DriverManager.getConnection(url(mysql), "root", "test-root");
                 var st = c.createStatement()) {
-            st.execute("REVOKE INSERT ON log_data.audit_log FROM app_ddl");
+            st.execute("REVOKE INSERT ON log_data.audit_log FROM ddl_user");
             try {
                 admin.api("POST", base + "/alter", apply, 400);
             } finally {
-                st.execute("GRANT INSERT ON log_data.audit_log TO app_ddl");
+                st.execute("GRANT INSERT ON log_data.audit_log TO ddl_user");
             }
         }
         assertEquals(
@@ -254,7 +254,7 @@ class MysqlPlatformTest extends DatabaseContract {
         var admin = new Browser("admin", "admin");
         try (var c = DriverManager.getConnection(url(mysql), "root", "test-root");
                 var st = c.createStatement()) {
-            st.execute("REVOKE INSERT ON log_data.audit_log FROM app_ddl");
+            st.execute("REVOKE INSERT ON log_data.audit_log FROM ddl_user");
             try {
                 admin.api(
                         "POST",
@@ -262,13 +262,13 @@ class MysqlPlatformTest extends DatabaseContract {
                         Map.of("sql", "CREATE TABLE failed_registration(id int PRIMARY KEY)"),
                         400);
             } finally {
-                st.execute("GRANT INSERT ON log_data.audit_log TO app_ddl");
+                st.execute("GRANT INSERT ON log_data.audit_log TO ddl_user");
             }
             for (var sql :
                     new String[] {
                         "SELECT count(*) FROM information_schema.tables WHERE"
                                 + " table_schema='table_data' AND table_name='failed_registration'",
-                        "SELECT count(*) FROM app_policy.table_registry WHERE"
+                        "SELECT count(*) FROM policy_data.table_registry WHERE"
                                 + " table_name='failed_registration'",
                         "SELECT count(*) FROM information_schema.table_privileges WHERE"
                                 + " table_schema='table_data' AND table_name='failed_registration'"
@@ -460,7 +460,7 @@ class MysqlPlatformTest extends DatabaseContract {
                 try (var r =
                         probe.executeQuery(
                                 "SELECT EXISTS(SELECT 1 FROM performance_schema.threads WHERE"
-                                        + " processlist_user='app_query' AND processlist_info LIKE"
+                                        + " processlist_user='query_user' AND processlist_info LIKE"
                                         + " '%CROSS JOIN%')")) {
                     r.next();
                     executing = r.getBoolean(1);
@@ -480,14 +480,14 @@ class MysqlPlatformTest extends DatabaseContract {
 
     @Test
     void databaseRolesAreSeparated() throws Exception {
-        try (var c = DriverManager.getConnection(url(mysql), "app_query", "test-query");
+        try (var c = DriverManager.getConnection(url(mysql), "query_user", "test-query");
                 var s = c.createStatement()) {
             assertThrows(SQLException.class, () -> s.executeQuery("SELECT * FROM hr_data.users"));
             assertThrows(
                     SQLException.class, () -> s.executeQuery("SELECT * FROM log_data.audit_log"));
             assertThrows(
                     SQLException.class,
-                    () -> s.executeQuery("SELECT * FROM app_policy.table_permissions"));
+                    () -> s.executeQuery("SELECT * FROM policy_data.table_permissions"));
             assertThrows(
                     SQLException.class,
                     () -> s.execute("CREATE TABLE table_data.forbidden(id int)"));

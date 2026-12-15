@@ -18,9 +18,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_MODES = ('full', 'application')
-LOGINS = {'META_USER': 'app_meta_user', 'CRUD_USER': 'app_crud', 'QUERY_USER': 'app_query',
-          'DDL_USER': 'app_ddl', 'MIGRATION_USER': 'app_migration'}
-APPLICATION = ('META_PASSWORD', 'CRUD_PASSWORD', 'QUERY_PASSWORD', 'DDL_PASSWORD', 'MIGRATION_PASSWORD')
+LOGINS = {'APP_USER': 'app_user', 'CRUD_USER': 'crud_user', 'QUERY_USER': 'query_user',
+          'DDL_USER': 'ddl_user', 'MIGRATION_USER': 'migration_user'}
+ACCOUNT_USES = {
+    'APP_USER': '로그인, 사용자·권한 관리 및 감사 이력 조회',
+    'CRUD_USER': '업무 데이터 조회, 등록, 수정, 삭제 및 파일 등록',
+    'QUERY_USER': 'SQL Query 읽기 전용 조회',
+    'DDL_USER': '업무 테이블 생성, 등록 및 구조 변경',
+    'MIGRATION_USER': 'Flyway 시스템 테이블 설치 및 구조 변경',
+}
+APPLICATION = ('APP_PASSWORD', 'CRUD_PASSWORD', 'QUERY_PASSWORD', 'DDL_PASSWORD', 'MIGRATION_PASSWORD')
 GROUPS = {'application': APPLICATION, 'postgres': ('POSTGRES_PASSWORD', *APPLICATION),
           'mysql': ('MYSQL_ROOT_PASSWORD', *APPLICATION)}
 ROLE_FIELDS = {key.replace('_USER', '_ROLE') for key in LOGINS}
@@ -189,9 +196,12 @@ def remove_was_settings(verified):
 
 def initialize(image,groups,upgrade,project,engine):
     volume = project + ('_mysql_database' if 'mysql' in groups else '_database')
-    if ('postgres' in groups or 'mysql' in groups) and not upgrade and subprocess.run(
-            ['podman','volume','exists',volume]).returncode == 0:
-        raise ValueError('Existing database volume. Check the project name and original installation settings.')
+    if ('postgres' in groups or 'mysql' in groups) and not upgrade:
+        status = subprocess.run(['podman','volume','exists',volume]).returncode
+        if status == 0:
+            raise ValueError('Existing database volume. Check the project name and original installation settings.')
+        if status != 1 or any((VAULT/group/'secrets.cms').exists() for group in groups):
+            raise ValueError('Cannot confirm a fresh installation. Check Podman, the database volume and .vault.')
     supplied=read_settings()
     values = {}
     if 'application' in groups:
@@ -269,35 +279,94 @@ def read_vault(image, group):
     return values
 
 
-SCHEMAS = ('table_data', 'hr_data', 'log_data', 'app_policy')
+SCHEMAS = ('table_data', 'hr_data', 'log_data', 'policy_data')
 
 
 def schema_mapping(engine, supplied):
     mapping = supplied.copy()
     single = mapping.pop('DB_SCHEMA', '')
-    active = SCHEMAS if engine == 'mysql' else SCHEMAS[:3]
     if single:
-        for key in active:
+        for key in SCHEMAS:
             if mapping.get(key, key) not in (key, single):
                 raise ValueError('Conflicting DB_SCHEMA and ' + key)
             mapping[key] = single
-    unique = {mapping.get(key, key).lower() for key in active}
-    if len(unique) != len(active) and len({mapping.get(key, key) for key in active}) != 1:
+    unique = {mapping.get(key, key).lower() for key in SCHEMAS}
+    if len(unique) != len(SCHEMAS) and len({mapping.get(key, key) for key in SCHEMAS}) != 1:
         raise ValueError('Use one shared schema or distinct schema names')
     return mapping
 
 
+def full_properties(engine):
+    postgres = engine == 'postgres'
+    template = (ROOT / 'db.properties.example').read_text(encoding='utf8')
+    _, marker, tables = template.partition('DB_SCHEMA=\n')
+    if not marker:
+        raise ValueError('Check DB_SCHEMA in db.properties.example')
+    accounts = '\n\n'.join(f'# {ACCOUNT_USES[key]}\n{key}=@vault\n{key.replace("_USER", "_PASSWORD")}=@vault'
+                             for key in LOGINS)
+    return f"""# FULL 설치용 DB 설정
+# 연결 풀만 변경할 수 있습니다. 나머지 항목은 설치 시 자동으로 설정됩니다.
+
+# DB 접속 주소 (컨테이너 내부)
+DB_HOST={engine}
+DB_PORT={5432 if postgres else 3306}
+
+# 접속할 데이터베이스 이름 (MySQL은 기본 DB를 지정하지 않습니다.)
+DB_NAME={'applcontainer' if postgres else ''}
+
+# JDBC 연결 모드
+DB_SSL_MODE={'prefer' if postgres else 'REQUIRED'}
+
+# 연결 풀
+DB_POOL_SIZE=8
+DB_CONNECTION_TIMEOUT_MS=10000
+
+# DB 접속 계정 (최초 기동 시 생성하고 암호화합니다.)
+{accounts}
+
+# 스키마 이름 (기본 구성은 네 개로 분리합니다.)
+DB_SCHEMA=
+{tables}"""
+
+
+def check_full_properties(engine):
+    path = ROOT / 'db.properties'
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('FULL 설치 방식으로 다시 선택해 db.properties를 생성하세요.')
+    expected = dict(line.split('=', 1) for line in full_properties(engine).splitlines()
+                    if line and not line.startswith('#'))
+    for number, line in enumerate(path.read_text(encoding='utf8').splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        key, sep, value = line.partition('=')
+        if not sep or key not in expected:
+            raise ValueError(f'Check db.properties line {number}')
+        default = expected.pop(key)
+        if key in POOL_FIELDS:
+            connection_option(key, value)
+        elif value != default:
+            raise ValueError(f'FULL 설치에서 {key} 항목은 자동으로 설정됩니다. 기본값을 확인하세요.')
+    if expected:
+        raise ValueError('Missing setting in db.properties: ' + next(iter(expected)))
+
+
+def default_names():
+    defaults = {key: key for key in LOGINS.values()}
+    template = ROOT / 'db.properties.example'
+    for line in template.read_text(encoding='utf8').splitlines():
+        key, sep, value = line.partition('=')
+        if sep and re.fullmatch('[a-z_]+', key):
+            defaults[key] = value
+    return defaults
+
+
 def native_mapping(engine, mapping):
     mapping = schema_mapping(engine, mapping)
-    defaults = {}
-    for line in (ROOT/'db-names.properties.example').read_text().splitlines():
-        key, sep, value = line.partition('=')
-        if sep and not key.startswith('#') and key != 'DB_SCHEMA' and key not in LOGINS.values():
-            defaults[key] = value
+    defaults = {k: v for k, v in default_names().items() if k not in LOGINS.values()}
     if mapping.keys() - defaults.keys():
         raise ValueError('Unknown mapping in db.properties')
     names = {**defaults, **mapping}
-    reserved = {'app_meta', 'managed_data', 'information_schema', 'public', 'mysql', 'sys', 'performance_schema'}
+    reserved = {'init_system_data', 'init_table_data', 'information_schema', 'public', 'mysql', 'sys', 'performance_schema'}
     for key, name in names.items():
         if (not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,62}', name)
                 or name.lower().startswith(('pg_', 'appl_work_', 'appl_saved_'))
@@ -560,8 +629,12 @@ def main():
         raise ValueError('--engine is for an external DB from a source checkout')
     engine = engine_file.read_text().strip() if engine_file.exists() else (args.engine or 'postgres')
     if engine not in ('mysql','postgres'):
-        raise ValueError('Select an installation profile first')
+        raise ValueError('Select FULL or Application first')
     groups = ['application'] if target == 'application' or args.external else ['application', engine]
+    if marker.exists() and target == 'full' and args.action in ('init', 'check'):
+        check_full_properties(engine)
+    if marker.exists() and target == 'application' and args.action in ('init', 'connection'):
+        raise ValueError('Application은 db.properties를 수정한 뒤 sh scripts/start.sh를 실행하세요.')
     if args.action == 'apply-file' and groups != ['application']:
         raise ValueError('db.properties is for an external DB on the WAS host')
     if args.action in ('was-accounts', 'update-was-account'):

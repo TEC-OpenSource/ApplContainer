@@ -6,7 +6,7 @@ services:
     environment:
       POSTGRES_DB: ${DB_NAME:-applcontainer}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in db.properties}
-      META_PASSWORD: ${META_PASSWORD:?Set META_PASSWORD in db.properties}
+      APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in db.properties}
       CRUD_PASSWORD: ${CRUD_PASSWORD:?Set CRUD_PASSWORD in db.properties}
       QUERY_PASSWORD: ${QUERY_PASSWORD:?Set QUERY_PASSWORD in db.properties}
       DDL_PASSWORD: ${DDL_PASSWORD:?Set DDL_PASSWORD in db.properties}
@@ -24,7 +24,7 @@ services:
       start_period: 10s
 
   application:
-    image: localhost/applcontainer:1.2.0
+    image: localhost/applcontainer:1.3.0
     build:
       context: .
       dockerfile: Containerfile
@@ -35,7 +35,7 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: prototype
       DB_URL: jdbc:postgresql://${DB_HOST:-postgres}:${DB_PORT:-5432}/${DB_NAME:-applcontainer}?sslmode=${DB_SSLMODE:-prefer}&sslrootcert=${DB_SSL_ROOT_CERT:-/etc/appl-tls/ca.pem}
-      META_PASSWORD: ${META_PASSWORD:?Set META_PASSWORD in db.properties}
+      APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in db.properties}
       CRUD_PASSWORD: ${CRUD_PASSWORD:?Set CRUD_PASSWORD in db.properties}
       QUERY_PASSWORD: ${QUERY_PASSWORD:?Set QUERY_PASSWORD in db.properties}
       DDL_PASSWORD: ${DDL_PASSWORD:?Set DDL_PASSWORD in db.properties}

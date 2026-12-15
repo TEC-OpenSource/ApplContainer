@@ -18,7 +18,7 @@ PostgreSQL을 다른 PostgreSQL 서버로 옮기는 절차입니다. DB 주소�
    결과가 0행이면 등록된 테이블의 OID가 일치합니다. 등록된 총 테이블 수도 원본과 대조합니다.
 
      SELECT r.table_name, r.relation_id, c.oid AS actual_id
-     FROM table_data.table_registry r
+     FROM policy_data.table_registry r
      LEFT JOIN pg_namespace n ON n.nspname = r.schema_name
      LEFT JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = r.table_name AND c.relkind = 'r'
      WHERE r.relation_id IS DISTINCT FROM c.oid::bigint;
@@ -30,10 +30,9 @@ PostgreSQL을 다른 PostgreSQL 서버로 옮기는 절차입니다. DB 주소�
    아래 예시에서 POSTGRES_DB는 대상 DB 이름입니다. 이 작업은 등록된 모든 테이블의 메타데이터 버전도 올립니다.
 
      export POSTGRES_DB=applcontainer
-     psql -X -d "$POSTGRES_DB" -v table_schema=table_data -f db/upgrade/rebind.sql
+     psql -X -d "$POSTGRES_DB" -v policy_schema=policy_data -f db/upgrade/rebind.sql
 
-   기본 스크립트는 table_registry와 app_ddl을 사용합니다. 업무 스키마만 바꿨다면 table_schema를 바꿉니다.
-   Flyway용 회사 이름 설정이 있다면 DBA가 보관한 db-dba/dba/rebind.sql을 대신 사용합니다.
+   기본 스크립트는 table_registry와 ddl_user을 사용합니다. 등록 정보 스키마를 바꿨다면 policy_schema에 실제 이름을 지정합니다.
    네이티브 설치 SQL 세 파일에는 rebind.sql이 없습니다. 테이블명이나 소유자가 기본값과 다르면
    DBA가 원본 스크립트의 참조와 소유자 검사를 실제 환경에 맞춰 검토한 뒤 적용합니다.
    재연결 후 위 조회가 0행인지 다시 확인합니다.
@@ -44,20 +43,12 @@ PostgreSQL을 다른 PostgreSQL 서버로 옮기는 절차입니다. DB 주소�
    기존 Application 설치는 docs/operations/OPERATIONS.txt 3단계에 따라 주소를 변경하고 WAS를 시작합니다.
    db.properties를 쓰는 새 WAS는 docs/installation/EXTERNAL-DB.txt로 연결합니다. 기존 메인 관리자를 그대로 사용합니다.
 
-   Flyway를 계속 사용하는 새 WAS는 README.txt 1단계 후 아래 순서로 진행합니다.
-   application 선택 후 기존 db-site/ 설정과 CA를 배치합니다. 기존 계정과 비밀번호를 사용합니다.
-
-     python3 scripts/select-install.py postgres application
-     python3 scripts/credentials.py upgrade
-     python3 scripts/credentials.py connection
-     sh scripts/start.sh
-
    별도 로그인에 기존 역할을 부여한다면 DBA가 접속 후 사용할 역할과 소유자를 확인합니다.
-   예를 들어 deploy_ddl이 applcontainer DB에서 app_ddl 역할로 작업해야 하는 경우입니다.
+   예를 들어 deploy_ddl이 applcontainer DB에서 ddl_user 역할로 작업해야 하는 경우입니다.
 
-     GRANT app_ddl TO deploy_ddl;
+     GRANT ddl_user TO deploy_ddl;
      GRANT CONNECT ON DATABASE applcontainer TO deploy_ddl;
-     ALTER ROLE deploy_ddl IN DATABASE applcontainer SET role TO 'app_ddl';
+     ALTER ROLE deploy_ddl IN DATABASE applcontainer SET role TO 'ddl_user';
 
 4. 서비스 전환
 

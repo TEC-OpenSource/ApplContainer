@@ -43,7 +43,7 @@ public class Migrations implements FlywayMigrationStrategy {
             try {
                 String history = "\"" + schemas.physical("flyway_schema_history") + "\"";
                 boolean moved = exists(c, "\"" + schemas.logs() + "\"." + history);
-                if (moved && exists(c, "app_meta." + history))
+                if (moved && exists(c, "init_system_data." + history))
                     throw new IllegalStateException("Two migration histories found");
                 if (moved) {
                     Flyway.configure()
@@ -58,9 +58,9 @@ public class Migrations implements FlywayMigrationStrategy {
                     try {
                         sql.execute(
                                 schemas.sql(
-                                        "ALTER TABLE app_meta." + history + " SET SCHEMA"
+                                        "ALTER TABLE init_system_data." + history + " SET SCHEMA"
                                                 + " {logs}"));
-                        sql.execute("DROP SCHEMA app_meta RESTRICT");
+                        sql.execute("DROP SCHEMA init_system_data RESTRICT");
                         c.commit();
                     } catch (SQLException failure) {
                         c.rollback();

@@ -18,7 +18,7 @@ class InstallationDatabaseTest(unittest.TestCase):
                 output = Path(tmp) / 'db-site'
                 output.mkdir()
                 for _ in range(2):
-                    install['configure'](engine, ROOT / 'db-names.properties.example', output, 'application')
+                    install['configure'](engine, ROOT / 'db.properties.example', output, 'application')
                 for source in (ROOT / 'src/main/resources/db/migration' / dialect).glob('V*.sql'):
                     text = (output / 'templates' / source.name).read_text()
                     for key, value in install['LOGINS'].items():
@@ -29,22 +29,22 @@ class InstallationDatabaseTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             config = base / 'names'
-            config.write_text('app_ddl=company_ddl\nusers=employees\ntable_registry=company_registry\n')
+            config.write_text('ddl_user=company_ddl\nusers=employees\ntable_registry=company_registry\n')
             output = base / 'site'
             install['configure']('postgres', config, output, 'application')
             migration = (output / 'templates/V3__users_and_policies.sql').read_text()
-            self.assertIn('ALTER TABLE app_meta."employees" SET SCHEMA "${users}"', migration)
+            self.assertIn('ALTER TABLE init_system_data."employees" SET SCHEMA "${users}"', migration)
             self.assertFalse(any('company_ddl' in f.read_text() for f in output.rglob('*') if f.is_file()))
             install['configure']('postgres', config, base / 'database', 'dba')
             rebind = (base / 'database/dba/rebind.sql').read_text()
-            self.assertIn(':"table_schema"."company_registry"', rebind)
+            self.assertIn(':"policy_schema"."company_registry"', rebind)
             self.assertIn("'company_ddl'::regrole", rebind)
             config.write_text('users=other_users\n')
             with self.assertRaises(ValueError):
                 install['configure']('postgres', config, output, 'application')
 
     def test_invalid_configuration_leaves_no_files(self):
-        for entry in ('app_crud=app_ddl', 'unknown=name', 'app_query=pg_admin', 'users=bad.name'):
+        for entry in ('crud_user=ddl_user', 'unknown=name', 'query_user=pg_admin', 'users=bad.name'):
             with self.subTest(entry=entry), tempfile.TemporaryDirectory() as tmp:
                 config = Path(tmp) / 'names'
                 config.write_text(entry)
@@ -67,7 +67,7 @@ class WasCredentialTest(unittest.TestCase):
             with self.subTest(engine=engine), tempfile.TemporaryDirectory() as tmp:
                 base = Path(tmp)
                 names = {role: 'corp_login_' + str(i) for i, role in enumerate(install['ROLES'])}
-                config = base / 'db-names.properties'
+                config = base / 'db.properties'
                 config.write_text(''.join(f'{role}={name}\n' for role, name in names.items()))
                 output = base / 'db-site'
                 install['configure'](engine, config, output, 'application')
@@ -76,6 +76,18 @@ class WasCredentialTest(unittest.TestCase):
                         self.assertFalse(any(name in file.read_text() for name in names.values()))
                 self.assertFalse((output / 'init').exists())
                 self.assertFalse((output / 'dba').exists())
+
+    def test_full_init_requires_a_confirmed_empty_project(self):
+        import credentials
+        from unittest.mock import patch
+        for engine in ('mysql', 'postgres'):
+            for status in (0, 125):
+                with self.subTest(engine=engine, status=status), patch('subprocess.run') as run, \
+                        patch.object(credentials, 'prepare_key') as prepare:
+                    run.return_value.returncode = status
+                    with self.assertRaises(ValueError):
+                        credentials.initialize('image', ['application', engine], False, 'test', engine)
+                    prepare.assert_not_called()
 
     def test_legacy_password_vault_converts_in_one_run_and_remains_valid(self):
         from unittest.mock import patch
@@ -142,11 +154,11 @@ class WasCredentialTest(unittest.TestCase):
 
     def test_existing_login_is_a_jdbc_value(self):
         import credentials
-        values = dict(credentials.LOGINS, META_USER='Service.Metadata', DDL_USER='DB-Writer')
+        values = dict(credentials.LOGINS, APP_USER='Service.App', DDL_USER='DB-Writer')
         for engine in ('postgres', 'mysql'):
             credentials.check_names(values, engine)
             with self.assertRaises(ValueError):
-                credentials.check_names(dict(values, META_USER='bad\nname'), engine)
+                credentials.check_names(dict(values, APP_USER='bad\nname'), engine)
 
 
 class WasAccountUpdateTest(unittest.TestCase):
@@ -154,7 +166,7 @@ class WasAccountUpdateTest(unittest.TestCase):
         import credentials
         self.current = {**credentials.LOGINS, **dict.fromkeys(credentials.APPLICATION, 'current-password')}
 
-    def update(self, inputs, current=None, actions=('저장',), test_only=False, failure=None):
+    def update(self, inputs, current=None, actions=('저장',), test_only=False, failure=None, account='query'):
         import credentials
         from unittest.mock import patch
         with patch.object(sys.stdin, 'isatty', return_value=True), \
@@ -163,12 +175,12 @@ class WasAccountUpdateTest(unittest.TestCase):
                 patch.object(credentials, 'test_was_login', side_effect=failure) as probe, \
                 patch.object(credentials, 'seal') as seal:
             self.probe, self.seal = probe, seal
-            credentials.update_was_account('image', 'postgres', 'query', current or self.current, 'installation', test_only)
+            credentials.update_was_account('image', 'postgres', account, current or self.current, 'installation', test_only)
             return seal.call_args.args[-1] if seal.called else None
 
     def test_probe_only_never_prompts_to_save(self):
         self.assertIsNone(self.update(['', 'candidate', 'candidate'], actions=(), test_only=True))
-        self.probe.assert_called_once_with('image', 'postgres', 'installation', 'app_query', 'candidate', b'')
+        self.probe.assert_called_once_with('image', 'postgres', 'installation', 'query_user', 'candidate', b'')
 
     def test_probe_failure_or_declined_save_preserves_vault(self):
         with self.assertRaisesRegex(ValueError, 'connection failed'):
@@ -183,7 +195,12 @@ class WasAccountUpdateTest(unittest.TestCase):
     def test_save_exact_tested_candidate(self):
         result = self.update(['reader_new', 'candidate', 'candidate'], actions=('', '저장'))
         self.probe.assert_called_once_with('image', 'postgres', 'installation', 'reader_new', 'candidate', b'')
-        self.assertEqual(result, dict(self.current, QUERY_ROLE='app_query', QUERY_USER='reader_new', QUERY_PASSWORD='candidate'))
+        self.assertEqual(result, dict(self.current, QUERY_ROLE='query_user', QUERY_USER='reader_new', QUERY_PASSWORD='candidate'))
+
+    def test_app_login_preserves_grant_target(self):
+        result = self.update(['service_new', 'candidate', 'candidate'], actions=('', '저장'), account='app')
+        self.probe.assert_called_once_with('image', 'postgres', 'installation', 'service_new', 'candidate', b'')
+        self.assertEqual(result, dict(self.current, APP_ROLE='app_user', APP_USER='service_new', APP_PASSWORD='candidate'))
 
     def test_password_only(self):
         self.assertEqual(self.update(['', 'new', 'new']), dict(self.current, QUERY_PASSWORD='new'))
@@ -200,19 +217,19 @@ class WasAccountUpdateTest(unittest.TestCase):
 
     def test_login_changes_preserve_original_database_role(self):
         first = self.update(['reader_next', ''])
-        self.assertEqual(first, dict(self.current, QUERY_USER='reader_next', QUERY_ROLE='app_query'))
+        self.assertEqual(first, dict(self.current, QUERY_USER='reader_next', QUERY_ROLE='query_user'))
         second = self.update(['reader_final', 'secret', 'secret'], first)
         self.assertEqual(second, dict(first, QUERY_USER='reader_final', QUERY_PASSWORD='secret'))
 
     def test_skipped_fields_and_failed_input_do_not_save(self):
         self.assertIsNone(self.update(['', '']))
-        self.assertIsNone(self.update(['app_query', 'current-password']))
-        for inputs in (['app_crud'], ['', 'new', 'different']):
+        self.assertIsNone(self.update(['query_user', 'current-password']))
+        for inputs in (['crud_user'], ['', 'new', 'different']):
             with self.assertRaises(ValueError):
                 self.update(inputs)
         with self.assertRaises(KeyboardInterrupt):
             self.update(['reader_new', KeyboardInterrupt()])
-        self.assertEqual(self.current['QUERY_USER'], 'app_query')
+        self.assertEqual(self.current['QUERY_USER'], 'query_user')
 
     def test_probe_rejects_another_installation_before_sending_credentials(self):
         import credentials
@@ -253,9 +270,9 @@ class ExistingDatabaseTest(unittest.TestCase):
         import credentials
         for file in ('.env.example', '.env.mysql.example', 'deploy/application/.env.example'):
             settings = (ROOT / file).read_text()
-            self.assertNotRegex(settings, r'(?m)^(DB_|MYSQL_|POSTGRES_|(?:META|QUERY|DDL|CRUD|MIGRATION)_(?:USER|PASSWORD))')
+            self.assertNotRegex(settings, r'(?m)^(DB_|MYSQL_|POSTGRES_|(?:APP|QUERY|DDL|CRUD|MIGRATION)_(?:USER|PASSWORD))')
         template = (ROOT / 'db.properties.example').read_text()
-        mappings = install['properties'](ROOT / 'db-names.properties.example')
+        mappings = install['default_names']()
         for key in mappings.keys() - install['ROLES'] - {'flyway_schema_history'}:
             self.assertIn(f'\n{key}={key}\n', template)
         for engine, port, tls in [('mysql', '3306', 'VERIFY_IDENTITY'), ('postgres', '5432', 'verify-full')]:
@@ -307,25 +324,25 @@ class ExistingDatabaseTest(unittest.TestCase):
         import credentials
         for engine in ('postgres', 'mysql'):
             with self.subTest(engine=engine):
-                source = self.config + 'users=app_meta\nDB_HOST=corp.example\nDB_NAME=corp\n'
+                source = self.config + 'users=corp_users\nDB_HOST=corp.example\nDB_NAME=corp\n'
                 values, cleaned = credentials.native_values(source, engine, {})
                 self.assertEqual(10, cleaned.count('=@vault'))
-                self.assertIn('users=app_meta', cleaned)
+                self.assertIn('users=corp_users', cleaned)
                 self.assertNotIn('corp.example', cleaned)
-                self.assertNotIn('app_query', cleaned)
+                self.assertNotIn('query_user', cleaned)
                 self.assertNotIn('MIGRATION_PASSWORD', values)
-                self.assertEqual(values['META_PASSWORD'], 'p #$:=${text}')
-                self.assertIn('appl.db.names[users]=app_meta', values[credentials.NATIVE_SETTINGS])
+                self.assertEqual(values['APP_PASSWORD'], 'p #$:=${text}')
+                self.assertIn('appl.db.names[users]=corp_users', values[credentials.NATIVE_SETTINGS])
                 self.assertIn('spring.flyway.enabled=false', values[credentials.NATIVE_SETTINGS])
                 self.assertEqual(credentials.native_values(cleaned, engine, values), (values, cleaned))
-                changed = cleaned.replace('META_PASSWORD=@vault', 'META_PASSWORD=changed')
+                changed = cleaned.replace('APP_PASSWORD=@vault', 'APP_PASSWORD=changed')
                 self.assertEqual(credentials.native_values(changed, engine, values),
-                                 (dict(values, META_PASSWORD='changed'), cleaned))
+                                 (dict(values, APP_PASSWORD='changed'), cleaned))
 
     def test_shared_logins_use_one_password_and_can_rotate_from_one_field(self):
         import credentials
-        config = ('META_USER=test_app\nCRUD_USER=test_app\nQUERY_USER=test_app\nDDL_USER=test_app\n'
-                  'META_PASSWORD=first\nCRUD_PASSWORD=\nQUERY_PASSWORD=\nDDL_PASSWORD=\n')
+        config = ('APP_USER=test_app\nCRUD_USER=test_app\nQUERY_USER=test_app\nDDL_USER=test_app\n'
+                  'APP_PASSWORD=first\nCRUD_PASSWORD=\nQUERY_PASSWORD=\nDDL_PASSWORD=\n')
         for engine in ('postgres', 'mysql'):
             with self.subTest(engine=engine):
                 values, cleaned = credentials.native_values(config, engine, {})
@@ -341,13 +358,13 @@ class ExistingDatabaseTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Missing DB password'):
                     credentials.native_values(config.replace('=first', '='), engine, {})
                 with self.assertRaises(ValueError):
-                    credentials.check_names(dict(credentials.LOGINS, CRUD_USER='app_query'), engine)
+                    credentials.check_names(dict(credentials.LOGINS, CRUD_USER='query_user'), engine)
 
     def test_shared_schema_applies_to_the_was_and_saved_settings(self):
         import credentials
         for engine in ('postgres', 'mysql'):
             with self.subTest(engine=engine):
-                active = credentials.SCHEMAS if engine == 'mysql' else credentials.SCHEMAS[:3]
+                active = credentials.SCHEMAS
                 names = 'users=TABLE\ntable_registry=App_Registry\n'
                 defaults = ''.join(f'{key}={key}\n' for key in active)
                 source = self.config + 'DB_SCHEMA=TEST\n' + defaults + names
@@ -367,6 +384,7 @@ class ExistingDatabaseTest(unittest.TestCase):
         import credentials
         for engine in ('postgres', 'mysql'):
             for names in ('DB_SCHEMA=TEST\nhr_data=Other', 'DB_SCHEMA=PG_Test', 'DB_SCHEMA=PUBLIC',
+                          'DB_SCHEMA=init_system_data', 'policy_data=init_table_data',
                           'DB_SCHEMA=Bad.Name', 'table_data=X\nhr_data=x', 'hr_data=X\nlog_data=X',
                           'users=Audit_Log', 'users=APPL_WORK_temp', 'users=FLYWAY_SCHEMA_HISTORY'):
                 with self.subTest(engine=engine, names=names), self.assertRaises(ValueError):
@@ -375,7 +393,7 @@ class ExistingDatabaseTest(unittest.TestCase):
     def test_invalid_or_ambiguous_names(self):
         import credentials
         for extra in ('users=table_registry', 'users=bad.name', 'hr_data=public', 'users=foo; DROP',
-                      'META_USER=repeated', 'META_ROLE=invalid', 'unknown=employees', 'users:a\nusers:b',
+                      'APP_USER=repeated', 'APP_ROLE=invalid', 'unknown=employees', 'users:a\nusers:b',
                       'DB_HOST=@vault', 'users=pg_catalog', 'DB_HOST=host?options'):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 credentials.native_values(self.config + extra, 'postgres', {})
@@ -387,7 +405,7 @@ class ExistingDatabaseTest(unittest.TestCase):
             base = Path(tmp)
             config = base / 'db.properties'
             config.write_text(self.config + 'DB_HOST=db.internal\n')
-            (base / 'db-names.properties.example').write_bytes((ROOT / 'db-names.properties.example').read_bytes())
+            (base / 'db.properties.example').write_bytes((ROOT / 'db.properties.example').read_bytes())
             directory = base / 'application'
             directory.mkdir()
             vault = directory / 'secrets.cms'
@@ -408,7 +426,7 @@ class ExistingDatabaseTest(unittest.TestCase):
             config = base / 'db.properties'
             config.write_text(self.config + 'DB_HOST=db.internal\nDB_NAME=corp\n')
             original = config.read_bytes()
-            (base / 'db-names.properties.example').write_bytes((ROOT / 'db-names.properties.example').read_bytes())
+            (base / 'db.properties.example').write_bytes((ROOT / 'db.properties.example').read_bytes())
             with patch.object(credentials, 'ROOT', base), patch.object(credentials, 'VAULT', base), \
                     patch.object(credentials, 'test_was_login') as probe, patch('builtins.print'), \
                     patch.object(credentials, 'prepare_key') as prepare:
@@ -424,17 +442,17 @@ class ExistingDatabaseTest(unittest.TestCase):
 
 
 class NativeInstallationTest(unittest.TestCase):
-    config = """META_USER=Corp.Meta
+    config = """APP_USER=Corp.App
 CRUD_USER=corp_writer
 QUERY_USER=corp_reader
 DDL_USER=Corp-DDL
-META_PASSWORD=do-not-export:$#=
+APP_PASSWORD=do-not-export:$#=
 DB_HOST=private.example
 hr_data=employees
 table_data=business
 log_data=events
-app_policy=policies
-users=app_meta
+policy_data=policies
+users=corp_users
 table_registry=registry
 audit_log=changes
 row_permissions=old_grants
@@ -449,67 +467,67 @@ update_undo=undo_log
         self.assertEqual(path.read_text(), config)
         self.assertEqual(output.stat().st_mode & 0o777, 0o700)
         files = sorted(output.iterdir())
-        self.assertEqual([p.name for p in files], ['01-accounts.sql', '02-install.sql', '03-check.sql'])
+        self.assertEqual([p.name for p in files], ['01-accounts.sql', '02-install.sql', '03-check.sql', 'README.txt'])
         for file in files:
             self.assertEqual(file.stat().st_mode & 0o777, 0o600)
             for secret in ('do-not-export', 'private.example', '${', '@vault', 'flyway_schema_history'):
                 self.assertNotIn(secret, file.read_text())
-        return [p.read_text() for p in files]
+        return [p.read_text() for p in files if p.suffix == '.sql']
 
     def test_shared_accounts_are_created_once_and_receive_all_grants(self):
         for engine in ('postgres', 'mysql'):
             with self.subTest(engine=engine), tempfile.TemporaryDirectory() as tmp:
-                config = ''.join(key + '=app_user\n' for key in ('META_USER','CRUD_USER','QUERY_USER','DDL_USER'))
+                config = ''.join(key + '=app_user\n' for key in ('APP_USER','CRUD_USER','QUERY_USER','DDL_USER'))
                 roles, sql, _ = self.generate(engine, Path(tmp), config)
                 self.assertEqual(roles.count('app_user'), 1)
                 self.assertNotIn('default_transaction_read_only', sql)
-                audit_schema = 'app_meta' if engine == 'postgres' else 'log_data'
+                audit_schema = 'init_system_data' if engine == 'postgres' else 'log_data'
                 self.assertIn(f'GRANT INSERT ON {audit_schema}.audit_log TO ', sql)
                 self.assertIn('GRANT SELECT,INSERT ON hr_data.users TO ' if engine == 'mysql'
-                              else 'GRANT SELECT, INSERT ON app_meta.users TO ', sql)
+                              else 'GRANT SELECT, INSERT ON init_system_data.users TO ', sql)
                 for line in sql.splitlines():
-                    if ' ON log_data.audit_log TO ' in line or ' ON app_meta.audit_log TO ' in line:
+                    if ' ON log_data.audit_log TO ' in line or ' ON init_system_data.audit_log TO ' in line:
                         self.assertEqual(line.count('app_user'), 1)
                 if engine == 'postgres':
-                    self.assertIn('"app_migration" NOLOGIN', roles)
+                    self.assertIn('"migration_user" NOLOGIN', roles)
                 else:
                     self.assertIn('GRANT SELECT,INSERT,UPDATE,DELETE ON', sql)
 
     def test_shared_writers_keep_query_only_login_read_only(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = 'app_meta_user=writer\napp_crud=writer\napp_ddl=writer\napp_query=reader'
+            config = 'app_user=writer\ncrud_user=writer\nddl_user=writer\nquery_user=reader'
             roles, sql, _ = self.generate('postgres', Path(tmp), config)
             self.assertEqual(roles.count(' LOGIN;'), 2)
             self.assertIn('ALTER ROLE "reader" IN DATABASE :"DBNAME" SET default_transaction_read_only = on', sql)
             self.assertNotIn('ALTER ROLE "writer"', sql)
         with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, 'owner'):
-            self.generate('postgres', Path(tmp), config + '\napp_migration=writer')
+            self.generate('postgres', Path(tmp), config + '\nmigration_user=writer')
 
     def test_postgres_uses_numeric_order_and_physical_names_in_functions(self):
         with tempfile.TemporaryDirectory() as tmp:
             roles, sql, check = self.generate('postgres', Path(tmp), self.config)
-            self.assertIn('CREATE ROLE "Corp.Meta" LOGIN', roles)
-            self.assertIn('CREATE ROLE "app_migration" NOLOGIN', roles)
-            self.assertIn('ALTER TABLE app_meta."app_meta" SET SCHEMA "employees"', sql)
+            self.assertIn('CREATE ROLE "Corp.App" LOGIN', roles)
+            self.assertIn('CREATE ROLE "migration_user" NOLOGIN', roles)
+            self.assertIn('ALTER TABLE init_system_data."corp_users" SET SCHEMA "employees"', sql)
             self.assertIn('DROP CONSTRAINT "old_grants_table_id_user_id_fkey"', sql)
             self.assertIn('DROP CONSTRAINT "undo_log_pkey"', sql)
-            self.assertIn('INSERT INTO "business"."registry"', sql)
+            self.assertIn('INSERT INTO "policies"."registry"', sql)
             self.assertIn('ALTER ROLE "corp_reader" IN DATABASE :"DBNAME"', sql)
             self.assertNotIn('app_backup', sql)
             self.assertLess(sql.index('V9__'), sql.index('V10__'))
-            self.assertIn('FROM "employees"."app_meta"', check)
+            self.assertIn('FROM "employees"."corp_users"', check)
             self.assertEqual(check.count('AS object_name'), 14)
 
     def test_mysql_uses_configured_names_in_routines_and_grants(self):
         with tempfile.TemporaryDirectory() as tmp:
             roles, sql, check = self.generate('mysql', Path(tmp), self.config)
             self.assertEqual(roles.count('IDENTIFIED BY RANDOM PASSWORD REQUIRE SSL'), 4)
-            self.assertIn("CREATE USER 'Corp.Meta'@'%'", roles)
+            self.assertIn("CREATE USER 'Corp.App'@'%'", roles)
             self.assertIn("CONCAT('business/',t)", sql)
             self.assertIn('FROM `policies`.policy_lock', sql)
-            self.assertIn('ON `employees`.`app_meta` FOR EACH ROW', sql)
-            self.assertIn("ON `events`.`changes` TO 'Corp.Meta'@'%'", sql)
-            self.assertNotIn('app_migration', sql)
+            self.assertIn('ON `employees`.`corp_users` FOR EACH ROW', sql)
+            self.assertIn("ON `events`.`changes` TO 'Corp.App'@'%'", sql)
+            self.assertNotIn('migration_user', sql)
             self.assertNotIn('GRANT ALL ON', sql)
             self.assertEqual(check.count('AS object_name'), 15)
 
@@ -528,12 +546,12 @@ update_undo=undo_log
             self.assertIn('IF @@GLOBAL.partial_revokes THEN', sql)
             self.assertIn('ON `corp_data`.*', sql)
             self.assertIn(r'ON `corp\_data`.*', sql)
-            self.assertIn('DROP PROCEDURE `app_policy`.install_business_grants;', sql)
+            self.assertIn('DROP PROCEDURE `policy_data`.install_business_grants;', sql)
 
     def test_names_only_input_and_output_protection(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            config = 'app_query=read_only\napp_migration=installation_owner\nusers=employees'
+            config = 'query_user=read_only\nmigration_user=installation_owner\nusers=employees'
             files = self.generate('postgres', base, config)
             self.assertIn('"installation_owner" NOLOGIN', files[0])
             self.assertEqual(files, self.generate('postgres', base, config))
@@ -542,9 +560,9 @@ update_undo=undo_log
             self.assertEqual(files[1], (base / 'sql/02-install.sql').read_text())
 
     def test_reject_untrusted_or_missing_identifiers(self):
-        for entry in ['META_USER=partial', 'app_query=bad;name', 'app_ddl=app_crud',
+        for entry in ['APP_USER=partial', 'query_user=bad;name', 'ddl_user=crud_user',
                       'users=x\nusers=y', 'hr_data=public', 'users=other.users',
-                      "app_ddl=corp'@'%'", 'users=unknown--', 'app_query=' + 'a' * 33]:
+                      "ddl_user=corp'@'%'", 'users=unknown--', 'query_user=' + 'a' * 33]:
             with self.subTest(entry=entry), tempfile.TemporaryDirectory() as tmp:
                 with self.assertRaises(ValueError):
                     self.generate('mysql', Path(tmp), entry)

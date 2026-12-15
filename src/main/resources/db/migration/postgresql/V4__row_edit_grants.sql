@@ -8,8 +8,8 @@ CREATE TABLE "${tables}".row_edit_grants (
     db_key jsonb NOT NULL,
     PRIMARY KEY (table_id,user_id,key_type,key_value)
 );
-GRANT SELECT ON "${tables}".row_edit_grants TO app_meta_user;
-GRANT SELECT, INSERT, DELETE ON "${tables}".row_edit_grants TO app_ddl;
+GRANT SELECT ON "${tables}".row_edit_grants TO app_user;
+GRANT SELECT, INSERT, DELETE ON "${tables}".row_edit_grants TO ddl_user;
 
 -- Remove assignments in the same transaction even for writes made outside the application.
 CREATE FUNCTION "${tables}".clear_row_grants() RETURNS trigger
@@ -30,7 +30,7 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION "${tables}".clear_row_grants() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION "${tables}".clear_row_grants() TO app_ddl;
+GRANT EXECUTE ON FUNCTION "${tables}".clear_row_grants() TO ddl_user;
 
 CREATE FUNCTION "${tables}".attach_row_grant_triggers(target regclass) RETURNS void
 LANGUAGE plpgsql SET search_path=pg_catalog AS $$
@@ -49,4 +49,4 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION "${tables}".attach_row_grant_triggers(regclass) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION "${tables}".attach_row_grant_triggers(regclass) TO app_ddl;
+GRANT EXECUTE ON FUNCTION "${tables}".attach_row_grant_triggers(regclass) TO ddl_user;

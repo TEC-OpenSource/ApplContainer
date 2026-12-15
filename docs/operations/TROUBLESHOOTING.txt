@@ -25,10 +25,10 @@ ApplContainer 오류 확인
        export COMPOSE_PROJECT_NAME=appltest
 
      podman volume ls로 새 이름의 볼륨이 없는지 확인합니다. .env의 APP_PORT도 비어 있는 포트로 바꿉니다.
-     새 프로젝트 이름으로 init과 start.sh를 실행하고 이후 명령에서도 같은 이름을 사용합니다.
+     새 프로젝트 이름으로 sh scripts/start.sh를 실행하고 이후 명령에서도 같은 이름을 사용합니다.
      이 구성은 빈 DB로 시작합니다. 기존 데이터를 사용하려고 프로젝트 이름을 바꾸면 안 됩니다.
 
-2. Select the profile in a fresh directory / This directory already has another installation profile
+2. Select the installation mode in a fresh directory / This directory already has another installation mode
 
    배포본을 빈 디렉터리에 다시 풀고 기존 설정을 복사하기 전에 DB와 역할을 선택합니다.
    같은 구성을 다시 선택해도 compose.yaml은 배포본 내용으로 교체됩니다.
@@ -48,7 +48,7 @@ ApplContainer 오류 확인
 4. Initialize credentials first / Restore the missing private key / Credential verification failed
 
    신규 설치라면 구성에 맞는 최초 설정을 완료했는지 확인합니다.
-   FULL과 외부 DB의 Flyway 설치는 init, 네이티브 최초 설치는 apply-file --initial-admin을 사용합니다.
+   FULL은 sh scripts/start.sh로 초기화합니다. Application에서 최초 관리자를 만들 때는 sh scripts/start.sh --initial-admin을 사용합니다.
    기존 DB에 WAS만 연결한다면 docs/installation/EXTERNAL-DB.txt를 따릅니다.
 
    사용 중인 설치라면 .vault/ready와 서비스별 .keys, .vault가 같은 설치에서 나온 것인지 확인합니다.

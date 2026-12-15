@@ -1,78 +1,78 @@
-# 업무 자산 3,000건과 담당 팀 조회
+# 테스트 데이터 3,000건 등록과 JOIN
 
-관리자 계정으로 예제 테이블 두 개를 만들고 CSV를 등록합니다. 웹 화면만 사용합니다. 아래 결과는 빈 테이블에서 시작한 경우입니다.
+관리자 계정으로 테이블 두 개를 만들고 CSV를 등록합니다. PostgreSQL과 MySQL에서 같은 파일을 사용합니다. 아래 결과는 빈 테이블에 한 번씩 등록한 경우입니다.
 
 ## 1. Table Management에서 테이블 만들기
 
 **테이블 생성** 탭에서 아래 파일의 내용을 하나씩 붙여넣고 각각 **테이블 생성**을 누릅니다.
 
-| 파일 | 테이블 | 기본 키 |
+| 파일 | 데이터 | 기본 키 |
 | --- | --- | --- |
-| [sample_teams.sql](sample_teams.sql) | 담당 팀 | 팀 코드 `team_code` |
-| [sample_assets.sql](sample_assets.sql) | 업무 자산 | 자동 생성되는 `id`. 자산 코드 `asset_code`도 고유함 |
+| [test_groups.sql](test_groups.sql) | 그룹 4개 | 그룹 코드 `group_code` |
+| [test_rows.sql](test_rows.sql) | 문자열, 논리값, 숫자, 날짜, 시각 | 자동 생성되는 `id`. `row_code`도 고유함 |
 
 ## 2. Data Editor에서 CSV 등록하기
 
-1. `sample_teams`를 선택하고 **Excel·CSV 파일 선택**에서 [sample_teams.csv](sample_teams.csv)를 엽니다. **등록 미리보기**에서 4행을 확인한 뒤 등록합니다.
-2. `sample_assets`로 전환하고 [sample_assets.csv](sample_assets.csv)를 같은 방법으로 등록합니다. 미리보기에 표시되는 처음 20행과 전체 건수 3,000행을 확인합니다.
+1. `test_groups`를 선택하고 **Excel·CSV 파일 선택**에서 [test_groups.csv](test_groups.csv)를 엽니다. **등록 미리보기**에서 4행을 확인한 뒤 등록합니다.
+2. `test_rows`로 전환하고 [test_rows.csv](test_rows.csv)를 같은 방법으로 등록합니다. 미리보기에 표시되는 처음 20행과 전체 건수 3,000행을 확인합니다.
 
-테이블마다 파일을 한 번씩 등록하세요. 같은 파일을 다시 등록하면 팀 코드 또는 자산 코드가 중복되어 전체 등록이 취소됩니다. 일반 사용자가 두 테이블을 JOIN하려면 관리자가 두 테이블 모두에 조회 권한을 부여해야 합니다.
+두 번째 행에는 쉼표, 세 번째 행에는 큰따옴표와 윤일(`2024-02-29`)이 있습니다. `#NULL`은 DB에 NULL로 저장됩니다. 같은 파일을 다시 등록하면 고유 키가 중복되어 전체 등록이 취소됩니다.
 
 ## 3. SQL Query에서 조회하기
 
-코드 블록 하나를 복사해 한 번에 한 문장씩 실행합니다.
+한 번에 한 문장씩 실행합니다. 일반 사용자는 두 테이블 모두에 조회 권한이 필요합니다.
 
-**자산 건수** · `asset_count`는 3,000입니다.
+**전체 행 수** · 3,000건입니다.
 
 ```sql
-SELECT COUNT(*) AS asset_count
-FROM sample_assets;
+SELECT COUNT(*) AS row_count
+FROM test_rows;
 ```
 
-**자산 한 건 찾기** · `LAB-0001`의 담당 팀 코드는 `OPS`입니다.
+**문자열 검색** · `R0001`의 그룹 코드는 `G01`이고 숫자 값은 -0.25입니다.
 
 ```sql
-SELECT asset_code, title, team_code, inspected_on
-FROM sample_assets
-WHERE asset_code = 'LAB-0001';
+SELECT row_code, text_value, group_code, num_value
+FROM test_rows
+WHERE row_code = 'R0001';
 ```
 
-**담당 팀 확인** · 자산 코드순으로 처음 10건의 자산명과 담당 팀 이름을 조회합니다.
+**INNER JOIN** · 그룹이 있는 행 중 코드순으로 처음 10건을 조회합니다.
 
 ```sql
-SELECT a.asset_code, a.title, t.team_name
-FROM sample_assets AS a
-INNER JOIN sample_teams AS t ON a.team_code = t.team_code
-ORDER BY a.asset_code
+SELECT r.row_code, r.text_value, g.group_label
+FROM test_rows AS r
+INNER JOIN test_groups AS g ON r.group_code = g.group_code
+ORDER BY r.row_code
 LIMIT 10;
 ```
 
-**담당 팀이 없는 자산** · 30건입니다. 첫 자산 코드는 `LAB-0100`입니다.
+**LEFT JOIN** · 그룹이 없는 행은 30건입니다. 첫 번째 코드는 `R0100`입니다.
 
 ```sql
-SELECT a.asset_code, a.title
-FROM sample_assets AS a
-LEFT JOIN sample_teams AS t ON a.team_code = t.team_code
-WHERE t.team_code IS NULL
-ORDER BY a.asset_code;
+SELECT r.row_code, r.text_value
+FROM test_rows AS r
+LEFT JOIN test_groups AS g ON r.group_code = g.group_code
+WHERE g.group_code IS NULL
+ORDER BY r.row_code;
 ```
 
-**팀별 자산 수** · 응용서비스팀, 데이터베이스팀, 운영팀은 각각 990건이고 검증팀은 0건입니다.
+**그룹별 행 수** · G01, G02, G03은 각각 990건이고 G04는 0건입니다.
 
 ```sql
-SELECT t.team_code, t.team_name, COUNT(a.asset_code) AS asset_count
-FROM sample_teams AS t
-LEFT JOIN sample_assets AS a ON t.team_code = a.team_code
-GROUP BY t.team_code, t.team_name
-ORDER BY t.team_code;
+SELECT g.group_code, g.group_label, COUNT(r.row_code) AS row_count
+FROM test_groups AS g
+LEFT JOIN test_rows AS r ON g.group_code = r.group_code
+GROUP BY g.group_code, g.group_label
+ORDER BY g.group_code;
 ```
 
-**상위 팀 조회** · 운영팀 산하의 응용서비스팀, 데이터베이스팀, 검증팀이 표시됩니다.
+**Self Join** · 그룹 A를 상위 그룹으로 지정한 그룹 B, C, D가 표시됩니다.
 
 ```sql
-SELECT child.team_name, parent.team_name AS parent_name
-FROM sample_teams AS child
-INNER JOIN sample_teams AS parent ON child.parent_code = parent.team_code
-WHERE parent.team_code = 'OPS'
-ORDER BY child.team_code;
+SELECT child.group_label, parent.group_label AS parent_label
+FROM test_groups AS child
+INNER JOIN test_groups AS parent ON child.parent_code = parent.group_code
+WHERE parent.group_code = 'G01'
+ORDER BY child.group_code;
 ```

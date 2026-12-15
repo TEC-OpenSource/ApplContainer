@@ -36,7 +36,7 @@ class SharedSchemaTest {
                 .withEnv("POSTGRES_PASSWORD", "test-root")
                 .withEnv("POSTGRES_DB", "work")
                 .withEnv("DDL_PASSWORD", "test-pass")
-                .withEnv("META_PASSWORD", "test-pass")
+                .withEnv("APP_PASSWORD", "test-pass")
                 .withEnv("QUERY_PASSWORD", "test-pass")
                 .withEnv("CRUD_PASSWORD", "test-pass")
                 .withEnv("MIGRATION_PASSWORD", "test-pass")
@@ -74,18 +74,17 @@ class SharedSchemaTest {
         String engine = mysql ? "mysql" : "postgres";
         Path settings = prepare(engine, flyway, single);
         initialize(db, url, mysql, flyway, single);
-        verify(url, mysql, single, settings);
+        verify(url, mysql, single, settings, flyway ? "app_user" : "TESTDB");
     }
 
     private Path prepare(String engine, boolean flyway, boolean single) throws Exception {
         Path settings = dir.resolve("application.properties");
         StringBuilder mappings = new StringBuilder(single ? "DB_SCHEMA=TEST_DB\n" : "DB_SCHEMA=\n");
-        for (String line : Files.readAllLines(Path.of("db-names.properties.example"))) {
-            if (!line.contains("=") || line.startsWith("#") || line.startsWith("DB_SCHEMA=")) continue;
+        for (String line : Files.readAllLines(Path.of("db.properties.example"))) {
+            if (!line.matches("[a-z_]+=.*")) continue;
             String key = line.split("=")[0];
-            if (List.of("app_meta_user", "app_ddl", "app_crud", "app_query", "app_migration").contains(key)) continue;
             String value = switch (key) {
-                case "hr_data", "app_policy", "log_data" -> single ? key : key.toUpperCase(java.util.Locale.ROOT);
+                case "hr_data", "policy_data", "log_data" -> single ? key : key.toUpperCase(java.util.Locale.ROOT);
                 case "table_data" -> single ? key : "TEST_DB";
                 case "users" -> "TABLE";
                 case "table_registry" -> "Registry";
@@ -93,6 +92,8 @@ class SharedSchemaTest {
             };
             mappings.append(key).append('=').append(value).append('\n');
         }
+        if (!flyway)
+            mappings.append("APP_USER=TESTDB\nCRUD_USER=crud_user\nQUERY_USER=query_user\nDDL_USER=ddl_user\n");
         var config = Files.writeString(dir.resolve("names"), mappings);
         var process = new ProcessBuilder("python3", "-B", "-c", """
                 import runpy, sys
@@ -113,7 +114,8 @@ class SharedSchemaTest {
                     Path(settings).write_text((site/'application.properties').read_text())
                     sys.exit(0)
                 setup['configure'](engine, Path(config), Path(output), 'native')
-                names = dict(line.split('=') for line in Path(config).read_text().splitlines())
+                names = dict(line.split('=') for line in Path(config).read_text().splitlines()
+                             if line.split("=")[0] not in setup["LOGINS"])
                 Path(settings).write_text(native_mapping(engine, names))
                 """, engine, config.toString(), dir.resolve("sql").toString(), settings.toString(), Boolean.toString(flyway))
                 .redirectErrorStream(true).start();
@@ -134,34 +136,35 @@ class SharedSchemaTest {
             if (single) sql.execute(mysql ? "CREATE DATABASE TEST_DB COLLATE utf8mb4_0900_bin" : "CREATE SCHEMA \"TEST_DB\"");
             if (flyway) {
                 if (mysql)
-                    for (String user : List.of("app_meta_user", "app_ddl", "app_query", "app_crud", "app_migration"))
+                    for (String user : List.of("app_user", "ddl_user", "query_user", "crud_user", "migration_user"))
                         sql.execute("CREATE USER '" + user + "'@'%' IDENTIFIED BY 'test-pass'");
                 install(db, mysql, mysql ? "dba/mysql.sql" : "init/01-roles.sql");
             } else {
                 install(db, mysql, "01-accounts.sql");
-                for (String user : List.of("app_meta_user", "app_ddl", "app_query", "app_crud"))
+                for (String user : List.of("TESTDB", "ddl_user", "query_user", "crud_user"))
                     sql.execute(mysql ? "ALTER USER '" + user + "'@'%' IDENTIFIED BY 'test-pass'"
-                            : "ALTER ROLE " + user + " PASSWORD 'test-pass'");
+                            : "ALTER ROLE \"" + user + "\" PASSWORD 'test-pass'");
                 install(db, mysql, "02-install.sql");
                 install(db, mysql, "03-check.sql");
                 sql.execute("INSERT INTO " + users(mysql, single) + "(username,password_hash,role,main_admin) VALUES ('admin','x','ADMIN',true)");
             }
             if (single) {
                 try (var rs = sql.executeQuery("SELECT schema_name FROM information_schema.schemata WHERE schema_name"
-                        + " IN ('table_data','hr_data','log_data','app_policy','app_meta','managed_data')")) {
+                        + " IN ('table_data','hr_data','log_data','policy_data','init_system_data','init_table_data')")) {
                     assertFalse(rs.next());
                 }
             }
         }
     }
 
-    private void verify(String url, boolean mysql, boolean single, Path settings) throws Exception {
+    private void verify(String url, boolean mysql, boolean single, Path settings, String appLogin)
+            throws Exception {
         try (var context = new SpringApplicationBuilder(Application.class).profiles("prototype")
                 .run("--server.port=0", "--DB_URL=" + url, "--APPL_SITE_CONFIG=" + settings.toUri(),
-                        "--META_USER=app_meta_user", "--DDL_USER=app_ddl", "--QUERY_USER=app_query",
-                        "--CRUD_USER=app_crud", "--MIGRATION_USER=app_migration", "--MIGRATION_PASSWORD=test-pass",
+                        "--APP_USER=" + appLogin, "--DDL_USER=ddl_user", "--QUERY_USER=query_user",
+                        "--CRUD_USER=crud_user", "--MIGRATION_USER=migration_user", "--MIGRATION_PASSWORD=test-pass",
                         "--appl.db.migrations=filesystem:" + dir.resolve("site/templates"),
-                        "--META_PASSWORD=test-pass", "--DDL_PASSWORD=test-pass",
+                        "--APP_PASSWORD=test-pass", "--DDL_PASSWORD=test-pass",
                         "--QUERY_PASSWORD=test-pass", "--CRUD_PASSWORD=test-pass", "--DB_POOL_SIZE=3")) {
             SecurityContextHolder.getContext().setAuthentication(
                     new UsernamePasswordAuthenticationToken("admin", null, List.of()));
@@ -188,10 +191,22 @@ class SharedSchemaTest {
             assertEquals("42", restored.values().get("amount"));
             data.change(id, "DELETE", new Change(version, restored.key(), restored.revision(), Map.of()));
             assertTrue(data.page(id, null, 0).rows().isEmpty());
-            for (String role : List.of("app_ddl", "app_query", "app_crud"))
+            String quote = mysql ? "`" : "\"";
+            String policy = single ? "TEST_DB" : "POLICY_DATA";
+            String registry = quote + policy + quote + "." + quote + "Registry" + quote;
+            try (var conn = DriverManager.getConnection(url, appLogin, "test-pass");
+                    var sql = conn.createStatement();
+                    var rs = sql.executeQuery("SELECT table_name FROM " + registry)) {
+                assertTrue(rs.next());
+                assertEquals("ASSETS", rs.getString(1));
+                assertFalse(rs.next());
+            }
+            for (String role : List.of("ddl_user", "query_user", "crud_user"))
                 try (var conn = DriverManager.getConnection(url, role, "test-pass");
                         var sql = conn.createStatement()) {
-                    if (single && mysql && role.equals("app_ddl"))
+                    if (role.equals("query_user"))
+                        assertThrows(SQLException.class, () -> sql.execute("SELECT * FROM " + registry));
+                    if (single && mysql && role.equals("ddl_user"))
                         assertThrows(SQLException.class, () -> sql.execute("CALL TEST_DB.appl_table_access('TABLE',false)"));
                     assertThrows(SQLException.class, () -> sql.execute("SELECT * FROM " + users(mysql, single)));
                 }

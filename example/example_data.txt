@@ -1,11 +1,14 @@
-sample_assets 데이터 등록 예제
+test_rows 데이터 등록 예제
 
-1. Table Management에서 sample_assets.sql의 생성문을 실행합니다. Data Editor에서 sample_assets를 선택합니다.
-행 등록에서 asset_code에 LAB-A, title에 검증 장비 A를 입력하고 저장합니다. id는 DB에서 생성합니다.
+1. Table Management에서 test_rows.sql을 실행합니다. 이미 만든 테이블이 있으면 그대로 사용합니다.
+   Data Editor에서 test_rows를 선택하고 행 등록에서 row_code에 X001, text_value에 테스트 A를 입력합니다.
+   id는 자동으로 생성됩니다.
 
 2. 아래 탭 구분 데이터를 새 Excel 시트 A1에 붙여넣고 .xlsx로 저장합니다.
-asset_code 열은 텍스트로 설정합니다. 등록 미리보기를 확인한 뒤 적용합니다.
+   Data Editor에서 파일을 선택하고 등록 미리보기에서 2행을 확인한 뒤 적용합니다.
 
-asset_code	title	active	cost	inspected_on	recorded_at
-LAB-B	검증 장비 B	true	100.50	2026-11-01	2026-11-01T09:30:00
-LAB-C	검증 장비 C	false	200.00	2026-11-02	2026-11-02T10:30:00
+row_code	text_value	bool_value	num_value	date_value	timestamp_value
+X002	테스트 B	true	-1.25	2024-02-29	2024-02-29T09:30:00
+X003	테스트 C	false	0.00	2024-03-01	2024-03-01T10:30:00
+
+이 예제는 별도로 실행합니다. README.md의 3,000건 조회 결과를 확인한 뒤 진행하세요.

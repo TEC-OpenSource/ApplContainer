@@ -18,16 +18,16 @@ public class Login {
 
     @Bean
     @Profile("prototype")
-    ApplicationRunner bootstrap(Store meta, BCryptPasswordEncoder passwords, Environment env) {
+    ApplicationRunner bootstrap(Store app, BCryptPasswordEncoder passwords, Environment env) {
         return args -> {
             boolean encrypted = env.getProperty("APPL_ENCRYPTED", Boolean.class, false);
-            if (!meta.statement("SELECT EXISTS(SELECT 1 FROM {users}.users WHERE main_admin)")
+            if (!app.statement("SELECT EXISTS(SELECT 1 FROM {users}.users WHERE main_admin)")
                     .query(Boolean.class)
                     .single()) {
                 String password;
                 if (env.getProperty("appl.db.existing", Boolean.class, false)) {
                     if (!encrypted || !env.getProperty("APPL_INITIAL_ADMIN", Boolean.class, false)
-                            || meta.statement("SELECT EXISTS(SELECT 1 FROM {users}.users)")
+                            || app.statement("SELECT EXISTS(SELECT 1 FROM {users}.users)")
                                     .query(Boolean.class).single())
                         throw new IllegalStateException("Check existing database and main administrator");
                     password = java.nio.file.Files.readString(
@@ -37,14 +37,14 @@ public class Login {
                             ? env.getRequiredProperty("ADMIN_PASSWORD")
                             : env.getProperty("ADMIN_PASSWORD", "admin");
                 }
-                meta.statement(
+                app.statement(
                                 "INSERT INTO {users}.users(username,password_hash,role,main_admin)"
-                                        + " VALUES (?,?,'ADMIN',true)" + (meta.names().mysql() ? "" : " ON CONFLICT DO NOTHING"))
+                                        + " VALUES (?,?,'ADMIN',true)" + (app.names().mysql() ? "" : " ON CONFLICT DO NOTHING"))
                         .params(
                                 env.getProperty("ADMIN_USERNAME", "admin"),
                                 passwords.encode(password))
                         .update();
-                if (!meta.statement("SELECT EXISTS(SELECT 1 FROM {users}.users WHERE main_admin)")
+                if (!app.statement("SELECT EXISTS(SELECT 1 FROM {users}.users WHERE main_admin)")
                         .query(Boolean.class)
                         .single())
                     throw new IllegalStateException("Check initial administrator username");

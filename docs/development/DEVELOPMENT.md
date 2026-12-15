@@ -44,9 +44,11 @@ PostgreSQL의 데이터 디렉터리는 명명된 볼륨 `database`에 저장합
 1. `.env`가 없는 디렉터리에서 다음 명령을 실행합니다. TLS를 사용하면 `db-tls/`에 [DB 서버의 CA 인증서](../database/DB-TLS.txt)를 등록합니다.
 
 ```sh
-podman build -f Containerfile -t localhost/applcontainer:1.2.0 .
+podman build -f Containerfile -t localhost/applcontainer:1.3.0 .
 cp deploy/application/.env.example .env
 mkdir -p db-tls db-site
+umask 077
+cp db.properties.example db.properties
 ```
 
 2. 사용할 구성의 명령만 실행합니다. 외부 DB용 `.env`의 `APP_BIND` 기본값은 `0.0.0.0`입니다. 로컬에서만 접근하려면 `127.0.0.1`로 변경합니다.
@@ -57,13 +59,9 @@ mkdir -p db-tls db-site
 sh scripts/start.sh external postgres
 ```
 
-**Flyway를 사용할 때**는 [DBA가 준비한 설정](../installation/FLYWAY.txt)을 `db-site/`에 배치합니다. `db.properties`는 사용하지 않습니다. 다음은 최초 설치 예시입니다.
+**빈 DB에 처음 설치**할 때는 접속 계정명과 스키마·테이블 이름을 입력한 뒤 `python3 scripts/configure-db.py postgres`로 설치 SQL을 만듭니다. [DBA 설치 절차](../installation/NATIVE-DB.txt)에 따라 SQL을 실행하고 발급받은 비밀번호를 입력합니다. 위의 소스용 명령으로 최초 관리자를 생성한 뒤 기동합니다.
 
-```sh
-python3 scripts/credentials.py init --external --engine postgres
-python3 scripts/credentials.py connection --external --engine postgres
-sh scripts/start.sh external postgres
-```
+소스에서 Flyway와 DBA 직접 설치를 비교할 때는 `SharedSchemaTest`를 실행합니다. PostgreSQL과 MySQL 각각에 대해 단일 스키마와 네 개로 분리한 구성을 검증합니다. 배포본은 FULL에서 Flyway를 사용합니다.
 
 소스에서 접속 정보를 별도로 암호화하거나 검사하려면 `credentials.py` 명령 뒤에 `--external --engine postgres` 또는 `--external --engine mysql`을 붙입니다. `start.sh`가 기동 준비 상태를 확인하고 최초 관리자 암호문을 정리합니다.
 
@@ -77,8 +75,8 @@ sh scripts/local-compose.sh exec -T postgres psql -X -U postgres -d applcontaine
 
 | 테이블 | 데이터 | 검증 용도 |
 | --- | --- | --- |
-| `fixture_assets` | 합성 자산 3,000행 | 문자열 PK, 날짜·Boolean·Decimal, 대량 조회, 담당자 |
-| `fixture_observations` | 관측값 8행 | 자동 증가 PK, Timestamp, 실수, Unique |
+| `fixture_rows` | 테스트 데이터 3,000행 | 문자열 PK, 날짜·Boolean·Decimal, 대량 조회, 담당자 |
+| `fixture_numbers` | 실수 값 8행 | 자동 증가 PK, Timestamp, 실수, Unique |
 
 개발용 SQL에는 `fixture` 계정의 테이블·행 권한 예시가 들어 있습니다. 이 로컬 일반 계정은 웹 로그인에 사용할 수 없습니다. 일반 사용자 로그인·권한 테스트는 격리한 HTTPS EAI 서버와 IM 계정으로 실행합니다. SQL을 반복 실행해도 행과 권한 매핑은 중복되지 않습니다.
 

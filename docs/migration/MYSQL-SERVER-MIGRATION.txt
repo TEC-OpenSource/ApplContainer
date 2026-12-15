@@ -9,7 +9,7 @@ MySQL을 같은 버전의 다른 MySQL 서버로 옮기는 절차입니다. DB �
    두 서버가 같은 데이터 디렉터리를 동시에 사용하지 않게 합니다.
 
    DBA 절차에 따라 InnoDB 데이터 디렉터리 전체, 서버 설정과 필요한 키를 이전합니다.
-   기본 카탈로그는 table_data, app_policy, hr_data, log_data입니다. mysql 시스템 카탈로그와
+   기본 카탈로그는 table_data, policy_data, hr_data, log_data입니다. mysql 시스템 카탈로그와
    사용자 계정, 권한, 함수와 트리거의 DEFINER를 확인합니다. 변경한 이름은 원본 설정을 유지합니다.
 
 2. 등록된 업무 테이블 확인
@@ -17,9 +17,9 @@ MySQL을 같은 버전의 다른 MySQL 서버로 옮기는 절차입니다. DB �
    대상 DB를 먼저 기동합니다. DBA가 다음 SQL을 실행합니다.
    카탈로그와 테이블 이름을 변경했다면 실제 이름으로 바꿉니다.
 
-     SELECT table_name, relation_id, app_policy.physical_id(table_name) AS actual_id
-     FROM app_policy.table_registry
-     WHERE NOT (relation_id <=> app_policy.physical_id(table_name));
+     SELECT table_name, relation_id, policy_data.physical_id(table_name) AS actual_id
+     FROM policy_data.table_registry
+     WHERE NOT (relation_id <=> policy_data.physical_id(table_name));
 
    결과가 0행이면 등록된 InnoDB 테이블 ID가 일치합니다. 등록된 총 테이블 수도 원본과 대조합니다.
    결과가 있으면 WAS를 연결하기 전에 대상 테이블, 권한, 함수와 트리거를 확인합니다.
@@ -31,14 +31,6 @@ MySQL을 같은 버전의 다른 MySQL 서버로 옮기는 절차입니다. DB �
    TLS를 사용한다면 docs/database/DB-TLS.txt에서 대상 서버의 CA와 호스트 이름을 확인합니다.
    기존 Application 설치는 docs/operations/OPERATIONS.txt 3단계에 따라 주소를 변경하고 WAS를 시작합니다.
    db.properties를 쓰는 새 WAS는 docs/installation/EXTERNAL-DB.txt로 연결합니다. 기존 메인 관리자를 그대로 사용합니다.
-
-   Flyway를 계속 사용하는 새 WAS는 README.txt 1단계 후 아래 순서로 진행합니다.
-   application 선택 후 기존 db-site/ 설정과 CA를 배치합니다. 기존 계정과 비밀번호를 사용합니다.
-
-     python3 scripts/select-install.py mysql application
-     python3 scripts/credentials.py upgrade
-     python3 scripts/credentials.py connection
-     sh scripts/start.sh
 
 4. 서비스 전환
 

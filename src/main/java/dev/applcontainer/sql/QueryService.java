@@ -21,7 +21,7 @@ public class QueryService {
     public record Result(
             List<Column> columns, List<List<String>> rows, long elapsedMs, boolean limited) {}
 
-    private final Store meta, reader;
+    private final Store app, reader;
     private final Access access;
     private final MetadataRepository metadata;
     private final Dialect dialect;
@@ -29,7 +29,7 @@ public class QueryService {
     private final int timeout, limit;
 
     public QueryService(
-            Store meta,
+            Store app,
             Store reader,
             Access access,
             MetadataRepository metadata,
@@ -37,7 +37,7 @@ public class QueryService {
             @Value("${app.query-timeout}") int timeout,
             @Value("${app.query-limit}") int limit,
             @Value("${app.query-concurrency}") int concurrency) {
-        this.meta = meta;
+        this.app = app;
         this.reader = reader;
         this.access = access;
         this.metadata = metadata;
@@ -55,7 +55,7 @@ public class QueryService {
         long start = System.nanoTime();
         try {
             var actor = access.actor();
-            return meta.tx()
+            return app.tx()
                     .execute(
                             status -> {
                                 var entries = new HashMap<String, Access.Entry>();

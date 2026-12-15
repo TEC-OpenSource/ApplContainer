@@ -64,16 +64,17 @@ public class Stores {
         var names = new HashMap<>(Binder.get(env)
                 .bind("appl.db.names", Bindable.mapOf(String.class, String.class))
                 .orElse(Map.of()));
+        names.putIfAbsent("policy_data", env.getProperty("DB_POLICY_SCHEMA", "policy_data"));
         boolean templates = env.getProperty("appl.db.use-login-roles", Boolean.class, false);
         if (templates) {
-            names.put("app_meta_user", env.getProperty("META_ROLE", credential("META_USER")));
-            names.put("app_ddl", env.getProperty("DDL_ROLE", credential("DDL_USER")));
-            names.put("app_migration", env.getProperty("MIGRATION_ROLE", credential("MIGRATION_USER")));
+            names.put("app_user", env.getProperty("APP_ROLE", credential("APP_USER")));
+            names.put("ddl_user", env.getProperty("DDL_ROLE", credential("DDL_USER")));
+            names.put("migration_user", env.getProperty("MIGRATION_ROLE", credential("MIGRATION_USER")));
         }
         if (templates || env.getProperty("appl.db.existing", Boolean.class, false)) {
             // The DBA can grant access through a role distinct from the JDBC login.
-            names.put("app_crud", env.getProperty("CRUD_ROLE", credential("CRUD_USER")));
-            names.put("app_query", env.getProperty("QUERY_ROLE", credential("QUERY_USER")));
+            names.put("crud_user", env.getProperty("CRUD_ROLE", credential("CRUD_USER")));
+            names.put("query_user", env.getProperty("QUERY_ROLE", credential("QUERY_USER")));
         }
         String url = env.getRequiredProperty("spring.flyway.url");
         boolean mysql = url.startsWith("jdbc:mysql:");
@@ -135,33 +136,33 @@ public class Stores {
     }
 
     @Bean(destroyMethod = "close")
-    Store meta() {
-        return store("app_meta_user", "META_PASSWORD", false);
+    Store app() {
+        return store("app_user", "APP_PASSWORD", false);
     }
 
     @Bean(destroyMethod = "close")
     Store crud() {
-        return store("app_crud", "CRUD_PASSWORD", false);
+        return store("crud_user", "CRUD_PASSWORD", false);
     }
 
     @Bean(destroyMethod = "close")
     Store reader() {
-        return store("app_query", "QUERY_PASSWORD", true);
+        return store("query_user", "QUERY_PASSWORD", true);
     }
 
     @Bean(destroyMethod = "close")
     Store ddl() {
-        return store("app_ddl", "DDL_PASSWORD", false);
+        return store("ddl_user", "DDL_PASSWORD", false);
     }
 
     @Bean
-    JdbcTransactionManager policyTransactions(Store meta) {
-        return new JdbcTransactionManager(meta.pool());
+    JdbcTransactionManager policyTransactions(Store app) {
+        return new JdbcTransactionManager(app.pool());
     }
 
     @Bean(destroyMethod = "")
     @Primary
-    javax.sql.DataSource dataSource(Store meta) {
-        return meta.pool();
+    javax.sql.DataSource dataSource(Store app) {
+        return app.pool();
     }
 }

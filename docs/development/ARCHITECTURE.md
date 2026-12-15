@@ -28,16 +28,16 @@ Spring MVC 컨트롤러는 화면과 요청 DTO를 처리합니다. 셀 편집�
 
 ### 데이터베이스
 
-아래 표는 PostgreSQL의 기본 구성입니다. MySQL 기본 구성은 업무 테이블과 권한 테이블을 서로 다른 DB에 저장합니다. 외부 DB는 단일 스키마로도 구성할 수 있습니다. [테이블 정의서](../database/DB-TABLES.md)와 [MySQL 구성](../database/MYSQL.md)에서 두 DB의 차이를 확인할 수 있습니다.
+PostgreSQL은 한 DB 안에서 스키마 네 개를 사용하고 MySQL은 같은 이름의 데이터베이스 네 개를 사용합니다. 업무 테이블은 `table_data`에 생성합니다. 외부 DB는 단일 스키마로도 구성할 수 있습니다. [테이블 정의서](../database/DB-TABLES.md)와 [MySQL 구성](../database/MYSQL.md)에서 두 DB의 차이를 확인할 수 있습니다.
 
 | 영역 | 저장 정보 |
 | --- | --- |
 | `hr_data.users`, `user_attributes` | 내부 ID, 로그인·BCrypt 해시, Role, 보호·활성 상태, 외부 ID, 문자열 속성 |
 | `hr_data.user_attribute_columns` | 사용자 목록에 표시할 속성과 순서 |
 | `hr_data.eai_settings`, `im_settings` | EAI 설정, IM 연결 정보와 증분 동기화 상태 |
-| `table_data.table_registry`, `table_permissions` | 물리 테이블 OID와 구조 버전, 전체·개별 조회 권한, 수정·삭제 권한 방식 |
-| `table_data.attribute_mappings`, `row_edit_grants`, `row_permissions` | 활성 속성 매핑, 사용자와 기본 키별 수정·삭제 권한, 읽기 전용 행 권한 기록 |
-| `table_data.import_requests` | Excel·CSV 요청 ID, 파일 SHA-256, 등록 행 수 |
+| `policy_data.table_registry`, `table_permissions` | 물리 테이블 식별자와 구조 버전, 전체·개별 조회 권한, 수정·삭제 권한 방식 |
+| `policy_data.attribute_mappings`, `row_edit_grants`, `row_permissions` | 활성 속성 매핑, 사용자와 기본 키별 수정·삭제 권한, 읽기 전용 행 권한 기록 |
+| `policy_data.import_requests` | Excel·CSV 요청 ID, 파일 SHA-256, 등록 행 수 |
 | `log_data.audit_log` | 사건 ID, 요청 ID, 작업자·Role, 테이블·행, 변경 전후 값과 결과 |
 | `log_data.update_undo` | 사용자·테이블별 최근 UPDATE의 작업 ID, 검증용 해시와 행 식별 정보 |
 | `log_data.bulk_update_previews` | 사용자·테이블별 최근 일괄 UPDATE 확인 ID와 검증용 해시 |
@@ -59,13 +59,13 @@ Data Editor에서 수정할 때 서버는 바뀐 컬럼의 이전 값과 작업 
 
 ## SQL 실행과 보안
 
-| DB 계정 | 사용 범위 |
+| 기본 DB 계정 | 사용 범위 |
 | --- | --- |
-| `app_meta_user` | 로그인, 시스템 레지스트리·권한 관리, 관리자 화면의 감사 이력 조회 |
-| `app_crud` | 등록된 테이블의 데이터 조작, Excel 요청 중복 검사, 감사 기록 추가 |
-| `app_query` | 등록 시 SELECT가 부여된 업무 테이블 조회. 사용자별 허용 목록은 매 요청에서 추가 검증 |
-| `app_ddl` | 업무 테이블 생성·구조 변경, 등록 함수 실행 및 감사 기록 추가 |
-| `app_migration` | Flyway 시스템 스키마 마이그레이션 |
+| `app_user` | 로그인, 사용자·테이블 등록 정보와 권한 관리, 감사 이력 조회 |
+| `crud_user` | 등록된 테이블의 데이터 조작, Excel 요청 중복 검사, 감사 기록 추가 |
+| `query_user` | 등록 시 SELECT가 부여된 업무 테이블 조회. 사용자별 허용 목록은 매 요청에서 추가 검증 |
+| `ddl_user` | 업무 테이블 생성·구조 변경, 등록 함수 실행 및 감사 기록 추가 |
+| `migration_user` | Flyway 시스템 스키마 마이그레이션 |
 
 각 용도에 독립된 연결을 사용합니다. 상위 네 용도는 별도 HikariCP 풀을 사용하고 Flyway는 마이그레이션 전용 계정으로 접속합니다. DB 초기화에 사용하는 PostgreSQL 슈퍼유저 비밀번호는 애플리케이션 컨테이너에 전달하지 않습니다.
 
@@ -78,7 +78,7 @@ Data Editor에서 수정할 때 서버는 바뀐 컬럼의 이전 값과 작업 
 
 ## 이식성과 범위
 
-JDBC URL로 방언과 Flyway 스크립트를 선택합니다. 테이블 정의, SQL 검증, 사용자 권한 및 감사 서비스는 공통입니다. PostgreSQL은 물리 OID, 트랜잭션 DDL과 advisory lock을 사용합니다. MySQL은 InnoDB 테이블 ID, 정책 행 잠금, JDBC 생성 키 및 원자적 테이블 이름 교체를 사용합니다. DB별 설치 계정은 배포 프로필에서 관리합니다. [MySQL 설치와 구조 변경](../database/MYSQL.md)
+JDBC URL로 방언과 Flyway 스크립트를 선택합니다. 테이블 정의, SQL 검증, 사용자 권한 및 감사 서비스는 공통입니다. PostgreSQL은 물리 OID, 트랜잭션 DDL과 advisory lock을 사용합니다. MySQL은 InnoDB 테이블 ID, 정책 행 잠금, JDBC 생성 키 및 원자적 테이블 이름 교체를 사용합니다. FULL은 DB 계정을 자동으로 준비하고 Application은 `db.properties`에서 접속 정보를 읽습니다. [MySQL 설치와 구조 변경](../database/MYSQL.md)
 
 현재 단일 WAS에서 세션과 동시 SQL 실행 수를 관리합니다. SQL 하나에 테이블 별칭을 포함해 최대 8개 소스를 허용합니다. 업무 데이터, 정책 잠금, 구조 버전과 Excel 요청 ID는 DB에 저장합니다. 로그인·거절·충돌·SQL 결과·마이그레이션은 운영 로그에서 확인합니다. SQL 원문과 바인딩 값은 운영 이벤트에 기록하지 않습니다. 사용자 속성 변경 이력에는 속성 값 대신 변경된 키를 남깁니다.
 
