@@ -4,6 +4,7 @@ import org.springframework.boot.loader.net.protocol.Handlers;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
+import java.io.StringReader;
 import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -18,7 +19,7 @@ import java.util.Locale;
 import java.util.Properties;
 import java.util.Set;
 
-/** Standalone login check using the JDBC drivers in the installed WAS. */
+/** Read-only connection and bootstrap checks using the installed JDBC drivers. */
 public class WasDbProbe {
     private static String field(BufferedReader input) throws Exception {
         return new String(Base64.getDecoder().decode(input.readLine()), StandardCharsets.UTF_8);
@@ -57,6 +58,20 @@ public class WasDbProbe {
         return System.getenv("DB_URL");
     }
 
+    private static String adminQuery(String engine, String settings) throws Exception {
+        var names = new Properties();
+        names.load(new StringReader(settings));
+        String schema = names.getProperty("appl.db.names[hr_data]", "hr_data");
+        String table = names.getProperty("appl.db.names[users]", "users");
+        for (String identifier : new String[]{schema, table}) {
+            if (!identifier.matches("[A-Za-z][A-Za-z0-9_]{0,62}")) throw new IllegalArgumentException();
+        }
+        String quote = engine.equals("postgres") ? "\"" : "`";
+        String users = quote + schema + quote + "." + quote + table + quote;
+        return "SELECT CASE WHEN EXISTS (SELECT 1 FROM " + users + " WHERE main_admin) THEN 'ready'"
+                + " WHEN EXISTS (SELECT 1 FROM " + users + ") THEN 'missing' ELSE 'empty' END";
+    }
+
     public static void main(String[] args) {
         try (var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.US_ASCII))) {
             String url = endpoint(field(input));
@@ -65,6 +80,8 @@ public class WasDbProbe {
             var properties = new Properties();
             properties.setProperty("user", field(input));
             properties.setProperty("password", field(input));
+            boolean bootstrap = args.length == 2 && args[1].equals("admin-state");
+            String sql = bootstrap ? adminQuery(engine, field(input)) : "SELECT 1";
             Handlers.register();
             try (var archive = Archive.create(new File("/opt/application/app.jar"));
                     var loader = new URLClassLoader(archive.getClassPathUrls(entry ->
@@ -77,8 +94,10 @@ public class WasDbProbe {
                     connection.setReadOnly(true);
                     try (var query = connection.createStatement()) {
                         query.setQueryTimeout(5);
-                        try (var result = query.executeQuery("SELECT 1")) {
-                            if (!result.next() || result.getInt(1) != 1) throw new SQLException();
+                        try (var result = query.executeQuery(sql)) {
+                            if (!result.next()) throw new SQLException();
+                            if (bootstrap) System.out.println(result.getString(1));
+                            else if (result.getInt(1) != 1) throw new SQLException();
                         }
                     }
                 }

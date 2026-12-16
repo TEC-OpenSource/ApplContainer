@@ -39,62 +39,61 @@ public class Audit {
             Map<String, ?> before,
             Map<String, ?> after,
             UUID operationId) {
-        store.statement(
-                        "INSERT INTO"
-                            + " {logs}.audit_log(actor_id,table_id,row_key,operation,before_value,after_value,request_id,actor_role,operation_id)"
-                            + " VALUES (?,?,?,?,?,?,?,?,?)")
-                .params(
-                        actor,
-                        table,
-                        key,
-                        action,
-                        safe(before),
-                        safe(after),
-                        store.names().uuid(actor == 0 && EventContext.id() == null ? operationId : EventContext.id()),
-                        EventContext.role(),
-                        store.names().uuid(operationId))
-                .update();
+        try {
+            store.statement(
+                            "INSERT INTO"
+                                + " {logs}.audit_log(actor_id,table_id,row_key,operation,before_value,after_value,request_id,actor_role,operation_id)"
+                                + " VALUES (?,?,?,?,?,?,?,?,?)")
+                    .params(
+                            actor,
+                            table,
+                            key,
+                            action,
+                            safe(before),
+                            safe(after),
+                            store.names().uuid(actor == 0 && EventContext.id() == null ? operationId : EventContext.id()),
+                            EventContext.role(),
+                            store.names().uuid(operationId))
+                    .update();
+        } catch (RuntimeException failure) {
+            EventContext.stage("AUDIT_INSERT");
+            throw failure;
+        }
     }
 
-    /**
-     * Store only the operation and target on failure, after the business transaction has rolled
-     * back.
-     */
     public <T> T attempt(
             long actor,
             Long table,
             String tableName,
             String operation,
             java.util.function.Supplier<T> work) {
+        EventContext.stage(operation);
         try {
             return work.get();
         } catch (RuntimeException failure) {
-            try {
-                var separate =
-                        new org.springframework.transaction.support.TransactionTemplate(
-                                app.tx().getTransactionManager());
-                separate.setPropagationBehavior(
-                        org.springframework.transaction.TransactionDefinition
-                                .PROPAGATION_REQUIRES_NEW);
-                separate.executeWithoutResult(
-                        tx ->
-                                app.statement(
-                                                """
-                                                INSERT INTO {logs}.audit_log(actor_id, table_id, target_name, operation, result,request_id,actor_role)
-                                                VALUES (?, ?, ?, ?, 'FAILURE',?,?)
-                                                """)
-                                        .params(
-                                                actor,
-                                                table,
-                                                tableName,
-                                                operation,
-                                                app.names().uuid(EventContext.id()),
-                                                EventContext.role())
-                                        .update());
-            } catch (org.springframework.dao.DataAccessException auditFailure) {
-                failure.addSuppressed(auditFailure);
-            }
+            failed(actor, table, tableName, operation, failure);
             throw failure;
+        }
+    }
+
+    // The failed transaction cannot store its own failure. Never replace the original error
+    // if the independent audit transaction also fails (for example, during an outage).
+    public void failed(long actor, Long table, String tableName, String operation, RuntimeException failure) {
+        var detail = EventContext.failure(failure, operation, table, tableName);
+        try {
+            var separate = new org.springframework.transaction.support.TransactionTemplate(
+                    app.tx().getTransactionManager());
+            separate.setPropagationBehavior(
+                    org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            separate.executeWithoutResult(tx -> app.statement("""
+                    INSERT INTO {logs}.audit_log(actor_id,table_id,target_name,operation,result,request_id,actor_role,after_value)
+                    VALUES (?,?,?,?,'FAILURE',?,?,?)
+                    """).params(actor, table, tableName, operation, app.names().uuid(EventContext.id()),
+                            EventContext.role(), json.writeValueAsString(detail)).update());
+        } catch (RuntimeException auditFailure) {
+            failure.addSuppressed(auditFailure);
+            EventContext.logFailure(auditFailure, FailureDetail.describe(auditFailure, "AUDIT_INSERT",
+                    app.names().mysql() ? "MySQL" : "PostgreSQL", 0), operation, table, tableName, EventContext.id());
         }
     }
 

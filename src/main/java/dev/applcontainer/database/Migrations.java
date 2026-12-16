@@ -1,6 +1,7 @@
 package dev.applcontainer.database;
 
 import dev.applcontainer.audit.EventContext;
+import dev.applcontainer.audit.FailureDetail;
 
 import org.flywaydb.core.Flyway;
 import org.springframework.boot.flyway.autoconfigure.FlywayMigrationStrategy;
@@ -16,8 +17,15 @@ public class Migrations implements FlywayMigrationStrategy {
         this.schemas = schemas;
     }
 
+    private void failed(Throwable failure, long start) {
+        var detail = FailureDetail.describe(failure, "MIGRATION", schemas.mysql() ? "MySQL" : "PostgreSQL",
+                (System.nanoTime() - start) / 1_000_000);
+        EventContext.logFailure(failure, detail, "MIGRATION", null, null, null);
+    }
+
     @Override
     public void migrate(Flyway legacy) {
+        long start = System.nanoTime();
         if (schemas.mysql() || schemas.single()) {
             try {
                 if (schemas.mysql() && schemas.single() && bootstrapOnly(legacy)) {
@@ -31,7 +39,7 @@ public class Migrations implements FlywayMigrationStrategy {
                 legacy.migrate();
                 EventContext.event("MIGRATION", "SUCCESS", 0, 0);
             } catch (RuntimeException failure) {
-                EventContext.event("MIGRATION", "FAILURE", 0, 0);
+                failed(failure, start);
                 throw failure;
             }
             return;
@@ -74,7 +82,7 @@ public class Migrations implements FlywayMigrationStrategy {
                 sql.execute("SELECT pg_advisory_unlock(204126,1)");
             }
         } catch (SQLException | RuntimeException failure) {
-            EventContext.event("MIGRATION", "FAILURE", 0, 0);
+            failed(failure, start);
             throw new IllegalStateException("Database migration failed", failure);
         }
     }

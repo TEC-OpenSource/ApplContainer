@@ -1,4 +1,4 @@
-import {action,byId,request,showMessage} from './common.js';
+import {action,byId,request,showError,showMessage} from './common.js';
 
 const base = '/api/admin/users/integrations/';
 const schedule = value => value?.replace('T', ' ') ?? '없음';
@@ -26,7 +26,7 @@ export async function integrations(refresh) {
         busy = true;
         message.hidden = true;
         try { await fn(); }
-        catch (e) { message.classList.add('error'); message.textContent = e.message; message.hidden = false; message.scrollIntoView({block:'nearest'}); }
+        catch (e) { showError(e, message); message.scrollIntoView({block:'nearest'}); }
         finally { busy = false; }
     }
     function showImSettings(settings) {

@@ -33,7 +33,7 @@ PostgreSQL을 다른 PostgreSQL 서버로 옮기는 절차입니다. DB 주소�
      psql -X -d "$POSTGRES_DB" -v policy_schema=policy_data -f db/upgrade/rebind.sql
 
    기본 스크립트는 table_registry와 ddl_user을 사용합니다. 등록 정보 스키마를 바꿨다면 policy_schema에 실제 이름을 지정합니다.
-   네이티브 설치 SQL 세 파일에는 rebind.sql이 없습니다. 테이블명이나 소유자가 기본값과 다르면
+   네이티브 설치 SQL 다섯 파일에는 rebind.sql이 없습니다. 테이블명이나 소유자가 기본값과 다르면
    DBA가 원본 스크립트의 참조와 소유자 검사를 실제 환경에 맞춰 검토한 뒤 적용합니다.
    재연결 후 위 조회가 0행인지 다시 확인합니다.
 

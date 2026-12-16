@@ -24,12 +24,12 @@ python3 scripts/package-deploy.py --platform linux/arm64 --output-dir dist/arm64
 
 ## 산출물과 전달
 
-기본 출력 경로는 `dist/`입니다. 파일명은 `pom.xml`의 버전을 따릅니다. 아래는 1.3.0 예시입니다.
+기본 출력 경로는 `dist/`입니다. 파일명은 `pom.xml`의 버전을 따릅니다. 아래는 1.4.0 예시입니다.
 
 | 대상 서버 | 배포 파일 | 체크섬 파일 |
 |---|---|---|
-| Linux AMD64 (x86_64) | `applcontainer-1.3.0-linux-amd64.tar` | `applcontainer-1.3.0-linux-amd64.tar.sha256` |
-| Linux ARM64 (aarch64) | `applcontainer-1.3.0-linux-arm64.tar` | `applcontainer-1.3.0-linux-arm64.tar.sha256` |
+| Linux AMD64 (x86_64) | `applcontainer-1.4.0-linux-amd64.tar` | `applcontainer-1.4.0-linux-amd64.tar.sha256` |
+| Linux ARM64 (aarch64) | `applcontainer-1.4.0-linux-arm64.tar` | `applcontainer-1.4.0-linux-arm64.tar.sha256` |
 
 1. 출력 경로에서 `sha256sum -c 파일명.tar.sha256`으로 해당 tar를 검증합니다.
 2. 애플리케이션을 실행할 서버의 CPU에 맞는 tar와 체크섬 파일을 함께 전달합니다.
@@ -37,4 +37,4 @@ python3 scripts/package-deploy.py --platform linux/arm64 --output-dir dist/arm64
 
 각 tar에는 WAS·PostgreSQL·MySQL 이미지, FULL·Application 구성, 설치 스크립트, 문서와 예제가 들어 있습니다. FULL은 WAS와 선택한 DB 이미지를, Application은 WAS 이미지만 불러옵니다. 배포본 최상위의 `README.txt`에서 시작하고 상세 절차는 `docs/`에서 확인합니다.
 
-배포본 최상위에는 `.env.example`과 `db.properties.example`이 있습니다. 설치 방식을 선택하면 `.env.example`을 복사해 `.env`를 만듭니다. `compose/postgres/`와 `compose/mysql/`의 `full.yaml` 또는 `application.yaml`이 설치 방식에 따라 최상위 `compose.yaml`로 복사됩니다. 두 방식 모두 `db.properties`를 만듭니다. FULL은 선택한 DB의 내부 접속 설정을 자동으로 채우고 Application은 `db.properties.example`을 복사합니다. 기존 `.env`와 `db.properties`는 덮어쓰지 않습니다. 회사별 접속 정보와 DBA 전달용 파일은 반입 파일에 포함하지 않습니다.
+배포본 최상위에는 `env.properties.example`과 `db.properties.example`이 있습니다. 설치 방식을 선택하면 `env.properties.example`을 복사해 `env.properties`를 만듭니다. `compose/postgres/`와 `compose/mysql/`의 `full.yaml` 또는 `application.yaml`이 설치 방식에 따라 최상위 `compose.yaml`로 복사됩니다. 두 방식 모두 `db.properties`를 만듭니다. FULL은 선택한 DB의 내부 접속 설정을 자동으로 채우고 Application은 `db.properties.example`을 복사합니다. 기존 `env.properties`와 `db.properties`는 덮어쓰지 않습니다. 회사별 접속 정보와 DBA 전달용 파일은 반입 파일에 포함하지 않습니다.

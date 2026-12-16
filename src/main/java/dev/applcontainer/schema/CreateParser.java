@@ -15,6 +15,8 @@ public class CreateParser extends Tokens {
         expect("CREATE");
         expect("TABLE");
         String table = table(schema);
+        if (table.equalsIgnoreCase("CREATE") && at("TABLE"))
+            throw error("CREATE TABLE이 두 번 입력됐습니다. 예제 한 문장만 붙여넣으세요.");
         var columns = new ArrayList<ColumnDefinition>();
         var constraints = new ArrayList<ConstraintDefinition>();
         expect("(");
@@ -54,7 +56,7 @@ public class CreateParser extends Tokens {
                     } else if (take("DEFAULT") && !hasDefault) {
                         hasDefault = true;
                         value = literal();
-                    } else throw error();
+                    } else throw error("컬럼 정의를 확인하세요. 다음 컬럼 앞에는 쉼표가, 마지막 컬럼 뒤에는 닫는 괄호가 필요합니다.");
                 }
                 columns.add(
                         new ColumnDefinition(
@@ -62,7 +64,8 @@ public class CreateParser extends Tokens {
             }
         } while (take(","));
         expect(")");
-        end();
+        take(";");
+        if (!peek().isEmpty()) throw error("닫는 괄호 뒤에 다른 입력이 있습니다. CREATE TABLE 문은 하나만 실행하세요.");
         return new TableDefinition(table, columns, constraints);
     }
 
@@ -89,7 +92,7 @@ public class CreateParser extends Tokens {
                         try {
                             yield Kind.valueOf(token);
                         } catch (IllegalArgumentException ex) {
-                            throw error();
+                            throw previousError("지원하지 않는 자료형입니다. 컬럼의 자료형과 길이 표기를 확인하세요.");
                         }
                     }
                 };

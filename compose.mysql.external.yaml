@@ -1,6 +1,6 @@
 services:
   application:
-    image: localhost/applcontainer:1.3.0
+    image: localhost/applcontainer:1.4.0
     build:
       context: .
       dockerfile: Containerfile
@@ -27,7 +27,7 @@ services:
       - ./.keys/application/private.pem:/run/appl-key.pem:ro,z
       - ./.vault/application:/run/appl-vault:ro,z
       - ${DB_SITE_DIR:-./db-site}:/etc/appl-db:ro,z
-      - ${DB_TLS_DIR:-./db-tls}:/etc/appl-tls:ro,z
+      - ${DB_TLS_DIR:-./db/tls}:/etc/appl-tls:ro,z
     security_opt:
       - no-new-privileges:true
     cap_drop:

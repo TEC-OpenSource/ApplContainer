@@ -40,6 +40,20 @@ class SqlPolicyTest {
                     List.of());
 
     @Test
+    void createErrorsLocateInvalidInputWithoutEchoingSql() {
+        var location = assertThrows(Problem.class, () -> new CreateParser(
+                "CREATE TABLE trial (\n  label VARCHAR(40) DEFAULT 'private-value',\n  bad\u00a0INT)"));
+        assertTrue(location.getMessage().contains("3행 6열"));
+        assertFalse(location.getMessage().contains("private-value"));
+        var duplicate = assertThrows(Problem.class, () -> new CreateParser(
+                "CREATE TABLE CREATE TABLE trial (id INT)").parse(dialect.schema()));
+        assertTrue(duplicate.getMessage().contains("두 번"));
+        var multiple = assertThrows(Problem.class, () -> new CreateParser(
+                "CREATE TABLE a (id INT); CREATE TABLE b (id INT)").parse(dialect.schema()));
+        assertTrue(multiple.getMessage().contains("하나만"));
+    }
+
+    @Test
     void definitionRoundTrip() {
         var definition =
                 new CreateParser(

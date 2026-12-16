@@ -88,14 +88,22 @@ def atomic(path, data, mode=0o600):
             Path(tmp.name).unlink(missing_ok=True)
 
 
-def read_settings():
+def env_path(root):
+    path = root / 'env.properties'
+    legacy = root / '.env'
+    return legacy if not path.exists() and legacy.is_file() else path
+
+
+def read_settings(keys=None):
+    if keys is None:
+        keys = {*LOGINS, *GROUPS['postgres'], 'MYSQL_ROOT_PASSWORD', 'ADMIN_PASSWORD'}
     values = {}
-    for line in (ROOT / '.env').read_text().splitlines():
+    for line in env_path(ROOT).read_text().splitlines():
         match = ASSIGNMENT.match(line)
         if not match:
             continue
         key, value = match.groups()
-        if key not in {*LOGINS, *GROUPS['postgres'], 'MYSQL_ROOT_PASSWORD', 'ADMIN_PASSWORD'}:
+        if key not in keys:
             continue
         if key in values:
             raise ValueError('Duplicate ' + key)
@@ -104,8 +112,8 @@ def read_settings():
             try:
                 from dotenv import dotenv_values
             except ImportError as exc:
-                raise ValueError('Use the Python environment of podman-compose to import quoted .env values.') from exc
-            value = dotenv_values(ROOT / '.env').get(key)
+                raise ValueError('Use the Python environment of podman-compose to import quoted settings.') from exc
+            value = dotenv_values(env_path(ROOT)).get(key)
             if value and ('\n' in value or '\r' in value):
                 raise ValueError('Use a single-line credential for ' + key)
         values[key] = value
@@ -179,12 +187,12 @@ def check_names(values, engine):
 
 
 def remove_was_settings(verified):
-    path = ROOT / '.env'
+    path = env_path(ROOT)
     lines = path.read_text().splitlines(keepends=True)
     fields = {*LOGINS, *APPLICATION}
     supplied = read_settings()
     if any(supplied.get(key) and supplied[key] != verified.get(key) for key in fields):
-        raise ValueError('Existing .env credentials differ from the encrypted WAS credentials')
+        raise ValueError('Existing WAS login settings differ from the encrypted WAS credentials')
     retained = []
     for line in lines:
         match = ASSIGNMENT.match(line)
@@ -441,13 +449,57 @@ def native_values(text, engine, previous):
     return values, ''.join(sanitized)
 
 
-def apply_file(image, engine, test_project=None):
+def initial_admin_password(image, engine, values):
+    # Before Compose starts there is no WAS to exec into. Only pass the APP login on stdin.
+    tls_dir = os.environ.get('DB_TLS_DIR') or read_settings({'DB_TLS_DIR'}).get('DB_TLS_DIR') or 'db/tls'
+    tls = ROOT / tls_dir
+    if not tls.is_dir() or ':' in str(tls):
+        raise ValueError('DB 인증서 디렉터리(db/tls 또는 DB_TLS_DIR)를 확인하세요.')
+    command = ['podman', 'run', '--rm', '--pull=never', '-i', '--cap-drop=all',
+               '-v', f'{ROOT}/scripts:/opt/appl-scripts:ro,z', '-v', f'{tls}:/etc/appl-tls:ro,z',
+               '--entrypoint', 'timeout', image, '-k', '2s', '60s', 'java', '-Xmx64m',
+               '-XX:TieredStopAtLevel=1', '-cp', '/opt/application/app.jar',
+               '/opt/appl-scripts/WasDbProbe.java', engine, 'admin-state']
+    payload = b''.join(base64.b64encode(values[key].encode()) + b'\n'
+                       for key in (ENDPOINT, 'APP_USER', 'APP_PASSWORD', NATIVE_SETTINGS))
+    try:
+        result = subprocess.run(command, input=payload, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=75)
+    except subprocess.TimeoutExpired:
+        raise ValueError('사용자 테이블 조회 시간이 초과됐습니다. DB 연결을 확인하세요.') from None
+    if result.returncode in (124, 137):
+        raise ValueError('사용자 테이블 조회 시간이 초과됐습니다. DB 연결을 확인하세요.')
+    if result.returncode == 21:
+        raise ValueError('DB 인증에 실패했습니다. APP_USER와 APP_PASSWORD를 확인하세요.')
+    if result.returncode:
+        raise ValueError('사용자 테이블을 조회할 수 없습니다. DB 연결과 TLS, 테이블 매핑 및 APP_USER 권한을 확인하세요.')
+    state = result.stdout.strip()
+    if state == b'ready':
+        return None
+    if state == b'missing':
+        raise ValueError('기존 사용자가 있지만 메인 관리자가 없습니다. 대상 DB와 사용자 테이블, main_admin 값을 확인하세요.')
+    if state != b'empty':
+        raise ValueError('사용자 테이블 상태를 확인할 수 없습니다.')
+    if not sys.stdin.isatty():
+        raise ValueError('사용자 테이블이 비어 있습니다. 터미널에서 sh scripts/start.sh를 실행하세요.')
+    print('사용자 테이블이 비어 있습니다. 메인 관리자 계정을 생성합니다.')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', getpass.GetPassWarning)
+        password = getpass.getpass('메인 관리자 비밀번호: ')
+        if not 1 <= len(password.encode()) <= 72:
+            raise ValueError('비밀번호는 1~72바이트로 입력하세요.')
+        if password != getpass.getpass('비밀번호 확인: '):
+            raise ValueError('비밀번호가 일치하지 않습니다.')
+    return password
+
+
+def apply_file(image, engine, test_project=None, startup=False):
     path = ROOT/'db.properties'
     if path.is_symlink() or not path.is_file():
         raise ValueError('Expected a regular db.properties file')
     path.chmod(0o600)
-    if (ROOT/'.env').is_file() and any(read_settings().values()):
-        raise ValueError('Remove login names and passwords from .env before using db.properties')
+    if env_path(ROOT).is_file() and any(read_settings().values()):
+        raise ValueError(f'Remove login names and passwords from {env_path(ROOT).name} before using db.properties')
     original = path.read_bytes()
     directory = VAULT/'application'
     vault = directory/'secrets.cms'
@@ -462,6 +514,7 @@ def apply_file(image, engine, test_project=None):
                            values.get(ENDPOINT, '').encode())
         print(f'DB 접속 테스트 성공 ({len(groups)}개 계정). 저장하지 않았습니다. db.properties 입력값은 그대로입니다.')
         return
+    password = initial_admin_password(image, engine, values) if startup else None
     encrypted = None
     if values != previous:
         prepare_key(image, 'application')
@@ -470,12 +523,18 @@ def apply_file(image, engine, test_project=None):
         encrypted = encrypt(image, 'application', values)
     if path.read_bytes() != original:
         raise ValueError('db.properties was edited during processing. Run again.')
+    initial = directory/'native-admin.cms'
+    if startup:
+        # Never carry an earlier failed bootstrap over to a different DB.
+        initial.unlink(missing_ok=True)
     if encrypted is not None:
         atomic(vault, encrypted, 0o444)
     if original != sanitized.encode():
         atomic(path, sanitized.encode())
     if not (VAULT/'ready').exists():
         atomic(VAULT/'ready', b'application\n')
+    if password is not None:
+        seal(image, 'application', initial, {'ADMIN_PASSWORD': password})
 
 
 def verify(image,groups,engine,upgrade=False,was_accounts=False):
@@ -490,7 +549,7 @@ def verify(image,groups,engine,upgrade=False,was_accounts=False):
                     raise ValueError('Run credentials.py was-accounts to encrypt the existing WAS login names')
                 supplied = read_settings()
                 if any(supplied.get(key) and supplied[key] != values[key] for key in APPLICATION):
-                    raise ValueError('Existing .env passwords differ from the encrypted WAS credentials')
+                    raise ValueError('Existing WAS passwords differ from the encrypted WAS credentials')
                 if was_accounts and not sys.stdin.isatty() and not all(supplied.get(k) for k in LOGINS):
                     raise ValueError('Use a terminal to enter the existing DB login names')
                 values.update(account_names(supplied, engine))
@@ -609,7 +668,8 @@ def main():
     parser.add_argument('action',choices=['apply-file','init','upgrade','check','finish','connection','was-accounts','update-was-account'])
     parser.add_argument('account', nargs='?', choices=[k.split('_')[0].lower() for k in LOGINS])
     parser.add_argument('--test-only', action='store_true', help='test the candidate login and exit without saving')
-    parser.add_argument('--initial-admin', action='store_true', help='initialize the first admin on an empty native installation')
+    parser.add_argument('--auto-admin', '--initial-admin', action='store_true',
+                        help='check the user table and prompt only for an empty installation')
     parser.add_argument('--engine', choices=('postgres', 'mysql'), help='database for a source checkout')
     parser.add_argument('--external',action='store_true')
     parser.add_argument('--project',default=os.environ.get('COMPOSE_PROJECT_NAME','applcontainer'))
@@ -618,8 +678,8 @@ def main():
         parser.error('Select one account for update-was-account only')
     if args.test_only and args.action not in ('update-was-account', 'apply-file'):
         parser.error('--test-only is for update-was-account or apply-file')
-    if args.initial_admin and (args.action != 'apply-file' or args.test_only):
-        parser.error('--initial-admin requires apply-file without --test-only')
+    if args.auto_admin and (args.action != 'apply-file' or args.test_only):
+        parser.error('--auto-admin requires apply-file without --test-only')
     marker = ROOT / 'deployment-target'
     target = marker.read_text().strip() if marker.exists() else 'full'
     if target not in INSTALL_MODES or (args.external and (marker.exists() or not (ROOT/'pom.xml').is_file())):
@@ -650,15 +710,7 @@ def main():
     with (VAULT/'.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         if args.action == 'apply-file':
-            if args.initial_admin:
-                with warnings.catch_warnings():
-                    warnings.simplefilter('error', getpass.GetPassWarning)
-                    password = getpass.getpass('Initial administrator password: ')
-                    if not password or len(password.encode()) > 72 or password != getpass.getpass('Confirm password: '):
-                        raise ValueError('Check the administrator password and confirmation (1-72 bytes)')
-            apply_file(image, engine, args.project if args.test_only else None)
-            if args.initial_admin:
-                seal(image, 'application', VAULT/'application/native-admin.cms', {'ADMIN_PASSWORD': password})
+            apply_file(image, engine, args.project if args.test_only else None, startup=args.auto_admin)
             if not args.test_only:
                 print('DB 설정을 적용했습니다. 접속 정보는 WAS 암호문에 저장됩니다.')
             return
@@ -687,7 +739,7 @@ def main():
         if args.action=='finish':
             cid = running_container(args.project, 'application')
             run(['podman','exec',cid,'curl','-fsS','http://127.0.0.1:8080/actuator/health/readiness'])
-            path=ROOT/'.env'
+            path=env_path(ROOT)
             clean=[line for line in path.read_text().splitlines()
                    if not re.match(r'^(?:[A-Z_]+_PASSWORD=|(?:MYSQL_)?BACKUP_[A-Z_]+=)',line)]
             atomic(path,('\n'.join(clean)+'\n').encode())

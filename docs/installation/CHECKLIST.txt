@@ -24,7 +24,10 @@ ApplContainer 설치·인수 점검표
    [ ] DB 종류, 설치 방식, 운영 계정, 설치 경로와 Compose 프로젝트 이름을 기록했습니다.
    [ ] 웹 접속 주소와 허용 대역을 정했습니다. FULL에서는 DB 포트를 호스트에 공개하지 않습니다.
    [ ] Application은 DB 접속 주소, 포트, DB 이름과 허용 대역을 확인했습니다. TLS를 사용하면 CA 인증서를 준비했습니다.
-   [ ] DBA가 직접 설치하면 시스템 테이블 14개(PostgreSQL) 또는 15개(MySQL)를 확인했습니다.
+   [ ] Application 최초 설치 시 python3 scripts/configure-db.py로 생성한 db/dba/를 DBA에게 전달했습니다.
+   [ ] 02-create.sql로 객체를 생성하고 03-grant.sql로 권한을 부여한 뒤 04-insert.sql로 초기 데이터를 적재했습니다.
+   [ ] DBA가 05-check.sql로 시스템 테이블 14개(PostgreSQL) 또는 15개(MySQL)를 확인했습니다.
+       required_id_1은 PostgreSQL 2개, MySQL 3개가 모두 OK입니다.
        FULL은 WAS 기동 후 log_data에 설치 이력 테이블이 하나 더 생깁니다.
    [ ] 분리 구성에서 업무 테이블은 table_data, 테이블 등록 정보와 권한은 policy_data에 있습니다.
        DB_SCHEMA 하나만 사용하는 경우 모든 테이블이 해당 스키마에 있습니다.
@@ -39,7 +42,7 @@ ApplContainer 설치·인수 점검표
    아래는 FULL 예시입니다. 설치 때 지정한 프로젝트 이름을 사용합니다.
 
       export COMPOSE_PROJECT_NAME=applcontainer
-      podman-compose -p "$COMPOSE_PROJECT_NAME" ps
+      sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" ps
       python3 scripts/credentials.py check
 
    [ ] FULL은 application과 선택한 DB가, Application은 application만 실행 중입니다.

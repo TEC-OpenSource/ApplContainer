@@ -90,12 +90,12 @@ def export_image(package, name, tag, platform):
 
 def copy_files(package):
     for name in ('LICENSE', 'db.properties.example', 'scripts/configure-db.py', 'scripts/select-install.py', 'scripts/start-service.sh', 'scripts/start.sh',
-                 'scripts/credentials.py', 'scripts/WasDbProbe.java',
+                 'scripts/stop.sh', 'scripts/compose.sh', 'scripts/credentials.py', 'scripts/WasDbProbe.java',
                  'db/init/01-roles.sql', 'db/mysql/01-bootstrap.sh', 'db/upgrade/rebind.sql'):
         dst = package / name
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, dst)
-    shutil.copyfile(ROOT / 'deploy/application/.env.example', package / '.env.example')
+    shutil.copyfile(ROOT / 'deploy/application/env.properties.example', package / 'env.properties.example')
     shutil.copytree(ROOT / 'src/main/resources/db/migration', package / 'db/migration')
     shutil.copytree(ROOT / 'example', package / 'example', ignore=shutil.ignore_patterns('.*'))
     docs = ROOT / 'docs'

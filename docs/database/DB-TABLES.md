@@ -2,7 +2,7 @@
 
 ApplContainer의 기본 테이블명과 컬럼 정의입니다. DBA가 SQL로 설치하면 PostgreSQL에 14개, MySQL에 15개가 생성됩니다. Flyway가 설치를 관리하면 이력 테이블이 하나 더 생깁니다. 사용자가 생성한 업무 테이블은 집계에서 제외했습니다.
 
-회사에서 지정한 이름을 사용할 때는 [명명 규칙](DB-NAMING.md)에 따라 아래 이름을 설정 파일의 실제 이름과 대조합니다. DBA가 SQL로 설치한 직후에는 `03-check.sql`로 시스템 테이블별 행 수를 확인합니다.
+회사에서 지정한 이름을 사용할 때는 [명명 규칙](DB-NAMING.md)에 따라 아래 이름을 설정 파일의 실제 이름과 대조합니다. DBA가 SQL로 설치한 직후에는 `05-check.sql`로 시스템 테이블별 행 수를 확인합니다.
 
 ## 테이블 목록
 
@@ -226,7 +226,7 @@ PostgreSQL 인덱스에는 operation_id가 있는 행만 포함됩니다. 사용
 | 4 / 5 | `row_key` | `TEXT` | `TEXT` | Y | — | 대상 행 또는 관리 항목의 식별값 |
 | 5 / 6 | `operation` | `TEXT` | `VARCHAR(64)` | N | — | 작업 유형 |
 | 6 / 7 | `before_value` | `TEXT` | `LONGTEXT` | Y | — | 변경 전 값 또는 요약 |
-| 7 / 8 | `after_value` | `TEXT` | `LONGTEXT` | Y | — | 변경 후 값 또는 요약 |
+| 7 / 8 | `after_value` | `TEXT` | `LONGTEXT` | Y | — | 성공 시 변경 후 값 또는 요약. 실패 시 원인·확인 방법과 DB 오류 코드 등을 담은 JSON |
 | 8 / 10 | `occurred_at` | `TIMESTAMPTZ` | `DATETIME(6)` | N | 현재 시각 | 이력 기록 시각 |
 | 9 / 9 | `result` | `TEXT` | `VARCHAR(16)` | N | SUCCESS | 실행 결과 |
 | 11 / 11 | `request_id` | `UUID` | `CHAR(36)` | Y | — | 요청 UUID |

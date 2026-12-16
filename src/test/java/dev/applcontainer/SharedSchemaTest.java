@@ -144,8 +144,27 @@ class SharedSchemaTest {
                 for (String user : List.of("TESTDB", "ddl_user", "query_user", "crud_user"))
                     sql.execute(mysql ? "ALTER USER '" + user + "'@'%' IDENTIFIED BY 'test-pass'"
                             : "ALTER ROLE \"" + user + "\" PASSWORD 'test-pass'");
-                install(db, mysql, "02-install.sql");
-                install(db, mysql, "03-check.sql");
+                install(db, mysql, "02-create.sql");
+                install(db, mysql, "03-grant.sql");
+                String hr = single ? "TEST_DB" : "HR_DATA";
+                String policy = single ? "TEST_DB" : "POLICY_DATA";
+                String[] required = mysql
+                        ? new String[]{hr + ".EAI_SETTINGS", hr + ".IM_SETTINGS", policy + ".POLICY_LOCK"}
+                        : new String[]{"\"" + hr + "\".\"EAI_SETTINGS\"", "\"" + hr + "\".\"IM_SETTINGS\""};
+                for (String table : required) {
+                    try (var rs = sql.executeQuery("SELECT count(*) FROM " + table)) {
+                        assertTrue(rs.next());
+                        assertEquals(0, rs.getInt(1));
+                    }
+                }
+                install(db, mysql, "04-insert.sql");
+                install(db, mysql, "05-check.sql");
+                for (String table : required) {
+                    try (var rs = sql.executeQuery("SELECT count(*) FROM " + table + " WHERE id=1")) {
+                        assertTrue(rs.next());
+                        assertEquals(1, rs.getInt(1));
+                    }
+                }
                 sql.execute("INSERT INTO " + users(mysql, single) + "(username,password_hash,role,main_admin) VALUES ('admin','x','ADMIN',true)");
             }
             if (single) {
@@ -201,6 +220,11 @@ class SharedSchemaTest {
                 assertEquals("ASSETS", rs.getString(1));
                 assertFalse(rs.next());
             }
+            for (String example : List.of("test_groups.sql", "test_rows.sql")) {
+                service.create(Files.readString(Path.of("example", example)));
+            }
+            assertEquals(3, tables.inventory().size());
+            assertTrue(query.run("SELECT * FROM test_rows").rows().isEmpty());
             for (String role : List.of("ddl_user", "query_user", "crud_user"))
                 try (var conn = DriverManager.getConnection(url, role, "test-pass");
                         var sql = conn.createStatement()) {

@@ -46,6 +46,9 @@
                            role="combobox" autocomplete="off" aria-autocomplete="list" aria-expanded="false" aria-controls="history-table-options">
                     <ul id="history-table-options" class="search-options" role="listbox" aria-label="테이블 검색 결과" hidden></ul>
                 </div>
+                <label class="history-request">요청 ID
+                    <input name="requestId" type="search" autocomplete="off" spellcheck="false" placeholder="요청 ID 붙여넣기">
+                </label>
                 <label>작업<select name="operation"><option value="">전체 작업</option></select></label>
                 <label>결과<select name="result"><option value="">전체 결과</option><option value="SUCCESS">성공</option><option value="FAILURE">실패</option></select></label>
                 <button class="primary" type="submit">조회</button>
@@ -239,8 +242,8 @@
         <th:block th:if="${page == 'tables'}">
             <section id="ddl-panel" class="card" hidden>
                 <div class="panel-bar"><h2>CREATE TABLE</h2><button type="button" id="create-table" class="primary">테이블 생성</button></div>
-                <p class="context-note">테이블 이름과 컬럼을 지정하세요. 생성한 테이블은 관리 대상으로 등록됩니다.</p>
-                <div class="editor tall" id="sql-editor" aria-label="테이블 생성 SQL 입력"></div>
+                <p class="context-note">CREATE TABLE 문을 하나만 입력하세요. 생성한 테이블은 관리 대상으로 등록됩니다.</p>
+                <div class="editor tall" id="sql-editor" aria-label="테이블 생성 SQL 입력" data-placeholder="CREATE TABLE"></div>
             </section>
             <section class="card" id="alter-panel" hidden>
                 <div class="panel-bar"><h2>테이블 구조 변경</h2></div>

@@ -1,4 +1,4 @@
-import {action, byId, request, searchOptionKey, showMessage} from './common.js';
+import {action, byId, request, requestReference, searchOptionKey, showError, showMessage} from './common.js';
 
 const operations = {
     EAI_SETTINGS: 'EAI 로그인 설정', IM_SETTINGS: 'IM 동기화 설정', IM_SYNC: 'IM 동기화',
@@ -13,6 +13,12 @@ const operations = {
     SET_MAPPING: '속성 매핑 설정', REMOVE_MAPPING: '속성 매핑 삭제', USER_UPDATE: '사용자 정보 변경',
     USER_ATTRIBUTE_COLUMNS: '사용자 속성 설정', GRANT_ADMIN: '관리자 권한 부여',
     REVOKE_ADMIN: '관리자 권한 해제', ACTIVATE_ACCOUNT: '계정 활성화', DEACTIVATE_ACCOUNT: '계정 비활성화'
+};
+const stages = {
+    ROW_LOCK: '행 잠금 획득', SQL_VALIDATION: 'SQL 문법 검사', METADATA: '테이블 구조 조회', TABLE_ACCESS: '테이블 접근 설정',
+    REGISTRATION_LOCK: '등록 잠금 획득', REFERENCE_CHECK: '참조 관계 확인', ROW_TRIGGERS: '행 변경 추적 트리거 생성',
+    GRANT: 'DB 권한 부여', REGISTRY_INSERT: '관리 대상 등록', AUDIT_INSERT: '감사 이력 저장',
+    REGISTRATION_COMMIT: '등록 트랜잭션 확정', IM_CONNECT: '인사 DB 연결', IM_QUERY: '인사 DB 조회'
 };
 const results = {SUCCESS: '성공', FAILURE: '실패'};
 const time = new Intl.DateTimeFormat('ko-KR', {dateStyle: 'short', timeStyle: 'medium'});
@@ -126,6 +132,11 @@ function row(event) {
 async function loadPage(pages) {
     const current = ++revision;
     const params = new URLSearchParams(filters);
+    const url = new URL(location.href);
+    if (url.searchParams.has('requestId') && url.searchParams.get('requestId') !== params.get('requestId')) {
+        url.searchParams.delete('requestId');
+        history.replaceState(history.state, '', url);
+    }
     if (pages.at(-1)) params.set('beforeId', pages.at(-1));
     byId('history-prev').disabled = true;
     byId('history-next').disabled = true;
@@ -140,6 +151,9 @@ async function loadPage(pages) {
         cursors = pages;
         nextCursor = page.nextBeforeId;
         byId('history-body').replaceChildren(...page.events.map(row));
+        byId('history-empty').textContent = params.size === 1 && params.has('requestId')
+            ? '이 요청의 변경 이력이 없습니다. 요청 ID로 WAS 로그를 확인하세요.'
+            : '조건에 맞는 이력이 없습니다.';
         byId('history-empty').hidden = page.events.length > 0;
         byId('history-count').textContent = pages.length + '페이지 · ' + page.events.length + '건';
         byId('history-prev').disabled = pages.length === 1;
@@ -147,7 +161,7 @@ async function loadPage(pages) {
     } catch (error) {
         if (current !== revision) return;
         byId('history-count').textContent = '';
-        showMessage(error.message, true);
+        showError(error);
     }
 }
 
@@ -162,18 +176,31 @@ async function openDetail(id) {
         byId('history-title').textContent = (operations[event.operation] ?? event.operation) + ' 상세';
         const fields = byId('history-fields');
         fields.replaceChildren();
-        for (const [key, value] of [
+        const entries = [
             ['이력 ID', event.id], ['시각', time.format(new Date(event.occurredAt))],
             ['작업자', (actorName(event)) + (event.role ? ' · ' + event.role : '')],
             ['대상 테이블', nameOf(event)], ['행 키·사용자 ID', event.rowKey], ['결과', results[event.result] ?? event.result],
-            ['요청 ID', event.requestId], ['작업 ID', event.operationId]
-        ]) {
+            ['요청 ID', requestReference(event.requestId)], ['작업 ID', event.operationId]
+        ];
+        const failure = detail.failure;
+        if (failure) {
+            const stage = stages[failure.stage] ?? operations[failure.stage];
+            entries.push(['실패 단계', stage ? stage + ' (' + failure.stage + ')' : failure.stage],
+                ['오류 코드', failure.code], ['실패 원인', failure.message], ['확인 방법', failure.hint],
+                ['처리 시간', failure.elapsedMs + ' ms']);
+            if (failure.sqlState || failure.vendorCode != null) entries.push(['DB', failure.database],
+                ['SQLSTATE', failure.sqlState], ['DB 오류 번호', failure.vendorCode]);
+        } else if (event.result === 'FAILURE') {
+            entries.push(['실패 원인', '상세 사유가 기록되지 않았습니다. 요청 ID가 있으면 WAS 로그를 확인하세요.']);
+        }
+        for (const [key, value] of entries) {
             const label = document.createElement('dt');
             const content = document.createElement('dd');
             label.textContent = key;
-            content.textContent = value ?? '—';
+            content.append(value ?? '—');
             fields.append(label, content);
         }
+        byId('history-before').closest('.history-snapshots').hidden = event.result === 'FAILURE';
         byId('history-before').textContent = detail.beforeValue ?? '기록 없음';
         byId('history-after').textContent = detail.afterValue ?? '기록 없음';
         byId('history-related-actions').hidden = !detail.hasRelated || filters.has('operationId');
@@ -181,12 +208,17 @@ async function openDetail(id) {
         showMessage();
         dialog.showModal();
     } catch (error) {
-        if (current === revision) showMessage(error.message, true);
+        if (current === revision) showError(error);
     }
 }
 
 export async function start() {
     for (const [code, label] of Object.entries(operations)) form.elements.operation.add(new Option(label, code));
+    const requestId = new URLSearchParams(location.search).get('requestId');
+    if (requestId) {
+        form.elements.requestId.value = requestId;
+        filters.set('requestId', requestId);
+    }
     tableInput.onfocus = showTables;
     tableInput.onclick = showTables;
     tableInput.onblur = closeTables;

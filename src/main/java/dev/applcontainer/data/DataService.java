@@ -3,6 +3,7 @@ package dev.applcontainer.data;
 import static dev.applcontainer.data.Records.*;
 
 import dev.applcontainer.audit.Audit;
+import dev.applcontainer.audit.EventContext;
 import dev.applcontainer.authorization.Access;
 import dev.applcontainer.database.*;
 import dev.applcontainer.database.Stores.Store;
@@ -117,7 +118,11 @@ public class DataService {
                             var pk = table.primary().getFirst();
                             String key = change.key();
                             Map<String, String> before = null, after = null;
-                            if (!insert) before = repo.locked(c, table, key);
+                            if (!insert) {
+                                EventContext.stage("ROW_LOCK");
+                                before = repo.locked(c, table, key);
+                                EventContext.stage(operation);
+                            }
                             var grants = access.policy(entry, actor);
                             if (!insert) {
                                 var current = row(table, before, actor, grants);
@@ -238,7 +243,9 @@ public class DataService {
             repo.lockForRead(c, entry.name(), entry.relation());
             var table = metadata.inspect(c, entry.name());
             if (!table.readOnlyReason().isEmpty()) throw Problem.invalid(table.readOnlyReason());
+            EventContext.stage("SQL_VALIDATION");
             var command = new MutationParser(input.sql()).parse(table);
+            EventContext.stage(confirmation == null ? "MUTATION_PREVIEW" : "BULK_UPDATE");
             boolean insert = command.operation().equals("INSERT");
             boolean bulk = command.operation().equals("UPDATE")
                     && !table.primary().getFirst().name().equals(command.conditionColumn());

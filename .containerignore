@@ -15,7 +15,12 @@ db-site/
 db-tls/
 db-names.properties
 db.properties
+env.properties
+env.mysql.properties
 db-dba/
+db/dba/
+db/dba-*/
+db/tls/
 im-secrets/
 db-server-tls/
 __pycache__/

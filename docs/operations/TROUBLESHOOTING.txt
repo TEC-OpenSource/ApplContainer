@@ -5,7 +5,7 @@ ApplContainer 오류 확인
 
    export COMPOSE_PROJECT_NAME=applcontainer
    cat deployment-engine deployment-target
-   podman-compose -p "$COMPOSE_PROJECT_NAME" ps
+   sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" ps
    podman volume ls
 
 1. Existing database volume
@@ -14,8 +14,8 @@ ApplContainer 오류 확인
    기본 이름은 PostgreSQL이 applcontainer_database, MySQL이 applcontainer_mysql_database입니다.
 
    기존 데이터로 다시 시작
-     원래 설치 디렉터리에서 .env, .keys와 .vault가 해당 DB의 설정인지 확인합니다.
-     컨테이너가 중지 상태면 podman-compose -p "$COMPOSE_PROJECT_NAME" start를 실행합니다.
+     원래 설치 디렉터리에서 env.properties, .keys와 .vault가 해당 DB의 설정인지 확인합니다.
+     컨테이너가 중지 상태면 sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" start를 실행합니다.
      컨테이너가 없으면 sh scripts/start.sh를 실행합니다.
      기존 설정을 잃어버렸다면 4번을 먼저 확인합니다.
 
@@ -24,7 +24,7 @@ ApplContainer 오류 확인
 
        export COMPOSE_PROJECT_NAME=appltest
 
-     podman volume ls로 새 이름의 볼륨이 없는지 확인합니다. .env의 APP_PORT도 비어 있는 포트로 바꿉니다.
+     podman volume ls로 새 이름의 볼륨이 없는지 확인합니다. env.properties의 APP_PORT도 비어 있는 포트로 바꿉니다.
      새 프로젝트 이름으로 sh scripts/start.sh를 실행하고 이후 명령에서도 같은 이름을 사용합니다.
      이 구성은 빈 DB로 시작합니다. 기존 데이터를 사용하려고 프로젝트 이름을 바꾸면 안 됩니다.
 
@@ -48,7 +48,7 @@ ApplContainer 오류 확인
 4. Initialize credentials first / Restore the missing private key / Credential verification failed
 
    신규 설치라면 구성에 맞는 최초 설정을 완료했는지 확인합니다.
-   FULL은 sh scripts/start.sh로 초기화합니다. Application에서 최초 관리자를 만들 때는 sh scripts/start.sh --initial-admin을 사용합니다.
+   두 설치 방식 모두 sh scripts/start.sh로 기동합니다. 최초 관리자 비밀번호는 터미널에서 입력합니다.
    기존 DB에 WAS만 연결한다면 docs/installation/EXTERNAL-DB.txt를 따릅니다.
 
    사용 중인 설치라면 .vault/ready와 서비스별 .keys, .vault가 같은 설치에서 나온 것인지 확인합니다.
@@ -68,21 +68,80 @@ ApplContainer 오류 확인
 
    설치한 서비스에 해당하는 명령만 실행합니다.
 
-     podman-compose -p "$COMPOSE_PROJECT_NAME" logs application
-     podman-compose -p "$COMPOSE_PROJECT_NAME" logs postgres
-     podman-compose -p "$COMPOSE_PROJECT_NAME" logs mysql
+     sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" logs application
+     sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" logs postgres
+     sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" logs mysql
 
    DB가 먼저 기동됐는지, 마운트한 스크립트와 인증서를 읽을 수 있는지 확인합니다.
    SELinux 사용 시 마운트 경로의 레이블을 확인합니다. 권한 오류를 해결하려고 개인 키를 공개하지 않습니다.
    WAS 상태가 UP이면 서비스 주소, APP_BIND, APP_PORT, 방화벽과 프록시 설정을 확인합니다.
-   기존 DB에서 Check existing database and main administrator가 나오면 대상 DB와 사용자 테이블 매핑,
-   기존 메인 관리자 유무를 확인합니다. 데이터가 있는 테이블에 초기 관리자 생성을 다시 요청하지 않습니다.
+   Application은 sh scripts/start.sh 실행 시 사용자 테이블을 조회합니다. 기본 위치는 hr_data.users입니다.
+   DB_SCHEMA, hr_data, users를 변경했다면 실제 이름을 사용합니다. 기존 DB에 연결했는데 관리자 비밀번호를
+   새로 묻는다면 Ctrl+C로 취소한 뒤 접속 대상과 테이블 매핑을 확인합니다.
+   사용자 테이블에 행이 있는데 main_admin이 참인 사용자가 없으면 기동을 중단합니다.
+   Check existing database and main administrator 오류가 발생해도 같은 항목을 확인합니다.
+   DBA에게 메인 관리자 유무를 확인하고 기존 사용자 정보는 그대로 둡니다.
 
    메인 관리자만 로그인할 수 있다면 User Management에서 EAI 로그인 사용 여부를 먼저 확인합니다.
    추가 관리자와 일반 사용자는 IM 재직 상태와 계정 활성 여부도 확인합니다.
    로그를 공유하기 전에 계정, 주소, 개인 정보와 접속 정보가 노출되지 않는지 확인합니다.
 
-7. cannot index slice/array
+7. Application 선택 후 db/dba/가 없거나 로그인 시 EmptyResultDataAccessException이 발생할 때
+
+   설치 방식만 선택하면 db/dba/는 생기지 않습니다. ApplContainer를 처음 설치한다면 README.txt 2-2의 A를 따릅니다.
+   이미 WAS를 기동했거나 설치 상태가 불분명하면 기존 설치 폴더에서 점검 파일을 따로 만듭니다.
+
+     python3 scripts/configure-db.py --output db/dba-review
+
+   이 명령은 DB에 접속하지 않습니다. 기존 폴더가 있다면 다른 출력 경로를 지정합니다.
+   생성된 파일 중 db/dba-review/05-check.sql만 DBA에게 전달합니다. 01~04를 일괄 재실행하지 않습니다.
+   DBA가 실제 설치 대상과 테이블 이름을 확인한 뒤 05-check.sql을 실행합니다.
+   로그에 Access.fence가 나오면 MySQL의 policy_lock, EaiSettings.current는 eai_settings,
+   ImSync.state는 im_settings에서 id=1인 행을 확인합니다. required_id_1이 MISSING이면 해당 행이 없습니다.
+   객체는 02-create.sql, 접근 권한은 03-grant.sql, 필수 초기 행은 04-insert.sql과 대조합니다.
+   일부 행만 누락된 경우 실제 DB와 이름을 확인하고 DBA가 해당 INSERT만 검토합니다.
+
+8. Table Management에서 테이블 생성 시 400 응답이 나올 때
+
+   브라우저 개발자 도구의 Network에서 Fetch/XHR을 선택합니다. 테이블 생성 요청은 POST /api/admin/tables입니다.
+   생성 요청이 성공하고 이후 목록이나 권한을 읽는 GET만 실패했다면 CREATE를 반복하지 않습니다.
+   F12 → Network → POST /api/admin/tables → Response에서 아래 항목을 확인합니다.
+
+   - message, hint는 실패 원인과 다음에 확인할 항목입니다.
+   - code는 앱이 분류한 오류입니다. INVALID_SQL이면 DB 실행 전 검사에서 중단된 것입니다.
+     line과 column이 있으면 해당 행과 열을 확인합니다. CREATE TABLE이 두 번 들어갔거나
+     마크다운 기호가 포함됐다면 입력칸을 비우고 예제 한 문장만 붙여넣습니다.
+   - 관리자에게는 실패 단계(stage)와 DB 종류(database)가 표시됩니다.
+     DB가 제공한 SQLSTATE(sqlState)와 오류 번호(vendorCode)는 값이 있을 때만 표시됩니다.
+   - requestId는 응답 헤더의 X-Request-ID와 같습니다. elapsedMs는 요청 시작부터 오류 감지까지 걸린 시간입니다.
+
+   관리자는 오류 메시지에서 요청 ID를 누르면 새 탭에서 해당 요청의 이력을 볼 수 있습니다.
+   직접 검색하려면 History Management에서 전체 이력으로 검색 조건을 지웁니다. 요청 ID에 Response의 requestId 또는
+   WAS 로그의 request= 뒤에 있는 ID 전체를 붙여 넣고 조회합니다. 실패한 항목의 상세에서 실패 단계와
+   원인을 확인합니다. DB 연결 장애나 감사 이력 저장 실패로 기록이 없다면 요청 ID로 WAS 로그를 확인합니다.
+
+     podman ps --format '{{.Names}}'
+     podman logs <WAS컨테이너명> 2>&1 | grep -F '응답에서 복사한 requestId'
+
+   event=DATABASE에서 operation은 요청 작업, stage는 실패 단계입니다. exception과 source는
+   예외 종류와 앱 코드 위치입니다. 예외 원문, SQL과 입력값을 기록하지 않습니다.
+
+   - CREATE_TABLE에서 DB_TABLE_EXISTS이면 같은 이름의 테이블이 있습니다. 목록을 새로고침합니다.
+   - METADATA는 컬럼·키 조회, ROW_TRIGGERS는 MySQL 행 변경 추적 트리거 생성 단계입니다.
+   - GRANT에서 DB_PRIVILEGE가 발생하면 DDL 계정이 다른 계정에 권한을 부여할 수 있는지 확인합니다.
+   - REGISTRY_INSERT는 관리 대상 등록, AUDIT_INSERT는 감사 이력 저장 단계입니다.
+     같은 요청에 오류가 두 건이면 최초 실패와 실패 이력 저장 오류를 구분합니다.
+   - REGISTRATION_CLEANUP은 MySQL 등록 실패 후 정리 작업도 실패한 경우입니다.
+
+   MySQL에서는 구조 변경이 일부 반영될 수 있습니다. 대상 테이블과 관리 등록 여부부터 확인하고 DBA와
+   02-create.sql의 함수·트리거, 03-grant.sql의 DDL 계정 권한을 대조합니다. 전체 SQL을 재실행하지 않습니다.
+   WAS 로그에도 요청 ID가 없다면 대상 컨테이너와 프록시 로그를 확인합니다. 인증 헤더나 쿠키는 공유하지 않습니다.
+
+   SQL Query는 변경 이력을 남기지 않습니다. Response와 WAS 로그를 같은 요청 ID로 대조합니다.
+   DB_TIMEOUT이면 QUERY_METADATA에서 테이블 구조를 읽다가 지연됐는지, QUERY_EXECUTE에서
+   조회 자체가 지연됐는지 구분합니다. 전자는 테이블 잠금, 후자는 조회 범위와 JOIN 조건부터 확인합니다.
+
+9. cannot index slice/array
 
    Podman 6.1.4와 podman-compose 1.0.6에서 기존 컨테이너에 up을 반복할 때 나타날 수 있습니다.
    설정이 그대로라면 start를 사용합니다. 설정을 변경했다면 OPERATIONS.txt 1단계의

@@ -23,6 +23,30 @@ export TESTCONTAINERS_RYUK_DISABLED=true
 
 Linux Rootless Podman은 사용자 소켓을 활성화한 뒤 `DOCKER_HOST=unix://${XDG_RUNTIME_DIR}/podman/podman.sock`으로 설정할 수 있습니다. 테스트는 실제 PostgreSQL과 MySQL 컨테이너를 사용합니다. 최초 실행 전에 두 DB 이미지가 필요합니다. [Testcontainers 런타임 문서](https://java.testcontainers.org/supported_docker_environment/)
 
+## DBA 설치 SQL 분리와 예제 테이블 생성
+
+PostgreSQL과 MySQL에서 단일·분리 스키마를 각각 확인합니다. 01부터 05까지 파일 순서대로 실행합니다.
+03 직후에는 연동 설정과 MySQL 잠금 테이블이 비어 있고 04 이후에는 각 id=1 행이 하나씩 있어야 합니다.
+두 DB에서 `example/test_groups.sql`과 `example/test_rows.sql`을 각각 실행해 테이블 생성과 조회를 확인합니다.
+
+테이블 생성 API에 `CREATE TABLE`을 중복해서 보내면 400을 반환하고 운영 로그에 요청 ID와
+`event=CREATE_TABLE`, `result=INVALID_SQL`을 기록합니다. 같은 요청 ID로 400 응답 로그를 대조합니다.
+예제 원문을 한 문장씩 보내면 정상적으로 생성됩니다.
+
+## WAS 설정 파일과 설치 경로
+
+2026-12-16에 Python 테스트 52개가 통과했습니다. 설치 방식 선택 시 `env.properties`와 `db/tls/`가 생성되고, DBA 전달 파일은 `configure-db.py`를 실행한 뒤 `db/dba/`에 생성되는지 확인했습니다.
+
+PostgreSQL과 MySQL의 FULL·Application 구성에서 podman-compose 1.0.6의 `config`로 웹 주소와 포트, 관리자 ID, 조회 한도와 인증서 경로를 확인했습니다. `.env`가 함께 있어도 `env.properties` 값이 적용됐습니다. 이 검증에서는 컨테이너를 기동하지 않았습니다.
+
+## Application 최초 관리자 생성과 서비스 중지
+
+2026-12-16에 ARM64 Podman 6.1.4와 podman-compose 1.0.6에서 v1.3 WAS 이미지와 변경한 스크립트를 함께 검증했습니다. Python 테스트 50개가 통과했습니다.
+
+- Application에서 PostgreSQL은 기본 사용자 테이블, MySQL은 단일 스키마의 `TEST.EMPLOYEES`를 사용했습니다. 빈 테이블에서 `sh scripts/start.sh`로 비밀번호를 두 번 입력한 뒤 관리자 로그인과 임시 암호문 삭제를 확인했습니다.
+- PostgreSQL에서 메인 관리자가 없는 기존 사용자 테이블과 존재하지 않는 테이블을 각각 지정했습니다. 두 경우 모두 기동을 중단하고 저장된 DB 접속 암호문을 유지했습니다.
+- 두 DB의 FULL과 Application에서 `sh scripts/stop.sh`로 중지한 뒤 표준 입력 없이 다시 기동하고 기존 계정으로 로그인했습니다. Application에서는 외부 DB가 계속 실행됐고 FULL에서는 WAS와 DB가 함께 중지됐습니다.
+
 ## 설치 방식과 스키마 검증
 
 2026-12-15에 ARM64 Podman 6.1.4와 podman-compose 1.0.6에서 빌드한 JAR을 임시 이미지로 실행했습니다. 배포용 tar를 만들거나 다시 불러오지 않았습니다.
@@ -32,7 +56,7 @@ Linux Rootless Podman은 사용자 소켓을 활성화한 뒤 `DOCKER_HOST=unix:
 | FULL | 자동 초기화 및 기동 상태 UP | 자동 초기화 및 기동 상태 UP |
 | Application | DBA SQL 설치, 외부 DB 연결, 최초 관리자 생성 및 기동 상태 UP | DBA SQL 설치, 외부 DB 연결, 최초 관리자 생성 및 기동 상태 UP |
 
-FULL은 두 DB 모두 설치 방식 선택 시 `.env`와 `db.properties`가 생성됩니다. 연결 풀 크기 4, 대기 시간 9,000ms를 지정하고 WAS 컨테이너에 두 설정이 전달되는지 확인했습니다. 컨테이너를 내린 뒤 같은 볼륨으로 다시 기동해 `db.properties`와 WAS 계정 암호문이 그대로 유지되고 기동 상태가 UP인지 확인했습니다.
+당시 배포본의 FULL은 두 DB 모두 설치 방식 선택 시 `.env`와 `db.properties`가 생성됐습니다. 연결 풀 크기 4, 대기 시간 9,000ms를 지정하고 WAS 컨테이너에 두 설정이 전달되는지 확인했습니다. 컨테이너를 내린 뒤 같은 볼륨으로 다시 기동해 `db.properties`와 WAS 계정 암호문이 그대로 유지되고 기동 상태가 UP인지 확인했습니다.
 
 Application은 테스트 DB를 별도 컨테이너에서 실행하고 호스트에 연결한 포트로 접속했습니다. 명명 규칙 변경 전에는 두 DB에서 계정명과 스키마·테이블 이름 지정, 암호화 후 `@vault` 치환을 확인했습니다. PostgreSQL FULL에서 개발용 데이터와 JOIN 예제를 두 번 실행한 뒤 테스트 데이터 3,000건과 등록 정보 4건을 확인했습니다.
 
@@ -83,6 +107,19 @@ ARM64에서 PostgreSQL과 MySQL을 각각 별도 컨테이너로 실행하고 �
 | 브라우저 | Chromium 기반 Whale에서 로그인·로그아웃, 폼 CRUD·셀 편집, SQL 실행, 관리자 화면과 권한 토글, 구조 변경, 일반 사용자 3,000행 검색·정렬·필터·CSV |
 
 Whale의 화면 너비를 390px, 768px, 1360px로 바꿔 Excel 파일 선택 버튼과 파일명의 클릭 영역, 등록 미리보기, 권한·초기화 체크박스와 사용자 수정 창을 확인했습니다. SQL 편집기에서 참조 테이블을 바꿔도 입력문이 유지됐습니다. 일반 사용자에게는 조회 권한이 있는 테이블의 컬럼만 표시됐습니다. [JOIN 예제](../../example/fixtures/join-queries.txt) 여섯 문장을 SQL Query에서 실행해 결과값과 NULL 표시를 확인했습니다.
+
+## v1.4.0 폐쇄망 배포본 검증
+
+2026-12-16에 ARM64 장비에서 Podman 6.1.4와 podman-compose 1.0.6을 사용했습니다. AMD64는 에뮬레이션으로 실행했습니다.
+
+- PostgreSQL 18.7과 MySQL 9.7.4.1을 사용한 통합 테스트를 포함해 Maven 테스트 118개와 Python 설치·배포 테스트 53개가 통과했습니다.
+- 두 tar의 SHA-256과 내부 파일 70개의 체크섬을 각각 확인했습니다. WAS와 두 DB 이미지의 CPU, 이미지 ID와 레이어 해시를 검사했습니다. WAS의 `BOOT-INF` 파일 392개는 각각 `./mvnw verify`로 빌드한 JAR와 일치했습니다.
+- FULL은 두 CPU와 두 DB 조합에서 기동, 관리자 로그인, 빈 테이블 목록 조회, 예제 테이블 생성과 중지를 확인했습니다. 같은 테이블을 다시 생성해 발생한 `DB_TABLE_EXISTS` 오류의 요청 ID로 이력 API를 조회하면 해당 실패 이력 한 건이 반환됐습니다.
+- Application은 네 조합에서 WAS 이미지 로드, 설정 파일 생성, 단일 스키마와 지정한 계정·테이블 이름을 반영한 DBA SQL 5개 생성을 확인했습니다. 실제 DB에 SQL을 적용하는 과정은 소스 통합 테스트에서 검증했습니다.
+
+메모리 약 2GB인 VM에서 두 MySQL 구성을 동시에 실행했을 때 메모리 부족으로 DB가 재시작되고 로그인 요청이 503을 반환했습니다. 새 테스트 볼륨에서 한 구성씩 다시 설치해 검증했습니다. MySQL 9.7은 Flyway가 검증한 버전인 9.4보다 높다는 경고가 표시됩니다.
+
+실제 AMD64 장비와 Podman 4.4.1 환경에서는 이번 배포본을 실행하지 않았습니다.
 
 ## v1.3.0 폐쇄망 배포본 검증
 

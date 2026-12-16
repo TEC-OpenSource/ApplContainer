@@ -41,7 +41,11 @@ public final class ExcelRows {
         public final List<Issue> errors;
 
         public Invalid(List<Issue> errors) {
-            super("파일의 입력값을 확인하세요.");
+            this(errors, null);
+        }
+
+        Invalid(List<Issue> errors, java.sql.SQLException cause) {
+            super("파일의 입력값을 확인하세요.", cause);
             this.errors = List.copyOf(errors);
         }
     }

@@ -2,11 +2,35 @@ export const byId = id => document.getElementById(id);
 export const admin = document.body.dataset.admin === 'true';
 export const page = document.body.dataset.page;
 
-export function showMessage(text = '', error = false) {
+export function showMessage(text = '') {
     const box = byId('feedback');
     box.textContent = text;
-    box.classList.toggle('error', error);
+    box.classList.remove('error');
     box.hidden = !text;
+}
+
+export function requestReference(id) {
+    if (!admin || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return id;
+    const link = document.createElement('a');
+    link.className = 'request-link';
+    link.href = '/history?' + new URLSearchParams({requestId: id});
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = id;
+    link.title = 'History Management에서 요청 이력 보기 (새 탭)';
+    return link;
+}
+
+export function showError(error, box = byId('feedback'), prefix = '') {
+    box.textContent = prefix + (error.message || '요청을 완료하지 못했습니다.');
+    if (error.requestId) {
+        const reference = document.createElement('span');
+        reference.className = 'request-id';
+        reference.append('(요청 ID ', requestReference(error.requestId), ')');
+        box.append(' ', reference);
+    }
+    box.classList.add('error');
+    box.hidden = false;
 }
 
 export async function request(path, method = 'GET', body) {
@@ -24,6 +48,10 @@ export async function request(path, method = 'GET', body) {
     if (!response.ok) {
         const error = new Error(payload?.message || (response.status === 403 ? '요청 권한 또는 로그인 상태를 확인하세요.' : '요청을 완료하지 못했습니다.'));
         error.status = response.status;
+        error.requestId = payload?.requestId || response.headers.get('X-Request-ID');
+        if (payload?.hint && (payload.code?.startsWith('DB_') || payload.code === 'IM_DATABASE')) {
+            error.message += ' ' + payload.hint;
+        }
         error.code = payload?.code;
         error.issues = payload?.errors || [];
         throw error;
@@ -38,7 +66,7 @@ export function action(id, handler) {
         button.dataset.busy = 'true';
         button.setAttribute('aria-busy', 'true');
         try { await handler(); }
-        catch (error) { showMessage(error.message, true); }
+        catch (error) { showError(error); }
         finally { delete button.dataset.busy; button.removeAttribute('aria-busy'); }
     });
 }

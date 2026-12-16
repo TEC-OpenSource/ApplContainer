@@ -1,5 +1,5 @@
 import {integrations} from './user-integrations.js';
-import {action,byId,request,showMessage} from './common.js';
+import {action,byId,request,showError,showMessage} from './common.js';
 
 const columnsPath = '/api/admin/user-attribute-columns';
 let columns = [];
@@ -104,8 +104,7 @@ export async function start() {
                 await request(columnsPath,'PUT',{previous:columns, columns:keys});
             }
         } catch (error) {
-            errorBox.textContent = error instanceof SyntaxError ? '사용자 속성의 JSON 형식을 확인하세요.' : error.message;
-            errorBox.hidden = false;
+            showError(error instanceof SyntaxError ? new Error('사용자 속성의 JSON 형식을 확인하세요.') : error, errorBox);
             errorBox.scrollIntoView({block:'nearest'});
             return;
         }

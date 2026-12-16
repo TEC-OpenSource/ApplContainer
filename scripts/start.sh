@@ -9,11 +9,9 @@ fi
 target=full
 if [ -f deployment-target ]; then target=$(cat deployment-target); fi
 mode=
-initial=
 compose=compose.yaml
 case "$target/${1:-local}" in
-    full/local|application/local) ;;
-    application/--initial-admin) initial=--initial-admin;;
+    full/local|application/local|application/--initial-admin) ;;
     full/external)
         if [ -f deployment-target ] || [ ! -f pom.xml ]; then exit 2; fi
         engine=${2:-postgres}
@@ -30,7 +28,7 @@ if [ "$target" = application ] && [ ! -f db.properties ]; then
     exit 1
 fi
 if [ -f db.properties ] && { [ "$target" = application ] || [ -n "$mode" ]; }; then
-    python3 scripts/credentials.py apply-file --project "$project" $mode $initial
+    python3 scripts/credentials.py apply-file --project "$project" $mode --auto-admin
 fi
 python3 scripts/credentials.py check --project "$project" $mode
 if [ "$target" = full ] && [ -f deployment-target ]; then
@@ -41,16 +39,21 @@ if [ "$target" = full ] && [ -f deployment-target ]; then
         esac
     done < db.properties
 fi
-if command -v podman-compose >/dev/null 2>&1; then
-    podman-compose -p "$project" -f "$compose" up --no-build -d
+application_container() {
+    for label in io.podman.compose.project com.docker.compose.project; do
+        ids=$(podman ps -aq --filter "label=$label=$project" --filter label=com.docker.compose.service=application)
+        if [ -n "$ids" ]; then printf '%s\n' "$ids"; return; fi
+    done
+}
+# podman-compose 1.0.6 cannot read the config hash of existing containers on newer Podman.
+id=$(application_container)
+if [ -n "$id" ]; then
+    set -- start
 else
-    podman compose -p "$project" -f "$compose" up --no-build -d
+    set -- up --no-build -d
 fi
-service=application
-id=$(podman ps -aq --filter "label=io.podman.compose.project=$project" --filter "label=com.docker.compose.service=$service")
-if [ -z "$id" ]; then
-    id=$(podman ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service")
-fi
+sh scripts/compose.sh -p "$project" -f "$compose" "$@"
+id=$(application_container)
 test -n "$id"
 i=0
 while [ "$i" -lt 90 ]; do
@@ -61,5 +64,5 @@ while [ "$i" -lt 90 ]; do
     sleep 2
     i=$((i+1))
 done
-echo "$service health check failed. Check the container logs." >&2
+echo 'application health check failed. Check the container logs.' >&2
 exit 1

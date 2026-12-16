@@ -1,6 +1,7 @@
 package dev.applcontainer.schema;
 
 import dev.applcontainer.audit.Audit;
+import dev.applcontainer.audit.EventContext;
 import dev.applcontainer.authorization.Access;
 import dev.applcontainer.database.*;
 import dev.applcontainer.database.Stores.Store;
@@ -63,8 +64,18 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
 
     public long create(String sql) {
         access.fence(true);
-        access.actor().requireAdmin();
-        return create(new CreateParser(sql).parse(dialect.schema()));
+        var actor = access.actor();
+        actor.requireAdmin();
+        EventContext.stage("SQL_VALIDATION");
+        TableDefinition definition;
+        try {
+            definition = new CreateParser(sql).parse(dialect.schema());
+        } catch (Problem invalid) {
+            audit.failed(actor.id(), null, null, "CREATE_TABLE", invalid);
+            throw invalid;
+        }
+        EventContext.stage("CREATE_TABLE");
+        return create(definition);
     }
 
     public long create(TableDefinition definition) {
@@ -94,6 +105,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
                                     try (var statement = c.createStatement()) {
                                         statement.execute(create);
                                     }
+                                EventContext.stage("TABLE_ACCESS");
                                 mysql.tableAccess(c, name, false);
                                 return dialect.relation(c, name);
                             });
@@ -124,6 +136,8 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
                                 return null;
                             });
                 } catch (RuntimeException cleanup) {
+                    EventContext.logFailure(cleanup, dev.applcontainer.audit.FailureDetail.describe(
+                            cleanup, "REGISTRATION_CLEANUP", "MySQL", 0), "REGISTER", null, name, EventContext.id());
                     failure.addSuppressed(cleanup);
                 }
                 throw failure;
@@ -142,18 +156,26 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
     private long finishRegistration(
             Connection c, Access.Actor actor, String name, boolean created, Long expected)
             throws SQLException {
+        EventContext.stage("REGISTRATION_LOCK");
         dialect.lockRegistration(c, name);
+        EventContext.stage("METADATA");
         var info = metadata.inspect(c, name);
         if (expected != null && info.relation() != expected) throw Problem.conflict();
         if (dialect instanceof Mysql mysql && info.primary().size() == 1) {
+            EventContext.stage("REFERENCE_CHECK");
             mysql.checkRowReferences(c, name);
+            EventContext.stage("ROW_TRIGGERS");
             mysql.rowTriggers(c, name, name, info.primary().getFirst());
         }
+        EventContext.stage("GRANT");
         dialect.grant(c, name);
+        EventContext.stage("REGISTRY_INSERT");
         long id = dialect.register(c, name, info.relation());
+        EventContext.stage("AUDIT_INSERT");
         if (created)
             audit.record(ddl, actor.id(), id, null, "CREATE_TABLE", null, Map.of("table", name));
         audit.record(ddl, actor.id(), id, null, "REGISTER", null, Map.of("table", name));
+        EventContext.stage("REGISTRATION_COMMIT");
         return id;
     }
 
@@ -170,7 +192,10 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
             String token) {}
 
     public Preview alter(long id, AlterRequest request, boolean apply) {
-        return alter(id, new AlterParser(request.sql()).change(dialect.schema()), request, apply);
+        EventContext.stage("SQL_VALIDATION");
+        var change = new AlterParser(request.sql()).change(dialect.schema());
+        EventContext.stage("ALTER_ACCESS");
+        return alter(id, change, request, apply);
     }
 
     public Preview alter(

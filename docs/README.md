@@ -9,16 +9,16 @@
 | FULL | WAS와 PostgreSQL 또는 MySQL | [최초 기동 2-1](installation/README.txt) |
 | Application | 외부 DB에 연결할 WAS | [최초 기동 2-2](installation/README.txt) |
 
-두 방식 모두 최상위에 `.env`와 `db.properties`를 만듭니다. FULL은 내부 DB 설정을 자동으로 채우고 DB 포트를 호스트에 공개하지 않습니다. Application은 같은 서버에 직접 설치한 DB와 다른 서버에서 운영하는 DB에 모두 연결할 수 있습니다.
+두 방식 모두 최상위에 `env.properties`와 `db.properties`를 만듭니다. FULL은 내부 DB 설정을 자동으로 채우고 DB 포트를 호스트에 공개하지 않습니다. Application은 같은 서버에 직접 설치한 DB와 다른 서버에서 운영하는 DB에 모두 연결할 수 있습니다.
 
 ### Application에서 사용할 DB 준비
 
 | DB 상태 | 진행 방법 |
 |---|---|
 | 시스템 테이블과 메인 관리자가 있음 | [기존 DB에 연결](installation/EXTERNAL-DB.txt) |
-| 빈 DB에 DBA가 시스템 테이블을 생성함 | [DBA가 실행할 SQL 생성과 WAS 기동](installation/NATIVE-DB.txt) |
+| DB 서버만 있고 ApplContainer는 처음 설치함 | [DBA가 실행할 SQL 생성과 WAS 기동](installation/NATIVE-DB.txt) |
 
-WAS 담당자가 `db.properties`에 계정명과 스키마·테이블 이름을 입력하고 DBA에게 `db-dba/`만 전달합니다. DBA는 [PostgreSQL](installation/DBA-POSTGRES.txt) 또는 [MySQL](installation/DBA-MYSQL.txt) 안내에 따라 SQL을 실행합니다. 기존 DB에 연결할 때는 SQL 생성과 실행을 생략합니다.
+ApplContainer를 처음 설치할 때는 WAS 담당자가 `db.properties`에서 계정명과 스키마·테이블 이름을 확인한 뒤 `python3 scripts/configure-db.py`를 실행합니다. 생성된 `db/dba/`와 대상 DB 이름을 DBA에게 전달합니다. DBA는 [PostgreSQL](installation/DBA-POSTGRES.txt) 또는 [MySQL](installation/DBA-MYSQL.txt) 안내에 따라 SQL을 실행합니다. ApplContainer가 이미 설치된 DB에 WAS만 연결할 때는 SQL 생성과 실행을 생략합니다.
 
 ## 항목별 문서
 

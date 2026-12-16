@@ -6,16 +6,16 @@
 
 기존 PostgreSQL과 함께 시험할 때는 Compose 프로젝트 이름과 웹 포트를 다르게 지정합니다.
 
-1. 프로젝트 루트에서 `cp .env.mysql.example .env.mysql`을 실행합니다. `.env.mysql` 권한을 600으로 설정하고 웹 관리자 비밀번호를 변경합니다. `db.local.properties.example`을 `db.properties`로 복사하고 권한을 600으로 설정한 뒤 MySQL 초기 비밀번호와 다섯 계정의 비밀번호를 입력합니다.
+1. 프로젝트 루트에서 `cp env.mysql.properties.example env.mysql.properties`을 실행합니다. `env.mysql.properties` 권한을 600으로 설정하고 웹 관리자 비밀번호를 변경합니다. `db.local.properties.example`을 `db.properties`로 복사하고 권한을 600으로 설정한 뒤 MySQL 초기 비밀번호와 다섯 계정의 비밀번호를 입력합니다.
 2. `APP_BIND`와 `APP_PORT`를 지정합니다. 로컬 기본값은 `127.0.0.1:8080`입니다. 사내 서버에서는 서비스 IP 또는 `0.0.0.0`에 바인딩할 수 있습니다. DB 포트는 호스트에 공개하지 않습니다.
 3. 아래 명령으로 설치한 뒤 `/login`에서 설정한 관리자 계정으로 접속합니다. 이후 재시작 시 같은 프로젝트 이름과 볼륨을 사용합니다.
 
 ```sh
-sh scripts/local-compose.sh --env-file .env.mysql -p applmysql -f compose.mysql.yaml up --build -d
-sh scripts/local-compose.sh --env-file .env.mysql -p applmysql -f compose.mysql.yaml logs application
+sh scripts/local-compose.sh --env-file env.mysql.properties -p applmysql -f compose.mysql.yaml up --build -d
+sh scripts/local-compose.sh --env-file env.mysql.properties -p applmysql -f compose.mysql.yaml logs application
 ```
 
-시험을 마치고 정지할 때는 `sh scripts/local-compose.sh --env-file .env.mysql -p applmysql -f compose.mysql.yaml down`을 실행합니다.
+시험을 마치고 정지할 때는 `sh scripts/local-compose.sh --env-file env.mysql.properties -p applmysql -f compose.mysql.yaml down`을 실행합니다.
 
 Podman 6.1.4와 podman-compose 1.0.6 조합에서 이미 실행 중인 프로젝트에 `up`을 반복하면 `io.podman.compose.config-hash` 레이블 오류가 날 수 있습니다. 서비스를 잠시 멈출 수 있는 시간에 같은 환경 파일·프로젝트·Compose 파일로 `down`을 실행한 뒤 `up -d`로 다시 시작합니다. 이때 볼륨 삭제 옵션 `-v`를 붙이면 데이터가 삭제됩니다.
 

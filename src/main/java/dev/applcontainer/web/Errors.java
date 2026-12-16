@@ -1,60 +1,70 @@
 package dev.applcontainer.web;
 
+import dev.applcontainer.audit.EventContext;
+import dev.applcontainer.audit.FailureDetail;
+import dev.applcontainer.data.ExcelRows;
+
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.TransactionException;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.Map;
+import java.sql.SQLException;
+import java.util.*;
 
 @RestControllerAdvice
 public class Errors {
-    @ExceptionHandler(dev.applcontainer.data.ExcelRows.Invalid.class)
-    ResponseEntity<?> workbook(dev.applcontainer.data.ExcelRows.Invalid error) {
-        return ResponseEntity.badRequest()
-                .body(Map.of("message", error.getMessage(), "errors", error.errors));
+    private Map<String, Object> body(String message, FailureDetail detail) {
+        var body = new LinkedHashMap<String, Object>();
+        body.put("message", message);
+        body.put("requestId", EventContext.id());
+        if (detail != null) {
+            body.put("code", detail.code());
+            body.put("hint", detail.hint());
+            body.put("elapsedMs", detail.elapsedMs());
+            if ("ADMIN".equals(EventContext.role())) {
+                body.put("stage", detail.stage());
+                body.put("database", detail.database());
+                if (detail.sqlState() != null) body.put("sqlState", detail.sqlState());
+                if (detail.vendorCode() != null) body.put("vendorCode", detail.vendorCode());
+            }
+        }
+        return body;
+    }
+
+    @ExceptionHandler(ExcelRows.Invalid.class)
+    ResponseEntity<?> workbook(ExcelRows.Invalid error) {
+        var detail = EventContext.failure(error, "FILE_CHECK", null, null);
+        var body = body(detail.message(), detail);
+        body.put("errors", error.errors);
+        return ResponseEntity.badRequest().body(body);
     }
 
     @ExceptionHandler(Problem.class)
     ResponseEntity<?> problem(Problem error) {
-        var body = error instanceof Problem.StaleUndo
-                ? Map.of("message", error.getMessage(), "code", "UNDO_STALE")
-                : Map.of("message", error.getMessage());
+        var detail = EventContext.reported(error);
+        if (detail == null && (error instanceof Problem.SqlSyntax || error.getCause() instanceof SQLException
+                || "QUERY_VALIDATION".equals(EventContext.stage()) || "SQL_VALIDATION".equals(EventContext.stage())))
+            detail = EventContext.failure(error, error.getCause() instanceof SQLException
+                    ? "DATABASE" : "SQL_VALIDATION", null, null);
+        var body = body(error.getMessage(), detail);
+        if (error instanceof Problem.SqlSyntax syntax) {
+            body.put("line", syntax.line);
+            body.put("column", syntax.column);
+        }
+        if (error instanceof Problem.StaleUndo) body.put("code", "UNDO_STALE");
         return ResponseEntity.status(error.status).body(body);
     }
 
-    @ExceptionHandler({DataAccessException.class, java.sql.SQLException.class})
+    @ExceptionHandler({DataAccessException.class, SQLException.class, TransactionException.class})
     ResponseEntity<?> database(Exception error) {
-        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            if (cause instanceof java.sql.SQLException sql) {
-                String state = String.valueOf(sql.getSQLState());
-                dev.applcontainer.audit.EventContext.event("DATABASE", state, 0, 0);
-                if (sql instanceof java.sql.SQLTimeoutException
-                        || sql.getErrorCode() == 3024
-                        || "S1T00".equals(state))
-                    return ResponseEntity.badRequest()
-                            .body(Map.of("message", "SQL 실행 제한 시간을 초과했습니다."));
-                if ("55P03".equals(state) || sql.getErrorCode() == 1205)
-                    return problem(
-                            new Problem(
-                                    org.springframework.http.HttpStatus.CONFLICT,
-                                    "데이터가 사용 중입니다. 잠시 후 다시 시도하세요."));
-                if (java.util.Set.of("40P01", "40001").contains(state))
-                    return problem(Problem.conflict());
-                String message =
-                        switch (state) {
-                            case "57014" -> "SQL 실행 제한 시간을 초과했습니다.";
-                            case "23502" -> "필수 컬럼에 값을 입력하세요.";
-                            case "23505" -> "Primary Key 또는 Unique 값이 이미 존재합니다.";
-                            case "23503" -> "참조 무결성 제약조건을 확인하세요.";
-                            case "23514" -> "테이블의 Check 제약조건을 확인하세요.";
-                            default -> null;
-                        };
-                if (message != null)
-                    return ResponseEntity.badRequest().body(Map.of("message", message));
-            }
-        }
-        return ResponseEntity.badRequest()
-                .body(Map.of("message", "DB 요청을 완료하지 못했습니다. 값, 제약조건, 권한 또는 실행 제한을 확인하세요."));
+        var detail = EventContext.failure(error, "DATABASE", null, null);
+        int status = switch (detail.code()) {
+            case "DB_LOCK_TIMEOUT", "DB_DEADLOCK", "DB_SERIALIZATION" -> 409;
+            case "DB_CONNECTION", "DB_AUTH" -> 503;
+            default -> 400;
+        };
+        return ResponseEntity.status(status).body(body(detail.message(), detail));
     }
 
     @ExceptionHandler({
@@ -62,6 +72,6 @@ public class Errors {
         org.springframework.http.converter.HttpMessageNotReadableException.class
     })
     ResponseEntity<?> input(Exception error) {
-        return ResponseEntity.badRequest().body(Map.of("message", "입력 형식을 확인하세요."));
+        return ResponseEntity.badRequest().body(body("입력 형식을 확인하세요.", null));
     }
 }

@@ -1,9 +1,9 @@
-import {action, byId, fillSelector, request, searchOptionKey, showEmpty, showMessage, showNote} from './common.js';
+import {action, byId, fillSelector, request, searchOptionKey, showEmpty, showError, showMessage, showNote} from './common.js';
 import {renderColumnList} from './fields.js';
-import {createSqlEditor} from './widgets.js';
+import {createSqlEditor, readSql, sqlTableName} from './widgets.js';
 
 let inventory = [], selected, editor, editorPromise, permissions, generation = 0;
-let activeTab = 'inventory', refreshGeneration = 0, alterEditor, alterPrefix, readUser;
+let activeTab = 'inventory', refreshGeneration = 0, alterEditor, readUser;
 
 function cell(row, value) {
     const td = document.createElement('td');
@@ -21,7 +21,7 @@ function renderInventory() {
         link.textContent = metadata.name;
         link.addEventListener('click', () => {
             byId('table-selector').value = metadata.name;
-            selectTable(metadata.name).catch(error => showMessage(error.message, true));
+            selectTable(metadata.name).catch(showError);
         });
         cell(tr, '').append(link);
         cell(tr, metadata.schema);
@@ -62,7 +62,7 @@ function grantItem(label, disabled, revoke) {
     button.onclick = async () => {
         button.disabled = true;
         try { await revoke(); }
-        catch (error) { showMessage(error.message, true); }
+        catch (error) { showError(error); }
         finally { button.disabled = disabled; }
     };
     li.append(name, button);
@@ -146,7 +146,7 @@ function renderPermissions() {
             const button=document.createElement('button');
             button.textContent=remove?'삭제':m.active?'비활성화':'활성화';
             button.onclick=()=>request(prefix+'/mappings',remove?'DELETE':'PUT',{...m,active:!m.active})
-                .then(()=>refresh(selected.id)).catch(e=>showMessage(e.message,true));
+                .then(()=>refresh(selected.id)).catch(showError);
             li.append(button);
         }
         return li;
@@ -154,21 +154,10 @@ function renderPermissions() {
 }
 
 async function selectAlterTable(name, version) {
-    const prefix = 'ALTER TABLE "' + name.replaceAll('"', '""') + '"';
     alterEditor ??= createSqlEditor(byId('alter-sql'));
     const editor = await alterEditor;
-    if (version !== generation || prefix === alterPrefix) return;
-    const sql = editor.getValue();
-    if (!sql.trim()) {
-        editor.setValue(prefix + ' ');
-        editor.setPosition({lineNumber: 1, column: prefix.length + 2});
-    } else if (alterPrefix && sql.startsWith(alterPrefix) && /^(?:\s|$)/.test(sql.slice(alterPrefix.length))) {
-        editor.executeEdits('table-selector', [{
-            range: {startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: alterPrefix.length + 1},
-            text: prefix
-        }]);
-    }
-    alterPrefix = prefix;
+    if (version !== generation) return;
+    editor.updateOptions({placeholder: 'ALTER TABLE ' + sqlTableName(name)});
 }
 
 async function selectTable(name) {
@@ -235,7 +224,7 @@ async function setTab(tab) {
     showMessage('');
     await selectTable(byId('table-selector').value);
     if (tab === 'ddl' && activeTab === tab) {
-        editorPromise ??= createSqlEditor(byId('sql-editor'), 'CREATE TABLE ');
+        editorPromise ??= createSqlEditor(byId('sql-editor'));
         editor = await editorPromise;
         if (activeTab === tab) editor.focus();
     }
@@ -272,7 +261,7 @@ async function suggestKeys() {
 }
 
 export async function start() {
-    byId('table-selector').onchange = e => selectTable(e.target.value).catch(error => showMessage(error.message, true));
+    byId('table-selector').onchange = e => selectTable(e.target.value).catch(showError);
     const search = byId('user-search');
     search.onfocus = search.onclick = readCandidates;
     search.oninput = () => {
@@ -289,10 +278,10 @@ export async function start() {
             await request('/api/admin/tables/' + table.id + '/edit-mode', 'PUT',
                 {previous: permissions.editMode, mode: selector.value});
             if (table === selected) showMessage('수정·삭제 권한 방식을 변경했습니다.');
-        } catch (error) { showMessage(error.message, true); }
-        if (table === selected) await selectTable(table.metadata.name).catch(e => showMessage(e.message, true));
+        } catch (error) { showError(error); }
+        if (table === selected) await selectTable(table.metadata.name).catch(showError);
     };
-    byId('row-key').onfocus = () => suggestKeys().catch(error => showMessage(error.message, true));
+    byId('row-key').onfocus = () => suggestKeys().catch(showError);
     action('grant-row', () => rowPermission(selected, Number(byId('row-user').value), byId('row-key').value, false));
     action('public-read',async()=>{
         await request('/api/admin/tables/'+selected.id+'/visibility','PUT',{enabled:byId('public-read').checked});
@@ -305,7 +294,9 @@ export async function start() {
     let pending;
     action('alter-preview',async()=>{
         const version = generation;
-        const id=selected.id, body={sql:(await alterEditor).getValue(),reset:byId('reset-data').checked};
+        const editor = await alterEditor;
+        if (version !== generation || activeTab !== 'alter') return;
+        const id = selected.id, body = {sql: readSql(editor, 'ALTER TABLE 문을 입력하세요.'), reset: byId('reset-data').checked};
         const preview=await request('/api/admin/tables/'+id+'/alter/preview','POST',body);
         if (version !== generation || activeTab !== 'alter') return;
         pending={id,body:{...body,token:preview.token}};
@@ -332,10 +323,18 @@ export async function start() {
         showMessage('관리 대상에 등록했습니다.');
     });
     action('create-table', async () => {
-        const {id} = await request('/api/admin/tables', 'POST', {sql: editor.getValue()});
-        editor.setValue('CREATE TABLE ');
-        await refresh(id);
-        await setTab('inventory');
+        const sql = readSql(editor, 'CREATE TABLE 문을 입력하세요.');
+        let created;
+        try {
+            created = await request('/api/admin/tables', 'POST', {sql});
+            editor.setValue('');
+            await refresh(created.id);
+            await setTab('inventory');
+        } catch (error) {
+            const stage = created ? '테이블은 생성됐지만 목록을 불러오지 못했습니다. ' : '';
+            showError(error, byId('feedback'), stage);
+            return;
+        }
         showMessage('테이블을 생성하고 관리 대상에 등록했습니다.');
     });
     action('grant', () => permissionChange(true, readUser.id));

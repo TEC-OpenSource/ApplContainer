@@ -40,8 +40,9 @@ class DeploymentTest(unittest.TestCase):
             directory = self.package / 'compose'
             self.assertFalse((self.package / 'profiles').exists())
             self.assertFalse((self.package / 'db-names.properties.example').exists())
-            self.assertFalse(list(self.package.rglob('.env')))
-            self.assertEqual(list(self.package.rglob('.env.example')), [self.package / '.env.example'])
+            self.assertFalse(list(self.package.rglob('.env*')))
+            self.assertFalse(list(self.package.rglob('env.properties')))
+            self.assertEqual(list(self.package.rglob('env.properties.example')), [self.package / 'env.properties.example'])
             self.assertFalse((self.package / 'db.properties').exists())
             self.assertNotRegex((self.package / 'db.properties.example').read_text(), r'(?m)^# [0-9]+\.')
             self.assertEqual({p.name for p in directory.iterdir()}, {'mysql', 'postgres'})
@@ -51,10 +52,11 @@ class DeploymentTest(unittest.TestCase):
                     path = directory / engine / (role + '.yaml')
                     compose = yaml.safe_load(path.read_text())
                     services = compose['services']
+                    self.assertIn('${DB_TLS_DIR:-./db/tls}:/etc/appl-tls:ro,z', services['application']['volumes'])
                     expected = {'application', engine} if role == 'full' else {'application'}
                     self.assertEqual(set(services), expected)
                     self.assertNotIn('ports', services.get(engine, {}))
-                    self.assertNotIn('DB_BIND', (self.package / '.env.example').read_text())
+                    self.assertNotIn('DB_BIND', (self.package / 'env.properties.example').read_text())
                     for service in services.values():
                         self.assertNotIn('build', service)
                         self.assertEqual(service['platform'], 'linux/' + arch)
@@ -80,9 +82,15 @@ class DeploymentTest(unittest.TestCase):
                     self.assertNotEqual(subprocess.run(command + [invalid], **options).returncode, 0)
                 self.assertFalse((self.package / 'loads').exists())
                 result = subprocess.run(command + [role], **options)
-                self.assertEqual((self.package / '.env').read_bytes(), (self.package / '.env.example').read_bytes())
-                self.assertEqual((self.package / '.env').stat().st_mode & 0o777, 0o600)
+                self.assertEqual((self.package / 'env.properties').read_bytes(), (self.package / 'env.properties.example').read_bytes())
+                self.assertEqual((self.package / 'env.properties').stat().st_mode & 0o777, 0o600)
+                self.assertFalse((self.package / '.env').exists())
                 self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue((self.package / 'db/tls').is_dir())
+                self.assertFalse((self.package / 'db-tls').exists())
+                self.assertFalse((self.package / 'db/dba').exists())
+                for hint in ('python3 scripts/configure-db.py', 'db/dba/', 'db/tls/', '05-check.sql'):
+                    self.assertEqual(hint in result.stdout, role == 'Application')
                 db = self.package / 'db.properties'
                 self.assertEqual(db.stat().st_mode & 0o777, 0o600)
                 for key in ('APP', 'CRUD', 'QUERY', 'DDL'):
@@ -112,13 +120,22 @@ class DeploymentTest(unittest.TestCase):
                 self.assertEqual((self.package / 'deployment-target').read_text().strip(), role.lower())
                 original = self.package / 'compose' / engine / (role.lower() + '.yaml')
                 self.assertEqual((self.package / 'compose.yaml').read_bytes(), original.read_bytes())
-                (self.package / '.env').write_text('APP_PORT=9100\n')
+                certificate = self.package / 'db/tls' / ('ca.pem' if engine == 'postgres' else 'ca.jks')
+                certificate.write_bytes(b'test certificate')
+                if role == 'Application':
+                    generate = [sys.executable, '-B', 'scripts/configure-db.py']
+                    subprocess.run(generate, check=True, **options)
+                    self.assertEqual({p.name for p in (self.package / 'db/dba').iterdir()},
+                                     {'01-accounts.sql', '02-create.sql', '03-grant.sql', '04-insert.sql', '05-check.sql', 'README.txt'})
+                    self.assertFalse((self.package / 'db-dba').exists())
+                (self.package / 'env.properties').write_text('APP_PORT=9100\n')
                 edited = db.read_text().replace('DB_POOL_SIZE=8', 'DB_POOL_SIZE=5')
                 db.write_text(edited)
                 result = subprocess.run(command + [role], **options)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual((self.package / '.env').read_text(), 'APP_PORT=9100\n')
+                self.assertEqual((self.package / 'env.properties').read_text(), 'APP_PORT=9100\n')
                 self.assertEqual(db.read_text(), edited)
+                self.assertEqual(certificate.read_bytes(), b'test certificate')
                 expected *= 2
                 alternative = 'full' if role == 'Application' else 'application'
                 self.assertNotEqual(subprocess.run(command + [alternative], **options).returncode, 0)
@@ -176,6 +193,8 @@ class DeploymentTest(unittest.TestCase):
             content = content.replace('APP_USER=app_user', 'APP_USER=TESTDB')
             content = content.replace('policy_data=policy_data', 'policy_data=ACL')
             content = content.replace('table_registry=table_registry', 'table_registry=TAB_INFO')
+            content = content.replace('policy_lock=policy_lock', 'policy_lock=ACL_LOCK')
+            content = content.replace('im_settings=im_settings', 'im_settings=SYNC_CONFIG')
             config.write_text(content)
             other = 'mysql' if engine == 'postgres' else 'postgres'
             self.assertNotEqual(subprocess.run(command + [other], **opts).returncode, 0)
@@ -184,11 +203,27 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(config.read_text(), content)
             self.assertEqual({p.name for p in output.iterdir()},
-                             {'01-accounts.sql', '02-install.sql', '03-check.sql', 'README.txt'})
+                             {'01-accounts.sql', '02-create.sql', '03-grant.sql', '04-insert.sql', '05-check.sql', 'README.txt'})
             self.assertIn('TESTDB', (output / '01-accounts.sql').read_text())
             quote = '"' if engine == 'postgres' else '`'
-            self.assertIn(f'{quote}ACL{quote}.{quote}TAB_INFO{quote}', (output / '03-check.sql').read_text())
+            self.assertIn(f'{quote}ACL{quote}.{quote}TAB_INFO{quote}', (output / '05-check.sql').read_text())
+            checks = (output / '05-check.sql').read_text().splitlines()
+            required = [line for line in checks if 'AS required_id_1' in line]
+            self.assertEqual(len(required), 3 if engine == 'mysql' else 2)
+            self.assertTrue(all('id=1' in line and "'MISSING'" in line for line in required))
+            self.assertTrue(any('SYNC_CONFIG' in line for line in required))
+            self.assertEqual(any('`ACL`.`ACL_LOCK`' in line for line in required), engine == 'mysql')
+            self.assertIn('05-check.sql', result.stdout)
             guide = (output / 'README.txt').read_text()
+            self.assertIn('required_id_1', guide)
+            self.assertIn('im_settings=hr_data.SYNC_CONFIG', guide)
+            self.assertEqual('policy_lock=ACL.ACL_LOCK' in guide, engine == 'mysql')
+            self.assertIn('WAS 담당자에게 회신', guide)
+            for sql in output.glob('*.sql'):
+                self.assertIn(sql.name, guide)
+                self.assertTrue(sql.read_text().startswith('-- ' + sql.name + ' | '))
+            self.assertIn('-- im_settings | ', (output / '05-check.sql').read_text())
+            self.assertIn('SYNC_CONFIG' + quote + '(id) VALUES(1)', (output / '04-insert.sql').read_text())
             self.assertIn('psql' if engine == 'postgres' else 'mysql', guide)
             self.assertIn('APP_USER=TESTDB', guide)
             self.assertIn('policy_data=ACL', guide)
@@ -213,13 +248,71 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(subprocess.run(command + args, **options).returncode, 12)
             fields = calls.read_text().split()
             self.assertEqual(fields[:2], ['scripts/credentials.py', expected])
-            self.assertEqual('--initial-admin' in fields, bool(args))
+            self.assertEqual('--auto-admin' in fields, mode == 'application')
             calls.unlink()
         marker.write_text('full')
         (self.package / '.vault').mkdir()
         (self.package / '.vault/ready').touch()
         self.assertEqual(subprocess.run(command, **options).returncode, 12)
         self.assertEqual(calls.read_text().split()[1], 'check')
+
+    def test_stop_is_scoped_to_the_selected_project_and_keeps_volumes(self):
+        self.prepare()
+        (self.package / 'env.properties').touch()
+        provider = self.base / 'podman-compose'
+        provider.write_text('#!/bin/sh\necho "$@" > commands\n')
+        provider.chmod(0o700)
+        options = dict(cwd=self.base, capture_output=True, text=True,
+                       env=dict(os.environ, PATH=str(self.base) + os.pathsep + os.environ['PATH'],
+                                COMPOSE_PROJECT_NAME='trial'))
+        command = ['sh', str(self.package/'scripts/stop.sh')]
+        self.assertNotEqual(subprocess.run(command, **options).returncode, 0)
+        for mode in ('application', 'full'):
+            (self.package/'deployment-target').write_text(mode)
+            subprocess.run(command, check=True, **options)
+            self.assertEqual((self.package/'commands').read_text().strip(), '--env-file env.properties -p trial -f compose.yaml stop')
+            self.assertNotEqual(subprocess.run(command + ['-v'], **options).returncode, 0)
+
+    def test_start_reuses_stopped_application(self):
+        self.prepare()
+        (self.package / 'env.properties').touch()
+        (self.package/'deployment-target').write_text('application')
+        (self.package/'db.properties').touch()
+        for name, body in {
+            'python3': 'exit 0',
+            'podman': 'if [ "$1" = ps ] && [ -f created ]; then echo existing-id; fi',
+            'podman-compose': 'echo "$@" > commands; touch created',
+        }.items():
+            tool = self.base / name
+            tool.write_text('#!/bin/sh\n' + body + '\n')
+            tool.chmod(0o700)
+        options = dict(cwd=self.package, capture_output=True, text=True,
+                       env=dict(os.environ, PATH=str(self.base) + os.pathsep + os.environ['PATH'],
+                                COMPOSE_PROJECT_NAME='trial'))
+        for expected in ('up --no-build -d', 'start'):
+            subprocess.run(['sh', 'scripts/start.sh'], check=True, timeout=5, **options)
+            self.assertEqual((self.package/'commands').read_text().strip(), '--env-file env.properties -p trial -f compose.yaml ' + expected)
+
+    def test_compose_and_credentials_use_the_same_settings(self):
+        import credentials
+        from unittest.mock import patch
+        self.prepare()
+        provider = self.base / 'podman-compose'
+        provider.write_text('#!/bin/sh\necho "$@"\n')
+        provider.chmod(0o700)
+        options = dict(cwd=self.package, capture_output=True, text=True,
+                       env=dict(os.environ, PATH=str(self.base) + os.pathsep + os.environ['PATH']))
+        command = ['sh', 'scripts/compose.sh']
+        self.assertNotEqual(subprocess.run(command + ['ps'], **options).returncode, 0)
+        with patch.object(credentials, 'ROOT', self.package):
+            for name, port in [('.env', '8200'), ('env.properties', '8300')]:
+                (self.package / name).write_text('APP_PORT=' + port + '\n')
+                result = subprocess.run(command + ['ps'], check=True, **options)
+                self.assertEqual(result.stdout.strip(), '--env-file ' + name + ' ps')
+                self.assertEqual(credentials.read_settings({'APP_PORT'}), {'APP_PORT': port})
+        override = ['--env-file', 'env.mysql.properties', 'ps']
+        result = subprocess.run(command + override, check=True, **options)
+        self.assertEqual(result.stdout.split(), override)
 
     def test_database_only_marker_is_rejected(self):
         self.prepare()

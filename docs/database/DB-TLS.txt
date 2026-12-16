@@ -30,25 +30,26 @@ FULL의 기본 내부 연결과 브라우저의 HTTPS 설정은 이 절차에 �
 
 2. WAS 담당자 — CA 인증서 등록
 
-   application 구성을 선택하면 db-tls/가 생성됩니다. 아래 명령에서 company-ca.pem은
+   Application을 선택하면 db/tls/가 생성됩니다. 아래 명령에서 company-ca.pem은
    DBA와 지문을 대조한 CA 인증서입니다. 기존 인증서나 저장소가 있으면 교체 대상을 먼저 확인합니다.
 
    PostgreSQL
 
-     cp company-ca.pem db-tls/ca.pem
+     cp company-ca.pem db/tls/ca.pem
 
    MySQL
 
    JDK의 keytool을 사용할 수 있는 장비에서 신뢰할 CA 공개 인증서를 JKS에 등록합니다.
    아래 명령은 WAS 설치 디렉터리에서 실행하는 예입니다. 별도 장비에서 만들었다면 ca.jks만 반입합니다.
 
-     keytool -importcert -alias company-db-ca -file company-ca.pem -storetype JKS -keystore db-tls/ca.jks
-     keytool -list -keystore db-tls/ca.jks -storetype JKS
+     keytool -importcert -alias company-db-ca -file company-ca.pem -storetype JKS -keystore db/tls/ca.jks
+     keytool -list -keystore db/tls/ca.jks -storetype JKS
 
    WAS의 실행 계정(컨테이너 UID 10001)이 디렉터리와 파일을 읽을 수 있어야 합니다.
    umask 077을 적용했다면 복사한 CA 파일의 권한도 확인합니다. 공개 인증서만 담은 ca.pem이나
    ca.jks는 0644로 설정할 수 있습니다. 이 권한을 개인 키나 db.properties에 적용하지 않습니다.
-   다른 호스트 경로를 쓰려면 .env에 DB_TLS_DIR을 지정합니다. 컨테이너 경로는 /etc/appl-tls입니다.
+   다른 호스트 경로를 쓰려면 env.properties에 DB_TLS_DIR을 지정합니다. 컨테이너 경로는 /etc/appl-tls입니다.
+   기존 설치의 db-tls/에 인증서가 있다면 env.properties에 DB_TLS_DIR=./db-tls를 지정해 그대로 사용할 수 있습니다.
 
 3. 원래 설치 절차로 돌아가기
 

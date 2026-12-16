@@ -98,7 +98,7 @@ class WasCredentialTest(unittest.TestCase):
                     base = Path(tmp)
                     (base / 'ready').touch()
                     names = {key: 'corp_' + key.lower() for key in credentials.LOGINS}
-                    (base / '.env').write_text(''.join(f'{key}={value}\n' for key, value in names.items()))
+                    (base / 'env.properties').write_text(''.join(f'{key}={value}\n' for key, value in names.items()))
                     passwords = {key: 'existing-' + key for key in credentials.APPLICATION}
                     expected = {**passwords, **names}
                     with patch.object(credentials, 'VAULT', base), patch.object(credentials, 'ROOT', base), \
@@ -119,7 +119,7 @@ class WasCredentialTest(unittest.TestCase):
             (base / 'application').mkdir()
             vault = base / 'application/secrets.cms'
             vault.write_bytes(b'original')
-            config = base / '.env'
+            config = base / 'env.properties'
             config.write_text('CRUD_PASSWORD=different\n')
             old = b''.join(k.encode() + b'=' + base64.b64encode(b'original-password') + b'\n'
                            for k in credentials.APPLICATION)
@@ -141,7 +141,7 @@ class WasCredentialTest(unittest.TestCase):
             (base / 'application').mkdir()
             file = base / 'application/secrets.cms'
             file.write_bytes(b'original')
-            (base / '.env').write_text('')
+            (base / 'env.properties').write_text('')
             raw = b''.join(k.encode() + b'=' + base64.b64encode(b'existing') + b'\n'
                            for k in credentials.APPLICATION)
             with patch.object(credentials, 'VAULT', base), patch.object(credentials, 'ROOT', base), \
@@ -268,7 +268,7 @@ class ExistingDatabaseTest(unittest.TestCase):
 
     def test_was_template_and_db_defaults(self):
         import credentials
-        for file in ('.env.example', '.env.mysql.example', 'deploy/application/.env.example'):
+        for file in ('env.properties.example', 'env.mysql.properties.example', 'deploy/application/env.properties.example'):
             settings = (ROOT / file).read_text()
             self.assertNotRegex(settings, r'(?m)^(DB_|MYSQL_|POSTGRES_|(?:APP|QUERY|DDL|CRUD|MIGRATION)_(?:USER|PASSWORD))')
         template = (ROOT / 'db.properties.example').read_text()
@@ -441,6 +441,65 @@ class ExistingDatabaseTest(unittest.TestCase):
             self.assertFalse((base / 'application/secrets.cms').exists())
 
 
+class InitialAdminTest(unittest.TestCase):
+    def probe(self, state, inputs=(), code=0, tty=True):
+        import base64
+        import credentials
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        values = {credentials.ENDPOINT: 'jdbc:postgresql://db/work', 'APP_USER': 'custom_login',
+                  'APP_PASSWORD': 'test-password', credentials.NATIVE_SETTINGS: 'appl.db.names[users]=EMPLOYEES'}
+        result = SimpleNamespace(returncode=code, stdout=state)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(credentials, 'ROOT', Path(tmp)), \
+                patch.dict('os.environ', DB_TLS_DIR=tmp), patch.object(sys.stdin, 'isatty', return_value=tty), \
+                patch.object(credentials.subprocess, 'run', return_value=result) as run, \
+                patch.object(credentials.getpass, 'getpass', side_effect=inputs) as prompt, patch('builtins.print'):
+            self.prompt = prompt
+            password = credentials.initial_admin_password('image', 'postgres', values)
+            args, kwargs = run.call_args
+            self.assertIn('admin-state', args[0])
+            for value in values.values():
+                self.assertNotIn(value, str(args))
+            self.assertEqual([base64.b64decode(v).decode() for v in kwargs['input'].splitlines()],
+                             list(values.values()))
+            return password
+
+    def test_admin_probe_uses_compose_tls_directory(self):
+        import credentials
+        from unittest.mock import patch
+        values = {credentials.ENDPOINT: 'jdbc:mysql://db/', 'APP_USER': 'login',
+                  'APP_PASSWORD': 'test-password', credentials.NATIVE_SETTINGS: ''}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(credentials, 'ROOT', Path(tmp)), \
+                patch.dict('os.environ', DB_TLS_DIR=''), patch.object(credentials.subprocess, 'run') as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = b'ready'
+            for setting, directory in [('', 'db/tls'), ('DB_TLS_DIR=./db-tls', 'db-tls')]:
+                (Path(tmp)/'env.properties').write_text(setting)
+                tls = Path(tmp)/directory
+                tls.mkdir(parents=True)
+                credentials.initial_admin_password('image', 'mysql', values)
+                self.assertIn(f'{tls}:/etc/appl-tls:ro,z', run.call_args.args[0])
+
+    def test_only_empty_table_prompts_twice(self):
+        self.assertIsNone(self.probe(b'ready\n', tty=False))
+        self.prompt.assert_not_called()
+        self.assertEqual(self.probe(b'empty\n', ['first', 'first']), 'first')
+        self.assertEqual(self.prompt.call_count, 2)
+
+    def test_missing_admin_or_failed_probe_never_bootstraps(self):
+        for state, code in [(b'missing', 0), (b'', 0), (b'empty', 21), (b'empty', 22), (b'', 124)]:
+            with self.subTest(state=state, code=code), self.assertRaises(ValueError):
+                self.probe(state, code=code)
+            self.prompt.assert_not_called()
+
+    def test_requires_interactive_confirmed_bcrypt_password(self):
+        with self.assertRaisesRegex(ValueError, '터미널'):
+            self.probe(b'empty', tty=False)
+        for inputs in ([''], ['한' * 25], ['first', 'different']):
+            with self.assertRaises(ValueError):
+                self.probe(b'empty', inputs)
+
+
 class NativeInstallationTest(unittest.TestCase):
     config = """APP_USER=Corp.App
 CRUD_USER=corp_writer
@@ -467,26 +526,51 @@ update_undo=undo_log
         self.assertEqual(path.read_text(), config)
         self.assertEqual(output.stat().st_mode & 0o777, 0o700)
         files = sorted(output.iterdir())
-        self.assertEqual([p.name for p in files], ['01-accounts.sql', '02-install.sql', '03-check.sql', 'README.txt'])
+        self.assertEqual([p.name for p in files], ['01-accounts.sql', '02-create.sql', '03-grant.sql', '04-insert.sql', '05-check.sql', 'README.txt'])
         for file in files:
             self.assertEqual(file.stat().st_mode & 0o777, 0o600)
-            for secret in ('do-not-export', 'private.example', '${', '@vault', 'flyway_schema_history'):
+            for secret in ('do-not-export', 'private.example', '${', '@vault'):
                 self.assertNotIn(secret, file.read_text())
+            for line in file.read_text().splitlines():
+                if 'flyway_schema_history' in line:
+                    # Single-schema MySQL lists reserved table names in the access procedure.
+                    self.assertTrue(engine == 'mysql' and 'OR LOWER(t) IN (' in line)
         return [p.read_text() for p in files if p.suffix == '.sql']
+
+    def test_dba_phases_separate_routines_privileges_and_initial_rows(self):
+        for engine in ('postgres', 'mysql'):
+            for layout in ('', 'DB_SCHEMA=TEST_DB\n'):
+                with self.subTest(engine=engine, layout=layout), tempfile.TemporaryDirectory() as tmp:
+                    config = layout + 'user_attribute_columns=FIELDS\nim_settings=SYNC_CFG\neai_settings=EAI_CFG\npolicy_lock=ACL_LOCK\n'
+                    _, objects, grants, seed, checks = self.generate(engine, Path(tmp), config)
+                    self.assertIn('CREATE TABLE', objects)
+                    self.assertIn('CREATE TRIGGER', objects)
+                    self.assertNotRegex(objects, r'(?m)^(INSERT INTO|UPDATE |GRANT (SELECT|EXECUTE|INSERT))')
+                    self.assertNotRegex(grants, r'(?m)^(CREATE (TABLE|TRIGGER|FUNCTION)|INSERT INTO)')
+                    self.assertIn('GRANT SELECT', grants)
+                    self.assertNotIn('init_system_data', grants)
+                    self.assertNotRegex(seed, r'(?m)^(GRANT|REVOKE|CREATE|ALTER|UPDATE|DELETE)')
+                    self.assertEqual(seed.count('INSERT INTO '), 4 if engine == 'mysql' else 3)
+                    for table in ('FIELDS', 'SYNC_CFG', 'EAI_CFG'):
+                        self.assertIn(table, seed)
+                        self.assertIn(table, checks)
+                    self.assertEqual('ACL_LOCK' in seed, engine == 'mysql')
+                    self.assertTrue(seed.endswith('COMMIT;\n'))
+                    self.assertNotRegex(checks, r'(?m)^(INSERT|GRANT|REVOKE|CREATE|ALTER|UPDATE|DELETE)')
 
     def test_shared_accounts_are_created_once_and_receive_all_grants(self):
         for engine in ('postgres', 'mysql'):
             with self.subTest(engine=engine), tempfile.TemporaryDirectory() as tmp:
                 config = ''.join(key + '=app_user\n' for key in ('APP_USER','CRUD_USER','QUERY_USER','DDL_USER'))
-                roles, sql, _ = self.generate(engine, Path(tmp), config)
+                roles, _, sql, _, _ = self.generate(engine, Path(tmp), config)
                 self.assertEqual(roles.count('app_user'), 1)
                 self.assertNotIn('default_transaction_read_only', sql)
-                audit_schema = 'init_system_data' if engine == 'postgres' else 'log_data'
+                audit_schema = '"log_data"' if engine == 'postgres' else 'log_data'
                 self.assertIn(f'GRANT INSERT ON {audit_schema}.audit_log TO ', sql)
                 self.assertIn('GRANT SELECT,INSERT ON hr_data.users TO ' if engine == 'mysql'
-                              else 'GRANT SELECT, INSERT ON init_system_data.users TO ', sql)
+                              else 'GRANT SELECT, INSERT ON "hr_data".users TO ', sql)
                 for line in sql.splitlines():
-                    if ' ON log_data.audit_log TO ' in line or ' ON init_system_data.audit_log TO ' in line:
+                    if ' ON log_data.audit_log TO ' in line or ' ON "log_data".audit_log TO ' in line:
                         self.assertEqual(line.count('app_user'), 1)
                 if engine == 'postgres':
                     self.assertIn('"migration_user" NOLOGIN', roles)
@@ -496,7 +580,7 @@ update_undo=undo_log
     def test_shared_writers_keep_query_only_login_read_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = 'app_user=writer\ncrud_user=writer\nddl_user=writer\nquery_user=reader'
-            roles, sql, _ = self.generate('postgres', Path(tmp), config)
+            roles, _, sql, _, _ = self.generate('postgres', Path(tmp), config)
             self.assertEqual(roles.count(' LOGIN;'), 2)
             self.assertIn('ALTER ROLE "reader" IN DATABASE :"DBNAME" SET default_transaction_read_only = on', sql)
             self.assertNotIn('ALTER ROLE "writer"', sql)
@@ -505,14 +589,14 @@ update_undo=undo_log
 
     def test_postgres_uses_numeric_order_and_physical_names_in_functions(self):
         with tempfile.TemporaryDirectory() as tmp:
-            roles, sql, check = self.generate('postgres', Path(tmp), self.config)
+            roles, sql, grants, seed, check = self.generate('postgres', Path(tmp), self.config)
             self.assertIn('CREATE ROLE "Corp.App" LOGIN', roles)
             self.assertIn('CREATE ROLE "migration_user" NOLOGIN', roles)
             self.assertIn('ALTER TABLE init_system_data."corp_users" SET SCHEMA "employees"', sql)
             self.assertIn('DROP CONSTRAINT "old_grants_table_id_user_id_fkey"', sql)
             self.assertIn('DROP CONSTRAINT "undo_log_pkey"', sql)
             self.assertIn('INSERT INTO "policies"."registry"', sql)
-            self.assertIn('ALTER ROLE "corp_reader" IN DATABASE :"DBNAME"', sql)
+            self.assertIn('ALTER ROLE "corp_reader" IN DATABASE :"DBNAME"', grants)
             self.assertNotIn('app_backup', sql)
             self.assertLess(sql.index('V9__'), sql.index('V10__'))
             self.assertIn('FROM "employees"."corp_users"', check)
@@ -520,15 +604,15 @@ update_undo=undo_log
 
     def test_mysql_uses_configured_names_in_routines_and_grants(self):
         with tempfile.TemporaryDirectory() as tmp:
-            roles, sql, check = self.generate('mysql', Path(tmp), self.config)
+            roles, sql, grants, seed, check = self.generate('mysql', Path(tmp), self.config)
             self.assertEqual(roles.count('IDENTIFIED BY RANDOM PASSWORD REQUIRE SSL'), 4)
             self.assertIn("CREATE USER 'Corp.App'@'%'", roles)
             self.assertIn("CONCAT('business/',t)", sql)
             self.assertIn('FROM `policies`.policy_lock', sql)
             self.assertIn('ON `employees`.`corp_users` FOR EACH ROW', sql)
-            self.assertIn("ON `events`.`changes` TO 'Corp.App'@'%'", sql)
+            self.assertIn("ON `events`.`changes` TO 'Corp.App'@'%'", grants)
             self.assertNotIn('migration_user', sql)
-            self.assertNotIn('GRANT ALL ON', sql)
+            self.assertNotIn('GRANT ALL ON', grants)
             self.assertEqual(check.count('AS object_name'), 15)
 
     def test_mysql_account_tls_follows_settings_only_on_explicit_opt_out(self):
@@ -537,12 +621,12 @@ update_undo=undo_log
                 config = self.config + 'DB_POOL_SIZE=3\nDB_CONNECTION_TIMEOUT_MS=500\n'
                 if option:
                     config += 'DB_SSL_ENABLED=' + option + '\n'
-                roles, _, _ = self.generate('mysql', Path(tmp), config)
+                roles, _, _, _, _ = self.generate('mysql', Path(tmp), config)
                 self.assertEqual(roles.count('REQUIRE ' + requirement + ';'), 4)
 
     def test_mysql_scopes_database_grants_for_both_server_modes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            _, sql, _ = self.generate('mysql', Path(tmp), 'table_data=corp_data')
+            _, _, sql, _, _ = self.generate('mysql', Path(tmp), 'table_data=corp_data')
             self.assertIn('IF @@GLOBAL.partial_revokes THEN', sql)
             self.assertIn('ON `corp_data`.*', sql)
             self.assertIn(r'ON `corp\_data`.*', sql)
@@ -557,7 +641,7 @@ update_undo=undo_log
             self.assertEqual(files, self.generate('postgres', base, config))
             with self.assertRaises(ValueError):
                 self.generate('mysql', base, config)
-            self.assertEqual(files[1], (base / 'sql/02-install.sql').read_text())
+            self.assertEqual(files[1], (base / 'sql/02-create.sql').read_text())
 
     def test_reject_untrusted_or_missing_identifiers(self):
         for entry in ['APP_USER=partial', 'query_user=bad;name', 'ddl_user=crud_user',

@@ -5,7 +5,7 @@ SQL Query에서 JOIN 테스트
 PostgreSQL FULL 테스트 환경에서 아래 명령을 실행합니다. 기본 DB 이름은 applcontainer입니다.
 이미 등록한 예제 행은 그대로 유지합니다. 웹 화면에서만 테스트하려면 example/README.md를 따릅니다.
 
-  podman-compose -p applcontainer exec -T postgres psql -X -U postgres -d applcontainer < example/fixtures/join.sql
+  sh scripts/compose.sh -p applcontainer exec -T postgres psql -X -U postgres -d applcontainer < example/fixtures/join.sql
 
 SQL Query 상단의 테이블 목록에서 두 테이블의 구조를 확인합니다.
 아래 SELECT 문을 한 번에 하나씩 실행합니다. 일반 사용자는 참조하는 테이블 모두에 조회 권한이 필요합니다.

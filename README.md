@@ -37,7 +37,7 @@
 | Data Editor | `/crud` | 폼·SQL로 행 편집, 한 행·일괄 수정 되돌리기, 관리자 전용 행 등록과 Excel·CSV 업로드 |
 | Table Management | `/tables` | 업무 테이블 생성·등록·구조 변경, 조회 권한, 속성 매핑과 행 지정 |
 | User Management | `/users` | 사용자 속성·권한 관리, EAI 로그인 설정과 IM 동기화 |
-| History Management | `/history` | 데이터·테이블·권한 변경 이력 조회, 변경 전후 값 확인 |
+| History Management | `/history` | 데이터·테이블·권한 변경 이력 조회, 변경 전후 값 확인, 요청 ID로 실패 원인 검색 |
 
 `/login`에서 로그인한 뒤 사용함. Table Management, User Management, History Management는 관리자에게만 표시함
 
@@ -72,7 +72,7 @@ Linux AMD64와 ARM64용 폐쇄망 배포 파일을 제공함. 서버 CPU에 맞�
 | FULL | 애플리케이션과 PostgreSQL 또는 MySQL | 한 서버에 WAS와 DB를 함께 설치할 때 |
 | Application | 애플리케이션 | 같은 서버 또는 다른 서버에서 운영하는 DB에 연결할 때 |
 
-설치 방식을 선택하면 최상위에 `.env`와 `db.properties`가 생성됨. 기존 파일은 유지함. `.env`에서 웹 주소와 포트, 관리자 ID를 설정함
+설치 방식을 선택하면 최상위에 `env.properties`와 `db.properties`가 생성됨. 기존 파일은 유지함. `env.properties`에서 웹 주소와 포트, 관리자 ID를 설정함
 
 FULL은 선택한 DB에 맞춰 `db.properties`를 자동으로 채움. 첫 기동 시 DB 계정과 시스템 테이블을 생성하므로 DB 설정을 따로 입력할 필요가 없음
 
@@ -88,12 +88,30 @@ python3 scripts/select-install.py postgres application
 python3 scripts/select-install.py mysql application
 ```
 
-`db.properties`에 DB 접속 정보와 스키마·테이블 이름을 입력함. TLS를 사용할 때는 [CA 인증서](docs/database/DB-TLS.txt)를 등록함
+**Application은 WAS만 설치함.** DB 서버가 이미 있어도 ApplContainer를 처음 설치할 때는 DBA가 시스템 테이블과 초기 데이터를 먼저 구성해야 함
 
-* **[빈 DB에 처음 설치](docs/installation/NATIVE-DB.txt)** · 계정명과 객체 이름을 설정한 뒤 `python3 scripts/configure-db.py`를 실행함. DBA에게 `db-dba/`만 전달함. 설치가 끝나면 접속 비밀번호를 입력하고 `sh scripts/start.sh --initial-admin`으로 기동함
-* **[기존 DB에 연결](docs/installation/EXTERNAL-DB.txt)** · 기존 접속 정보와 비밀번호를 입력하고 `sh scripts/start.sh`로 기동함. 기존 메인 관리자 계정으로 로그인함
+1. `db.properties`에서 DB 계정명, 스키마·테이블 이름과 TLS 사용 여부를 확인함. 비밀번호는 비워 둠
+2. 아래 명령으로 [DBA 전달용 파일](docs/installation/NATIVE-DB.txt)을 생성함. 설치 방식만 선택하면 `db/dba/`는 생성되지 않음
 
-기동 시 WAS가 DB 접속 정보를 암호화해 저장함
+   ```sh
+   python3 scripts/configure-db.py
+   ```
+
+3. 대상 DB 이름과 `db/dba/` 폴더 전체를 DBA에게 전달함. DBA가 폴더 안의 `README.txt`에 따라 계정과 시스템 객체를 생성하고 권한 부여와 초기 적재를 마친 뒤 `05-check.sql`로 설치 결과를 확인함
+
+[ApplContainer가 이미 설치된 DB에 연결](docs/installation/EXTERNAL-DB.txt)할 때는 위 세 단계를 생략함. 기존 DB에 설치 SQL을 다시 실행하지 않음
+
+DB 준비가 끝나면 `db.properties`에 DB 접속 정보와 비밀번호를 입력하고 실제 스키마·테이블 이름을 확인함. TLS를 사용할 때는 `db/tls/`에 [CA 인증서](docs/database/DB-TLS.txt)를 등록함
+
+```sh
+sh scripts/start.sh
+```
+
+기동 시 WAS가 DB 접속 정보를 암호화해 저장함. 사용자 테이블이 비어 있으면 메인 관리자 비밀번호를 두 번 입력함
+
+### 중지 및 재기동
+
+`sh scripts/stop.sh`로 중지하고 `sh scripts/start.sh`로 다시 기동함. FULL은 WAS와 DB를 함께 중지하고 Application은 WAS만 중지함. 기존 데이터와 설정은 유지됨
 
 ## 관련 문서
 

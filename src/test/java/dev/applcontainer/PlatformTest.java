@@ -364,7 +364,11 @@ class PlatformTest extends DatabaseContract {
                     assertTrue(waiting);
                 }
                 admin.api("POST", "/query", Map.of("sql", "SELECT * FROM qa_series"), 429);
-                assertTrue(blocked.get().get("message").asString().contains("제한 시간"));
+                var timeout = blocked.get();
+                assertTrue(timeout.get("message").asString().contains("제한 시간"));
+                assertEquals("DB_TIMEOUT", timeout.get("code").asString());
+                assertEquals("QUERY_METADATA", timeout.get("stage").asString());
+                assertEquals("57014", timeout.get("sqlState").asString());
             }
             assertTrue(System.nanoTime() - start < 8_000_000_000L);
             c.rollback();

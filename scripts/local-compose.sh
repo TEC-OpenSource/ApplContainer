@@ -15,7 +15,4 @@ while IFS= read -r line || [ -n "$line" ]; do
         *) echo 'Use db.local.properties.example for local Compose.' >&2; exit 1 ;;
     esac
 done < db.properties
-if command -v podman-compose >/dev/null 2>&1; then
-    exec podman-compose "$@"
-fi
-exec podman compose "$@"
+exec sh scripts/compose.sh "$@"

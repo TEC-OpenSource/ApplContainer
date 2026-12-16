@@ -469,11 +469,10 @@ class MysqlPlatformTest extends DatabaseContract {
             }
             assertTrue(executing);
             admin.api("POST", "/query", Map.of("sql", "SELECT id FROM mysql_query_limit"), 429);
-            assertTrue(
-                    running.get(6, java.util.concurrent.TimeUnit.SECONDS)
-                            .get("message")
-                            .asString()
-                            .contains("제한 시간"));
+            var timeout = running.get(6, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(timeout.get("message").asString().contains("제한 시간"));
+            assertEquals("DB_TIMEOUT", timeout.get("code").asString());
+            assertEquals("QUERY_EXECUTE", timeout.get("stage").asString());
         }
         admin.api("POST", "/query", Map.of("sql", "SELECT id FROM mysql_query_limit LIMIT 1"), 200);
     }

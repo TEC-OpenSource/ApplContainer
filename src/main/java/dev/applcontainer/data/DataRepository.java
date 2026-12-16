@@ -209,7 +209,7 @@ public class DataRepository {
                                             null,
                                             null,
                                             null,
-                                            "DB 제약조건을 확인하세요 (" + ex.getSQLState() + ").")));
+                                            "DB 제약조건을 확인하세요 (" + ex.getSQLState() + ").")), ex);
                 }
             }
             return saved;
@@ -271,7 +271,7 @@ public class DataRepository {
                     c.releaseSavepoint(one);
                 }
                 if (issues.isEmpty()) throw failure;
-                throw new ExcelRows.Invalid(issues);
+                throw new ExcelRows.Invalid(issues, failure);
             }
             c.releaseSavepoint(mark);
             start = end;

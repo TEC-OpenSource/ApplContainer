@@ -26,7 +26,7 @@ public class HistoryService {
 
     public record Page(List<Event> events, String nextBeforeId) {}
 
-    public record Detail(Event event, String beforeValue, String afterValue, boolean hasRelated) {}
+    public record Detail(Event event, String beforeValue, String afterValue, boolean hasRelated, FailureDetail failure) {}
 
     // Legacy events without a request ID predate the current masking rules for primary keys.
     private static final String COLUMNS = """
@@ -60,7 +60,7 @@ public class HistoryService {
     }
 
     public Page list(Long beforeId, int limit, String operation, String result, String table, boolean partialTable,
-            Long tableId, UUID operationId) {
+            String requestId, Long tableId, UUID operationId) {
         access.actor().requireAdmin();
         if (limit < 1 || limit > 100 || beforeId != null && beforeId < 1
                 || table.length() > 64 || operation.length() > 64
@@ -87,6 +87,12 @@ public class HistoryService {
                     : " AND COALESCE(h.target_name,t.table_name)=?");
             params.add(table);
         }
+        if (!requestId.isEmpty()) {
+            if (!requestId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
+                throw Problem.invalid("하이픈을 포함한 요청 ID 전체를 입력하세요.");
+            sql.append(" AND h.request_id=?");
+            params.add(app.names().uuid(UUID.fromString(requestId)));
+        }
         if (operationId != null) {
             sql.append(" AND h.operation_id=? AND h.table_id=?");
             params.add(app.names().uuid(operationId));
@@ -107,8 +113,14 @@ public class HistoryService {
                        AND other.operation_id=h.operation_id AND other.id<>h.id) AS has_related
                 """ + FROM + " WHERE h.id=?")
                 .param(id)
-                .query((r, i) -> new Detail(event(r), snapshot(r.getString("before_value")),
-                        snapshot(r.getString("after_value")), r.getBoolean("has_related")))
+                .query((r, i) -> {
+                    var event = event(r);
+                    boolean failed = "FAILURE".equals(event.result());
+                    String after = r.getString("after_value");
+                    return new Detail(event, snapshot(r.getString("before_value")),
+                            failed ? null : snapshot(after), r.getBoolean("has_related"),
+                            failed ? failure(after) : null);
+                })
                 .optional()
                 .orElseThrow(() -> new Problem(HttpStatus.NOT_FOUND, "해당 이력을 찾을 수 없습니다."));
     }
@@ -119,6 +131,15 @@ public class HistoryService {
                 r.getString("username"), r.getString("actor_role"), r.getString("table_id"),
                 r.getString("table_name"), r.getString("row_key"), r.getString("operation"),
                 r.getString("result"), r.getString("request_id"), r.getString("operation_id"));
+    }
+
+    private FailureDetail failure(String stored) {
+        if (stored == null) return null;
+        try {
+            return json.readValue(stored, FailureDetail.class);
+        } catch (JacksonException ignored) {
+            return null;
+        }
     }
 
     private String snapshot(String stored) {

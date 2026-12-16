@@ -72,12 +72,25 @@ async function loadEditor() {
     });
 }
 
-export async function createSqlEditor(element, value = '') {
+export function sqlTableName(name) {
+    return '"' + name.replaceAll('"', '""') + '"';
+}
+
+export function readSql(editor, message) {
+    const sql = editor.getValue();
+    if (!sql.trim()) {
+        editor.focus();
+        throw new Error(message);
+    }
+    return sql;
+}
+
+export async function createSqlEditor(element) {
     editorLibrary ??= loadEditor();
     const monaco = await editorLibrary;
     return monaco.editor.create(element, {
         language: 'sql',
-        value,
+        placeholder: element.dataset.placeholder,
         automaticLayout: true,
         minimap: {enabled: false},
         scrollBeyondLastLine: false,

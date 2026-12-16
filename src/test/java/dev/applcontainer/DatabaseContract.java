@@ -285,6 +285,7 @@ abstract class DatabaseContract {
         assertFalse(member.send(HttpRequest.newBuilder(url("/")).GET().build(), 200).contains("History Management"));
         member.send(page, 403);
         member.api("GET", "/admin/history", null, 403);
+        member.api("GET", "/admin/history?requestId=" + UUID.randomUUID(), null, 403);
         member.api("GET", "/admin/history/1", null, 403);
         member.api("GET", "/admin/history/tables", null, 403);
         String user = "/admin/users/" + uid;
@@ -332,6 +333,71 @@ abstract class DatabaseContract {
     }
 
     @Test
+    void historySearchMatchesOneRequestAcrossOperationsAndPages() throws Exception {
+        var admin = new Browser("admin", "admin");
+        admin.create("CREATE TABLE request_history(k int PRIMARY KEY)");
+        String history = "/admin/history?";
+        var created = admin.api("GET", history + "table=request_history&operation=CREATE_TABLE", null, 200)
+                .at("/events/0");
+        String requestId = created.get("requestId").asString();
+        String search = history + "requestId=" + requestId;
+        var events = admin.api("GET", history + "requestId=%20" + requestId.toUpperCase(Locale.ROOT) + "%20", null, 200)
+                .get("events");
+        assertEquals(2, events.size());
+        assertEquals("REGISTER", events.get(0).get("operation").asString());
+        assertEquals(created, events.get(1));
+        for (var event : events) assertEquals(requestId, event.get("requestId").asString());
+        var first = admin.api("GET", search + "&limit=1", null, 200);
+        var second = admin.api("GET", search + "&limit=1&beforeId=" + first.get("nextBeforeId").asString(), null, 200);
+        assertEquals(created, second.at("/events/0"));
+        assertFalse(second.hasNonNull("nextBeforeId"));
+        assertEquals(1, admin.api("GET", search + "&table=request_history&operation=REGISTER&result=SUCCESS", null, 200)
+                .get("events").size());
+        assertEquals(0, admin.api("GET", search + "&result=FAILURE", null, 200).get("events").size());
+        assertEquals(0, admin.api("GET", history + "requestId=" + UUID.randomUUID(), null, 200).get("events").size());
+        for (String invalid : List.of(requestId.substring(0, 8), "1-1-1-1-1", requestId + "%27"))
+            assertTrue(admin.api("GET", history + "requestId=" + invalid, null, 400).get("message").asString().contains("요청 ID"));
+    }
+
+    @Test
+    void failedDdlHasSafeCorrelatedDiagnostics() throws Exception {
+        var admin = new Browser("admin", "admin");
+        String ddl = "CREATE TABLE diagnostic_probe (k INT PRIMARY KEY, note VARCHAR(60) DEFAULT 'hidden-literal')";
+        admin.create(ddl);
+        var failure = admin.api("POST", "/admin/tables", Map.of("sql", ddl), 400);
+        assertEquals("DB_TABLE_EXISTS", failure.get("code").asString());
+        assertEquals("CREATE_TABLE", failure.get("stage").asString());
+        assertTrue(failure.get("elapsedMs").asLong() >= 0);
+        assertFalse(failure.toString().contains("hidden-literal"));
+        if ("MySQL".equals(failure.get("database").asString())) {
+            assertEquals(1050, failure.get("vendorCode").asInt());
+            assertEquals("42S01", failure.get("sqlState").asString());
+        } else {
+            assertEquals("PostgreSQL", failure.get("database").asString());
+            assertEquals("42P07", failure.get("sqlState").asString());
+        }
+        var item = admin.api("GET", "/admin/history?operation=CREATE_TABLE&result=FAILURE&table=diagnostic_probe", null, 200)
+                .at("/events/0");
+        assertEquals(failure.get("requestId"), item.get("requestId"));
+        var byRequest = admin.api("GET", "/admin/history?requestId=" + failure.get("requestId").asString(), null, 200);
+        assertEquals(1, byRequest.get("events").size());
+        assertEquals(item, byRequest.at("/events/0"));
+        var detail = admin.api("GET", "/admin/history/" + item.get("id").asString(), null, 200);
+        assertEquals(failure.get("code"), detail.at("/failure/code"));
+        assertFalse(detail.toString().contains("hidden-literal"));
+        var invalid = admin.api("POST", "/admin/tables", Map.of("sql", "CREATE TABLE\n" + ddl), 400);
+        assertEquals("INVALID_SQL", invalid.get("code").asString());
+        assertEquals("SQL_VALIDATION", invalid.get("stage").asString());
+        assertEquals(2, invalid.get("line").asInt());
+        assertFalse(invalid.has("sqlState"));
+        assertFalse(invalid.toString().contains("hidden-literal"));
+        var malformed = admin.api("POST", "/admin/tables", Map.of("sql", "CREATE TABLE probe (k unknown_secret)"), 400);
+        assertEquals(23, malformed.get("column").asInt());
+        assertTrue(malformed.get("message").asString().contains("자료형"));
+        assertFalse(malformed.toString().contains("unknown_secret"));
+    }
+
+    @Test
     void historyFiltersAndPagesWithoutExposingStoredSecrets() throws Exception {
         var admin = new Browser("admin", "admin");
         long id = admin.create("CREATE TABLE history_filter(k int PRIMARY KEY, note varchar(40))");
@@ -340,7 +406,10 @@ abstract class DatabaseContract {
         var start = java.time.Instant.now().minusSeconds(2);
         var change = Map.of("version", 1, "values", Map.of("k", "1", "note", "<example>"));
         admin.api("POST", rows, change, 200);
-        admin.api("POST", rows, change, 400);
+        var failure = admin.api("POST", rows, change, 400);
+        assertEquals("DB_DUPLICATE_KEY", failure.get("code").asString());
+        assertTrue(failure.hasNonNull("hint"));
+        assertFalse(failure.toString().contains("<example>"));
         var page = admin.api("GET", url + "&operation=INSERT&limit=1", null, 200);
         var failed = page.at("/events/0");
         var failedAt = java.time.Instant.parse(failed.get("occurredAt").asString());
@@ -349,6 +418,12 @@ abstract class DatabaseContract {
         assertEquals("admin", failed.get("username").asString());
         assertEquals("history_filter", failed.get("tableName").asString());
         assertFalse(failed.has("beforeValue"));
+        var diagnostic = admin.api("GET", "/admin/history/" + failed.get("id").asString(), null, 200);
+        assertEquals(failure.get("requestId"), failed.get("requestId"));
+        assertEquals(failure.get("sqlState"), diagnostic.at("/failure/sqlState"));
+        assertEquals("DB_DUPLICATE_KEY", diagnostic.at("/failure/code").asString());
+        assertFalse(diagnostic.hasNonNull("afterValue"));
+        assertFalse(diagnostic.toString().contains("<example>"));
         var next = admin.api("GET", url + "&operation=INSERT&limit=1&beforeId=" + page.get("nextBeforeId").asString(), null, 200);
         assertEquals("SUCCESS", next.at("/events/0/result").asString());
         assertTrue(Long.parseLong(next.at("/events/0/id").asString()) < Long.parseLong(failed.get("id").asString()));
@@ -773,7 +848,9 @@ abstract class DatabaseContract {
         try (var c = bootstrap(); var sql = c.createStatement()) {
             sql.execute("REVOKE INSERT ON log_data.audit_log FROM crud_user");
             try {
-                admin.api("POST", rows + "/undo", saved.get("undo"), 400);
+                var error = admin.api("POST", rows + "/undo", saved.get("undo"), 400);
+                assertEquals("DB_PRIVILEGE", error.get("code").asString());
+                assertEquals("AUDIT_INSERT", error.get("stage").asString());
             } finally {
                 sql.execute("GRANT INSERT ON log_data.audit_log TO crud_user");
             }
@@ -1146,7 +1223,10 @@ abstract class DatabaseContract {
         var example = java.nio.file.Path.of("example");
         var ids = new ArrayList<Long>();
         for (String name : List.of("test_groups", "test_rows")) {
-            long id = admin.create(java.nio.file.Files.readString(example.resolve(name + ".sql")));
+            String ddl = java.nio.file.Files.readString(example.resolve(name + ".sql"));
+            var invalid = admin.api("POST", "/admin/tables", Map.of("sql", "CREATE TABLE " + ddl), 400);
+            assertTrue(invalid.get("message").asString().contains("두 번"));
+            long id = admin.create(ddl);
             ids.add(id);
             var csv = java.nio.file.Files.readString(example.resolve(name + ".csv"));
             assertEquals(

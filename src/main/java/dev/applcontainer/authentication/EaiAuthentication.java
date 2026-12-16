@@ -1,5 +1,6 @@
 package dev.applcontainer.authentication;
 
+import dev.applcontainer.audit.EventContext;
 import dev.applcontainer.database.Stores.Store;
 import jakarta.servlet.http.*;
 import org.springframework.security.authentication.*;
@@ -56,6 +57,7 @@ public class EaiAuthentication implements AuthenticationProvider {
     @Override
     public Authentication authenticate(Authentication request) {
         if (!(request.getCredentials() instanceof String password) || password.isEmpty()) throw denied();
+        EventContext.stage("LOGIN_ACCOUNT");
         var account = app.statement("SELECT username,password_hash,role,main_admin,im_managed AND im_employed,im_generation"
                         + " FROM {users}.users WHERE username=? AND active").param(request.getName())
                 .query((r,i) -> new Account(r.getString(1),r.getString(2),r.getString(3),r.getBoolean(4),r.getBoolean(5),r.getLong(6)))
@@ -64,6 +66,7 @@ public class EaiAuthentication implements AuthenticationProvider {
         if (account.main()) {
             if (!passwords.matches(password, account.hash())) throw denied();
         } else {
+            EventContext.stage("LOGIN_SETTINGS");
             var config = settings.current();
             if (!config.enabled() || !account.eligible()) throw denied();
             String ip = clientIp(request);

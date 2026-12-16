@@ -1,5 +1,6 @@
 package dev.applcontainer.sql;
 
+import dev.applcontainer.audit.EventContext;
 import dev.applcontainer.authorization.Access;
 import dev.applcontainer.database.*;
 import dev.applcontainer.database.Stores.Store;
@@ -54,6 +55,7 @@ public class QueryService {
             throw new Problem(HttpStatus.TOO_MANY_REQUESTS, "실행 중인 쿼리가 많습니다. 잠시 후 다시 시도하세요.");
         long start = System.nanoTime();
         try {
+            EventContext.stage("QUERY_ACCESS");
             var actor = access.actor();
             return app.tx()
                     .execute(
@@ -63,8 +65,10 @@ public class QueryService {
                                         .forEach(entry -> entries.put(entry.name(), entry));
                                 return reader.transaction(
                                         c -> {
+                                            EventContext.stage("QUERY_READ_ONLY");
                                             dialect.readOnly(c, timeout);
                                             var touched = new HashMap<String, TableInfo>();
+                                            EventContext.stage("QUERY_VALIDATION");
                                             var query =
                                                     new SelectParser(
                                                                     sql,
@@ -79,6 +83,7 @@ public class QueryService {
                                                                                                             .get(
                                                                                                                     n))))
                                                             .parse();
+                                            EventContext.stage("QUERY_EXECUTE");
                                             var result = execute(c, query, start);
                                             dev.applcontainer.audit.EventContext.event(
                                                     "QUERY",
@@ -95,9 +100,11 @@ public class QueryService {
 
     private TableInfo resolve(Access.Actor actor, Access.Entry entry) {
         if (entry == null) throw Problem.denied();
+        EventContext.stage("QUERY_ACCESS");
         access.entry(actor, entry.id(), false);
+        EventContext.stage("QUERY_METADATA");
         // Jdbc uses the current read-only connection, including during metadata discovery.
-        return Jdbc.connection(
+        var resolved = Jdbc.connection(
                 reader.pool(),
                 c -> {
                     try (var s = c.createStatement()) {
@@ -108,6 +115,8 @@ public class QueryService {
                     if (table.relation() != entry.relation()) throw Problem.conflict();
                     return table;
                 });
+        EventContext.stage("QUERY_VALIDATION");
+        return resolved;
     }
 
     private Result execute(java.sql.Connection c, SelectParser.Query query, long start)

@@ -1,9 +1,10 @@
-import {action, byId, comma, fillSelector, request, showMessage, showNote, tablePath} from './common.js';
+import {action, byId, comma, fillSelector, request, showError, showMessage, showNote, tablePath} from './common.js';
 import {columnOptions, renderColumnList} from './fields.js';
-import {createGrid, createSqlEditor} from './widgets.js';
+import {createGrid, createSqlEditor, readSql, sqlTableName} from './widgets.js';
 
-async function showColumns() {
+async function showColumns(editor) {
     const selector = byId('table-selector'), id = selector.value, list = byId('query-columns');
+    editor.updateOptions({placeholder: id ? 'SELECT * FROM ' + sqlTableName(selector.selectedOptions[0].text) + ';' : 'SELECT'});
     list.replaceChildren();
     list.hidden = true;
     showNote('columns-status', id ? '컬럼을 불러오는 중…' : '조회할 테이블이 없습니다.');
@@ -14,7 +15,7 @@ async function showColumns() {
         renderColumnList(list, metadata.columns);
         showNote('columns-status', metadata.columns.length ? '' : '표시할 컬럼이 없습니다.');
     } catch (error) {
-        if (selector.value === id) showNote('columns-status', error.message);
+        if (selector.value === id) showError(error, byId('columns-status'));
     }
 }
 
@@ -25,11 +26,10 @@ export async function start() {
         createSqlEditor(byId('sql-editor')),
         request('/api/tables')
     ]);
-    if (tables.length) editor.setValue('SELECT *\nFROM "' + tables[0].name.replaceAll('"', '""') + '";');
-    else showMessage('조회할 테이블이 없습니다. 테이블 등록 또는 조회 권한을 확인하세요.');
+    if (!tables.length) showMessage('조회할 테이블이 없습니다. 테이블 등록 또는 조회 권한을 확인하세요.');
     fillSelector(tables.map(t => ({name: t.name, value: t.id})));
-    byId('table-selector').onchange = showColumns;
-    showColumns();
+    byId('table-selector').onchange = () => showColumns(editor);
+    showColumns(editor);
     let generation = 0;
     const clear = () => {
         byId('query-results').hidden = true;
@@ -39,11 +39,12 @@ export async function start() {
         byId('csv').disabled = true;
     };
     action('run-query', async () => {
+        const sql = readSql(editor, 'SELECT 문을 입력하세요.');
         const version = ++generation;
         clear();
         showMessage('쿼리를 실행하고 있습니다.');
         try {
-            const result = await request('/api/query', 'POST', {sql: editor.getValue()});
+            const result = await request('/api/query', 'POST', {sql});
             if (version !== generation) return;
             // Result labels can repeat. Positional IDs keep every column and NULL intact.
             const columns = result.columns.map((column, index) => columnOptions(column, index, p => p.data?.[index]));
@@ -55,7 +56,7 @@ export async function start() {
             byId('csv').disabled = !columns.length;
             showMessage('');
         } catch (error) {
-            if (version === generation) showMessage(error.message, true);
+            if (version === generation) showError(error);
         }
     });
     action('clear-results', () => { generation++; clear(); showMessage(''); editor.focus(); });

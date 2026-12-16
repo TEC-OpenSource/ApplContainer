@@ -1,6 +1,6 @@
-import {action, admin, byId, comma, fillSelector, page, request, showEmpty, showMessage, showNote, tablePath} from './common.js';
+import {action, admin, byId, comma, fillSelector, page, request, showEmpty, showError, showMessage, showNote, tablePath} from './common.js';
 import {CellEditor, columnOptions, fieldControl, renderColumnList} from './fields.js';
-import {createGrid, createSqlEditor} from './widgets.js';
+import {createGrid, createSqlEditor, readSql, sqlTableName} from './widgets.js';
 
 let grid, details, currentId, selected, revision = 0, pageInfo, editRow;
 const isCrud = page === 'crud';
@@ -23,6 +23,8 @@ function displayInputMode() {
     if (showSql) {
         renderColumnList(byId('crud-columns'), details.metadata.columns);
         sqlEditor ??= createSqlEditor(byId('crud-sql-editor'));
+        const placeholder = 'UPDATE ' + sqlTableName(details.metadata.name) + ' SET 컬럼 = 값 WHERE 컬럼 = 값;';
+        sqlEditor.then(editor => editor.updateOptions({placeholder}), showError);
     }
     const receipt = recentUpdates.get(String(currentId));
     const undo = byId('undo-update');
@@ -34,7 +36,7 @@ function displayInputMode() {
 async function previewSql() {
     const version = revision, table = details;
     const editor = await sqlEditor;
-    const sql = editor.getValue();
+    const sql = readSql(editor, '데이터를 변경할 SQL을 입력하세요.');
     const preview = await request(tablePath(table.id) + '/rows/sql/preview', 'POST', {version: table.version, sql});
     if (version !== revision || !sqlMode || sql !== editor.getValue()) return;
     const {operation, before, change, bulk} = preview;
@@ -175,7 +177,7 @@ async function saveCell(event) {
             showMessage('변경 사항을 저장했습니다.');
         }
     } catch (error) {
-        if (version === revision) showMessage(error.message, true);
+        if (version === revision) showError(error);
     }
 }
 
@@ -296,9 +298,8 @@ async function saveForm(event) {
         showMessage('저장했습니다.');
     } catch (error) {
         if (byId('row-dialog').open) {
-            byId('form-error').textContent = error.message;
-            byId('form-error').hidden = false;
-        } else showMessage(error.message, true);
+            showError(error, byId('form-error'));
+        } else showError(error);
     } finally { button.disabled = false; }
 }
 
@@ -311,7 +312,7 @@ export async function start() {
             onSelectionChanged: event => chooseRow(event.api.getSelectedRows()[0])
         } : {})
     });
-    byId('table-selector').onchange = event => selectTable(event.target.value).catch(e => showMessage(e.message, true));
+    byId('table-selector').onchange = event => selectTable(event.target.value).catch(showError);
     byId('search').oninput = event => grid.setGridOption('quickFilterText', event.target.value);
     action('refresh', refresh);
     action('csv', () => grid.exportDataAsCsv({fileName: details.metadata.name + '.csv',
@@ -336,7 +337,7 @@ export async function start() {
             byId('xlsx').onchange = updateUpload;
         }
         function excelIssues(error) {
-            byId('excel-summary').textContent=error.message;
+            showError(error, byId('excel-summary'));
             byId('excel-preview-data').textContent=(error.issues||[]).map(e=>
                 [e.row+'행',e.header,e.column,e.type,e.value,e.reason].filter(v=>v!=null).join(' · ')).join('\n');
             byId('excel-confirm').disabled=true;

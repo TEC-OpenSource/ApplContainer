@@ -98,6 +98,12 @@ public class ImSync {
         return state.config();
     }
 
+    private Problem oracleFailure(String message, SQLException cause) {
+        var failure = Problem.invalid(message);
+        failure.initCause(cause);
+        return failure;
+    }
+
     public void test(Probe probe) {
         access.actor().requireMainAdmin();
         var state = state(false);
@@ -110,8 +116,9 @@ public class ImSync {
                 throw Problem.invalid("새 연결을 테스트하려면 DB 비밀번호를 입력하세요.");
             password = secrets.password(state.secret());
         }
+        EventContext.stage("IM_CONNECT");
         try { source.test(endpoint,password); }
-        catch (SQLException e) { throw Problem.invalid("Oracle 연결에 실패했습니다. 주소와 계정을 확인하세요."); }
+        catch (SQLException e) { throw oracleFailure("Oracle 연결에 실패했습니다. 주소와 계정을 확인하세요.", e); }
     }
 
     public ImAccounts.Result manual(ImSource.Mode mode, String target) {
@@ -129,8 +136,10 @@ public class ImSync {
         var lower = state.watermark() == null ? LocalDate.of(1970,1,1).atStartOfDay() : LocalDateTime.parse(state.watermark());
         if (mode == ImSource.Mode.DAILY && lower.isAfter(upper)) throw Problem.invalid("증분 기준 시각을 확인하세요.");
         Map<String,ImSource.Employee> rows;
+        EventContext.stage("IM_QUERY");
         try { rows = source.read(config,secrets.password(state.secret()),mode,target,lower,upper); }
-        catch (SQLException e) { throw Problem.invalid("Oracle 조회에 실패했습니다. 연결, SQL 및 컬럼 매핑을 확인하세요."); }
+        catch (SQLException e) { throw oracleFailure("Oracle 조회에 실패했습니다. 연결, SQL 및 컬럼 매핑을 확인하세요.", e); }
+        EventContext.stage("IM_SYNC");
         access.fence(true);
         if (actor != 0) access.actor().requireMainAdmin();
         var result = accounts.apply(rows,mode,actor);
@@ -148,15 +157,20 @@ public class ImSync {
             var at = now();
             if (!due(state,at)) return null;
             var savepoint = c.setSavepoint();
+            long start = System.nanoTime();
             try {
                 run(state,ImSource.Mode.DAILY,null,at,0);
             } catch (RuntimeException failed) {
                 c.rollback(savepoint);
                 app.statement("UPDATE {users}.im_settings SET last_attempt=?,last_failure=? WHERE id=1")
                         .params(at.toString(),at.toString()).update();
-                app.statement("INSERT INTO {logs}.audit_log(actor_id,operation,result,request_id) VALUES(0,'IM_SYNC','FAILURE',?)")
-                        .param(app.names().uuid(UUID.randomUUID())).update();
-                EventContext.event("IM_DAILY","FAILURE",0,0);
+                UUID request = UUID.randomUUID();
+                var detail = FailureDetail.describe(failed, failed.getCause() instanceof SQLException
+                        && failed instanceof Problem ? "IM_QUERY" : "IM_SYNC",
+                        app.names().mysql() ? "MySQL" : "PostgreSQL", (System.nanoTime() - start) / 1_000_000);
+                EventContext.logFailure(failed, detail, "IM_DAILY", null, null, request);
+                app.statement("INSERT INTO {logs}.audit_log(actor_id,operation,result,request_id,after_value) VALUES(0,'IM_SYNC','FAILURE',?,?)")
+                        .params(app.names().uuid(request),json.writeValueAsString(detail)).update();
             }
             return null;
         });

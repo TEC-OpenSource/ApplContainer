@@ -64,10 +64,10 @@ WAS 설치 디렉터리에서 설치 때와 같은 운영 계정과 Compose 프�
 4. 저장한 내용을 적용할 때
 
    python3 scripts/credentials.py check
-   podman-compose -p "$COMPOSE_PROJECT_NAME" restart application
-   podman-compose -p "$COMPOSE_PROJECT_NAME" ps
+   sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" restart application
+   sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" ps
 
    check는 이미지와 암호문을 검사합니다. 기존 연결 풀은 WAS가 다시 시작할 때 새 값을 읽습니다.
    DB는 계속 실행됩니다. 변경한 용도에 맞춰 로그인, 데이터 조회, SQL 조회 또는 테이블 관리를 확인합니다.
    새 계정에 문제가 있으면 DBA와 유효한 값을 확인한 뒤 다시 저장하고 WAS를 재시작합니다.
-   .env나 마운트 경로까지 변경했다면 OPERATIONS.txt의 컨테이너 재생성 절차를 따릅니다.
+   env.properties나 마운트 경로까지 변경했다면 OPERATIONS.txt의 컨테이너 재생성 절차를 따릅니다.

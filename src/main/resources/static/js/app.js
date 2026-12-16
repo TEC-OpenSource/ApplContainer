@@ -1,4 +1,4 @@
-import {page, showMessage} from './common.js';
+import {page, showError} from './common.js';
 
 const navToggle = document.getElementById('nav-toggle');
 function toggleMenu(open) {
@@ -25,5 +25,5 @@ try {
     const screen = await screens[page]();
     await screen.start();
 } catch (error) {
-    showMessage(error.message || '화면을 불러오지 못했습니다.', true);
+    showError(error);
 }

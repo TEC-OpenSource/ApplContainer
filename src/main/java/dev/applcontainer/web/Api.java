@@ -133,9 +133,10 @@ public class Api {
             @RequestParam(defaultValue = "") String result,
             @RequestParam(defaultValue = "") String table,
             @RequestParam(defaultValue = "false") boolean partialTable,
+            @RequestParam(defaultValue = "") String requestId,
             @RequestParam(required = false) Long tableId,
             @RequestParam(required = false) UUID operationId) {
-        return history.list(beforeId, limit, operation, result, table, partialTable, tableId, operationId);
+        return history.list(beforeId, limit, operation, result, table, partialTable, requestId.strip(), tableId, operationId);
     }
 
     @GetMapping("/admin/history/tables")

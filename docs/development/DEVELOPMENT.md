@@ -6,11 +6,11 @@ Rootless Podman과 Compose Provider가 설치된 환경에서 프로젝트 디�
 
 ```sh
 umask 077
-cp .env.example .env
+cp env.properties.example env.properties
 cp db.local.properties.example db.properties
 ```
 
-웹 기동 설정은 `.env`에, PostgreSQL 초기 비밀번호와 다섯 계정의 비밀번호는 `db.properties`에 입력합니다. 로컬 통합 실행용 파일은 평문으로 유지되므로 외부 DB 접속에는 사용하지 않습니다.
+웹 기동 설정은 `env.properties`에, PostgreSQL 초기 비밀번호와 다섯 계정의 비밀번호는 `db.properties`에 입력합니다. 로컬 통합 실행용 파일은 평문으로 유지되므로 외부 DB 접속에는 사용하지 않습니다.
 
 ```sh
 sh scripts/local-compose.sh up --build -d
@@ -41,25 +41,25 @@ PostgreSQL의 데이터 디렉터리는 명명된 볼륨 `database`에 저장합
 
 폐쇄망 배포본을 사용할 때는 [배포 안내](../README.md)를 따릅니다. 아래 예시는 기존 설치와 분리한 소스 디렉터리에서 PostgreSQL에 연결합니다. MySQL은 `postgres`를 `mysql`로 바꿉니다.
 
-1. `.env`가 없는 디렉터리에서 다음 명령을 실행합니다. TLS를 사용하면 `db-tls/`에 [DB 서버의 CA 인증서](../database/DB-TLS.txt)를 등록합니다.
+1. `env.properties`가 없는 디렉터리에서 다음 명령을 실행합니다. TLS를 사용하면 `db/tls/`에 [DB 서버의 CA 인증서](../database/DB-TLS.txt)를 등록합니다.
 
 ```sh
-podman build -f Containerfile -t localhost/applcontainer:1.3.0 .
-cp deploy/application/.env.example .env
-mkdir -p db-tls db-site
+podman build -f Containerfile -t localhost/applcontainer:1.4.0 .
+cp deploy/application/env.properties.example env.properties
+mkdir -p db/tls db-site
 umask 077
 cp db.properties.example db.properties
 ```
 
-2. 사용할 구성의 명령만 실행합니다. 외부 DB용 `.env`의 `APP_BIND` 기본값은 `0.0.0.0`입니다. 로컬에서만 접근하려면 `127.0.0.1`로 변경합니다.
+2. 사용할 구성의 명령만 실행합니다. 외부 DB용 `env.properties`의 `APP_BIND` 기본값은 `0.0.0.0`입니다. 로컬에서만 접근하려면 `127.0.0.1`로 변경합니다.
 
-**기존 DB에 연결**하려면 [접속 정보와 실제 이름](../installation/EXTERNAL-DB.txt)을 `db.properties`에 입력한 뒤 실행합니다. DBA가 직접 설치한 빈 사용자 테이블에 메인 관리자를 처음 생성할 때만 `python3 scripts/credentials.py apply-file --external --engine postgres --initial-admin`을 먼저 실행합니다.
+**기존 DB에 연결**하려면 [접속 정보와 실제 이름](../installation/EXTERNAL-DB.txt)을 `db.properties`에 입력한 뒤 실행합니다. 사용자 테이블이 비어 있으면 메인 관리자 비밀번호를 두 번 입력합니다.
 
 ```sh
 sh scripts/start.sh external postgres
 ```
 
-**빈 DB에 처음 설치**할 때는 접속 계정명과 스키마·테이블 이름을 입력한 뒤 `python3 scripts/configure-db.py postgres`로 설치 SQL을 만듭니다. [DBA 설치 절차](../installation/NATIVE-DB.txt)에 따라 SQL을 실행하고 발급받은 비밀번호를 입력합니다. 위의 소스용 명령으로 최초 관리자를 생성한 뒤 기동합니다.
+**빈 DB에 처음 설치**할 때는 접속 계정명과 스키마·테이블 이름을 입력한 뒤 `python3 scripts/configure-db.py postgres`로 설치 SQL을 만듭니다. [DBA 설치 절차](../installation/NATIVE-DB.txt)에 따라 SQL을 실행하고 발급받은 비밀번호를 입력합니다. 위의 기동 명령을 실행합니다. 중지할 때는 `sh scripts/stop.sh external postgres`를 사용합니다.
 
 소스에서 Flyway와 DBA 직접 설치를 비교할 때는 `SharedSchemaTest`를 실행합니다. PostgreSQL과 MySQL 각각에 대해 단일 스키마와 네 개로 분리한 구성을 검증합니다. 배포본은 FULL에서 Flyway를 사용합니다.
 
