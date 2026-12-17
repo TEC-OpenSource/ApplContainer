@@ -20,12 +20,18 @@ case "$target/${1:-local}" in
         if [ "$engine" = mysql ]; then compose=compose.mysql.external.yaml; fi;;
     *) echo 'Check installation directory and start mode.' >&2; exit 2;;
 esac
+if [ -f deployment-target ]; then
+    # Check the previous installation before initializing or changing credentials.
+    python3 scripts/full-service.py check "$project"
+fi
 if [ "$target" = full ] && [ -f deployment-target ] && [ ! -f .vault/ready ]; then
     python3 scripts/credentials.py init --project "$project"
 fi
-if [ "$target" = application ] && [ ! -f db.properties ]; then
-    echo 'Check db.properties in the installation directory.' >&2
-    exit 1
+if [ "$target" = application ]; then
+    if [ ! -f db.properties ]; then
+        echo 'Check db.properties in the installation directory.' >&2
+        exit 1
+    fi
 fi
 if [ -f db.properties ] && { [ "$target" = application ] || [ -n "$mode" ]; }; then
     python3 scripts/credentials.py apply-file --project "$project" $mode --auto-admin
@@ -38,7 +44,7 @@ application_container() {
     done
 }
 # podman-compose 1.0.6 cannot read the config hash of existing containers on newer Podman.
-if [ "$target" = full ] && [ -f deployment-target ]; then
+if [ -f deployment-target ]; then
     python3 scripts/full-service.py start "$project"
 else
     id=$(application_container)

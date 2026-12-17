@@ -115,6 +115,8 @@ sh scripts/start.sh
 
 FULL에서 [컨테이너만 초기화](docs/operations/OPERATIONS.txt)하려면 `sh scripts/reset.sh`를 실행함. 다시 기동하면 기존 DB와 설정으로 컨테이너를 생성함
 
+같은 서버에서 [설치 폴더를 이동](docs/operations/OPERATIONS.txt)한 뒤 새 폴더에서 `sh scripts/start.sh`를 실행하면 변경된 경로로 컨테이너를 다시 생성함. 기존 DB와 설정은 유지함
+
 ### WAS 업그레이드
 
 새 배포본을 **별도 디렉터리**에 풀고 기존 설치 디렉터리에서 아래 명령을 실행함. `../new/applcontainer`는 새 배포본을 푼 경로임

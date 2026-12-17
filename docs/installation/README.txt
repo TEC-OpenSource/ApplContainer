@@ -7,7 +7,7 @@ ApplContainer 최초 기동
    빈 디렉터리에 tar와 .tar.sha256을 두고 실제 파일명으로 아래 명령을 실행합니다.
    두 번의 체크섬 검사가 모두 성공한 뒤 설정을 수정합니다.
 
-   archive=applcontainer-1.5.0-linux-amd64.tar
+   archive=applcontainer-1.5.1-linux-amd64.tar
    sha256sum -c "$archive.sha256"
    tar -xf "$archive"
    cd applcontainer

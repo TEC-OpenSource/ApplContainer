@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import runpy
@@ -292,7 +293,7 @@ class DeploymentTest(unittest.TestCase):
     def test_first_start_uses_the_selected_installation_mode(self):
         self.prepare()
         python = self.base / 'python3'
-        python.write_text('#!/bin/sh\necho "$@" >> commands\nexit 12\n')
+        python.write_text('#!/bin/sh\necho "$@" >> commands\n[ "$1" = scripts/full-service.py ] || exit 12\n')
         python.chmod(0o700)
         options = dict(cwd=self.package, capture_output=True, text=True,
                        env=dict(os.environ, PATH=str(self.base) + os.pathsep + os.environ['PATH']))
@@ -305,7 +306,9 @@ class DeploymentTest(unittest.TestCase):
             if mode == 'application':
                 (self.package / 'db.properties').touch()
             self.assertEqual(subprocess.run(command + args, **options).returncode, 12)
-            fields = calls.read_text().split()
+            lines = calls.read_text().splitlines()
+            self.assertEqual(lines.pop(0).split()[:2], ['scripts/full-service.py', 'check'])
+            fields = lines[0].split()
             self.assertEqual(fields[:2], ['scripts/credentials.py', expected])
             self.assertEqual('--auto-admin' in fields, mode == 'application')
             calls.unlink()
@@ -313,7 +316,7 @@ class DeploymentTest(unittest.TestCase):
         (self.package / '.vault').mkdir()
         (self.package / '.vault/ready').touch()
         self.assertEqual(subprocess.run(command, **options).returncode, 12)
-        self.assertEqual(calls.read_text().split()[1], 'check')
+        self.assertEqual(calls.read_text().splitlines()[-1].split()[:2], ['scripts/credentials.py', 'check'])
 
     def test_stop_is_scoped_to_the_selected_project_and_keeps_volumes(self):
         self.prepare()
@@ -363,14 +366,130 @@ class DeploymentTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '기존 DB 볼륨'):
             service['check_volume']('trial', 'postgres', {'postgres': {'Mounts': []}})
 
+    def test_application_checks_existing_mounts_before_applying_credentials(self):
+        self.prepare()
+        for name, value in [('deployment-target', 'application'), ('deployment-engine', 'mysql'),
+                            ('db.properties', '')]:
+            (self.package / name).write_text(value)
+        podman = self.base / 'podman'
+        podman.write_text('#!/bin/sh\ncase "$1" in\n'
+                          'ps) echo existing-id ;;\n'
+                          'container) cat inspect.json ;;\n'
+                          '*) echo "$1" >> unexpected; exit 1 ;;\nesac\n')
+        podman.chmod(0o700)
+        options = dict(cwd=self.package, capture_output=True, text=True,
+                       env=dict(os.environ, PATH=str(self.base) + os.pathsep + os.environ['PATH']))
+        paths = {'/run/appl-key.pem': '.keys/application/private.pem',
+                 '/run/appl-vault': '.vault/application', '/opt/appl-scripts': 'scripts'}
+        self.package = self.package.resolve()
+        for changed in [None, *paths]:
+            mounts = [{'Destination': dest, 'Source': str(
+                (self.base / 'previous' if dest == changed else self.package) / path)}
+                      for dest, path in paths.items()]
+            item = {'Config': {'Labels': {'com.docker.compose.service': 'application'}}, 'Mounts': mounts}
+            (self.package / 'inspect.json').write_text(json.dumps([item]))
+            if changed is None:
+                subprocess.run([sys.executable, 'scripts/full-service.py', 'check', 'trial'], check=True, **options)
+                continue
+            result = subprocess.run(['sh', 'scripts/start.sh'], **options)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(str(self.base / 'previous' / paths[changed]), result.stderr)
+            self.assertIn(str(self.package / paths[changed]), result.stderr)
+            self.assertFalse((self.package / 'unexpected').exists())
+            self.assertFalse((self.package / '.vault').exists())
+
+    def test_move_recreates_only_the_selected_services(self):
+        from unittest.mock import patch
+        service = runpy.run_path(str(ROOT / 'scripts/full-service.py'))
+        for engine in (None, 'mysql', 'postgres'):
+            with self.subTest(engine=engine):
+                current = {'application': {'Id': 'was', 'State': {'Running': True}}}
+                expected = [('stop', 'was'), ('rm', 'was')]
+                if engine:
+                    current[engine] = {'Id': 'db', 'State': {'Running': True}}
+                    expected = [('stop', 'was'), ('stop', 'db'), ('rm', 'was'), ('rm', 'db')]
+                updated = {key: {'Id': 'new-' + value['Id'], 'State': {'Running': False}}
+                           for key, value in current.items()}
+                calls = []
+                port = '3306' if engine == 'mysql' else '5432'
+                with patch.dict(service['start'].__globals__,
+                                startup_project=lambda *_: (current, True), containers=lambda *_: updated,
+                                check_full_properties=lambda *_: port, read_settings=lambda *_: {},
+                                needs_creation=lambda *_: False, check_volume=lambda *_: None,
+                                podman=lambda *args: calls.append(args)), patch('builtins.print'), \
+                        patch('subprocess.run') as run:
+                    run.return_value.returncode = 0
+                    if engine:
+                        service['start']('trial', engine)
+                        expected.extend([('start', 'new-db'), ('start', 'new-was')])
+                    else:
+                        service['start_application']('trial')
+                    self.assertEqual(calls, expected)
+                    self.assertEqual(run.call_args_list[0][0][0], [
+                        'sh', 'scripts/compose.sh', '-p', 'trial', '-f', 'compose.yaml', 'up', '--no-build',
+                        '--no-start' if engine else '-d'])
+
+    def test_move_checks_original_installation_before_stopping_services(self):
+        from unittest.mock import patch
+        self.prepare()
+        root = self.package.resolve()
+        old = root.parent / 'previous'
+        for file, content in [('deployment-engine', 'postgres'), ('compose.yaml', 'services: {}'),
+                              ('env.properties', ''), ('db.properties', ''), ('.vault/ready', 'application\n')]:
+            path = root / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        for name in ('.keys/application/private.pem', '.vault/application/secrets.cms'):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        service = runpy.run_path(str(ROOT / 'scripts/full-service.py'))
+        labels = {'com.docker.compose.project': 'trial', 'com.docker.compose.project.working_dir': str(old)}
+        app = {'Config': {'Labels': labels}, 'ImageName': 'localhost/applcontainer:test-arm64', 'Image': '123'}
+        current = {'application': app}
+        with patch.dict(service['startup_project'].__globals__, ROOT=root, VAULT=root / '.vault',
+                        inspect_project=lambda *_: (current, old)):
+            check = service['startup_project']
+            self.assertEqual(check('trial', None), (current, True))
+            old.mkdir()
+            with self.assertRaisesRegex(ValueError, '이전 설치 경로'):
+                check('trial', None)
+            old.rmdir()
+            with patch.dict(labels, {'com.docker.compose.project': 'other'}):
+                with self.assertRaisesRegex(ValueError, 'Compose'):
+                    check('trial', None)
+            with patch.dict(app, {'Image': 'different'}):
+                with self.assertRaisesRegex(ValueError, '이미지'):
+                    check('trial', None)
+            state = root / '.install-state.json'
+            state.write_text(json.dumps(service['installation']('trial', None, old)))
+            self.assertEqual(check('trial', None), (current, True))
+            with self.assertRaisesRegex(ValueError, '프로젝트 이름'):
+                check('other', None)
+            state.write_text(json.dumps(service['installation']('trial', None, root)))
+            with self.assertRaisesRegex(ValueError, '설치 기록'):
+                check('trial', None)
+            state.unlink()
+            (root / '.keys/application/private.pem').unlink()
+            with self.assertRaisesRegex(ValueError, '기존 키'):
+                check('trial', None)
+
     def test_start_reuses_stopped_application(self):
         self.prepare()
         (self.package / 'env.properties').touch()
         (self.package/'deployment-target').write_text('application')
+        (self.package/'deployment-engine').write_text('postgres')
         (self.package/'db.properties').touch()
+        (self.package/'.vault').mkdir()
+        mounts = [{'Destination': dest, 'Source': str(self.package / path)} for dest, path in [
+            ('/run/appl-key.pem', '.keys/application/private.pem'),
+            ('/run/appl-vault', '.vault/application'), ('/opt/appl-scripts', 'scripts')]]
+        item = {'Config': {'Labels': {'com.docker.compose.service': 'application'}}, 'Mounts': mounts}
+        (self.package/'inspect.json').write_text(json.dumps([item]))
         for name, body in {
-            'python3': 'exit 0',
-            'podman': 'if [ "$1" = ps ] && [ -f created ]; then echo existing-id; fi',
+            'python3': f'if [ "$1" != scripts/credentials.py ]; then exec "{sys.executable}" "$@"; fi',
+            'podman': 'if [ "$1" = ps ] && [ -f created ]; then echo existing-id; fi\n'
+                      'if [ "$1" = container ]; then cat inspect.json; fi',
             'podman-compose': 'echo "$@" > commands; touch created',
         }.items():
             tool = self.base / name

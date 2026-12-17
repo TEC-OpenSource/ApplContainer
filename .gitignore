@@ -10,6 +10,7 @@ node_modules/
 dist/
 .keys/
 .vault/
+.install-state.json
 .env.mysql
 db-site/
 db-tls/

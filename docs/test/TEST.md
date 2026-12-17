@@ -23,6 +23,19 @@ export TESTCONTAINERS_RYUK_DISABLED=true
 
 Linux Rootless Podman은 사용자 소켓을 활성화한 뒤 `DOCKER_HOST=unix://${XDG_RUNTIME_DIR}/podman/podman.sock`으로 설정할 수 있습니다. 테스트는 실제 PostgreSQL과 MySQL 컨테이너를 사용합니다. 최초 실행 전에 두 DB 이미지가 필요합니다. [Testcontainers 런타임 문서](https://java.testcontainers.org/supported_docker_environment/)
 
+## 설치 폴더 이동
+
+2026-12-17에 ARM64 장비에서 Podman 6.1.4와 podman-compose 1.0.6을 사용했습니다.
+v1.5 배포본으로 설치한 후 수정한 기동 스크립트를 적용했습니다.
+
+- PostgreSQL은 실행 중에, MySQL은 중지한 상태에서 FULL과 Application 설치 폴더를 옮겼습니다.
+  새 폴더에서 `sh scripts/start.sh`를 실행해 키, 암호문, 스크립트가 새 경로에 연결됐는지 확인했습니다.
+- FULL은 DB 볼륨 생성 시각이 유지됐습니다. Application은 외부 DB 컨테이너 ID와 기동 시각이 유지됐습니다.
+  네 환경 모두 기존 계정으로 로그인하고 이동 전에 저장한 행을 조회했습니다. 포트와 설정 파일, 키와 암호문도 비교했습니다.
+- 같은 폴더에서 다시 실행하면 기존 컨테이너를 재사용했습니다. 원본 폴더를 남겨 둔 복사본에서는 자동 교체가 차단됐습니다.
+- 수정한 스크립트로 PostgreSQL FULL과 MySQL Application을 처음부터 설치해 두 번씩 이동했습니다.
+  두 번째 이동에서 개인 키가 누락되면 기존 서비스를 중지하지 않았고, 키를 복원하면 자동 재생성됐습니다.
+
 ## WAS 업그레이드와 기동 실패 복구
 
 2026-12-17에 ARM64 장비에서 Podman 6.1.4와 podman-compose 1.0.6을 사용했습니다. 기존 v1.3과 v1.4 배포본의 이미지를 사용하고 새 업그레이드 스크립트를 별도로 적용했습니다.
@@ -135,6 +148,28 @@ ARM64에서 PostgreSQL과 MySQL을 각각 별도 컨테이너로 실행하고 �
 | 브라우저 | Chromium 기반 Whale에서 로그인·로그아웃, 폼 CRUD·셀 편집, SQL 실행, 관리자 화면과 권한 토글, 구조 변경, 일반 사용자 3,000행 검색·정렬·필터·CSV |
 
 Whale의 화면 너비를 390px, 768px, 1360px로 바꿔 Excel 파일 선택 버튼과 파일명의 클릭 영역, 등록 미리보기, 권한·초기화 체크박스와 사용자 수정 창을 확인했습니다. SQL 편집기에서 참조 테이블을 바꿔도 입력문이 유지됐습니다. 일반 사용자에게는 조회 권한이 있는 테이블의 컬럼만 표시됐습니다. [JOIN 예제](../../example/fixtures/join-queries.txt) 여섯 문장을 SQL Query에서 실행해 결과값과 NULL 표시를 확인했습니다.
+
+## v1.5.1 폐쇄망 배포본 검증
+
+2026-12-17에 ARM64 장비에서 Podman 6.1.4와 podman-compose 1.0.6을 사용했습니다. AMD64는 에뮬레이션으로 실행했습니다.
+
+- PostgreSQL 18.7과 MySQL 9.7.4.1 통합 테스트를 포함한 Maven 테스트 118개와 Python 설치·배포 테스트 65개가 통과했습니다.
+- 두 tar의 SHA-256과 내부 파일 각 75개의 체크섬을 확인했습니다. WAS와 두 DB 이미지의 CPU, 이미지 ID와 레이어 해시를 검사했습니다. 두 WAS의 `BOOT-INF` 파일 392개는 각각 `./mvnw verify`로 빌드한 JAR와 일치했습니다.
+
+| CPU | DB | 설치 방식 | 확인한 절차 |
+|---|---|---|---|
+| ARM64 | PostgreSQL | FULL | v1.5 폴더 이동 후 기동 및 WAS 업그레이드 |
+| ARM64 | MySQL | Application | v1.5 폴더 이동 후 기동 및 WAS 업그레이드 |
+| ARM64 | PostgreSQL | Application | 신규 설치 및 폴더 이동 |
+| ARM64 | MySQL | FULL | 신규 설치 및 폴더 이동 |
+| AMD64 | PostgreSQL | FULL | 신규 설치 및 폴더 이동 |
+| AMD64 | MySQL | FULL | 신규 설치 및 폴더 이동 |
+
+- 기존 설치는 v1.5.1의 `start.sh`와 `full-service.py`를 함께 적용했습니다. 폴더 이동 후 기존 WAS를 기동하고 새 배포본의 `upgrade.sh`로 WAS를 교체했습니다.
+- PostgreSQL은 실행 중에, MySQL은 중지 후 폴더를 옮겼습니다. 여섯 환경에서 기존 계정으로 로그인하고 저장한 행을 조회했습니다. 설정 파일, 암호문과 키가 유지됐으며 같은 경로에서 다시 기동해도 컨테이너가 교체되지 않았습니다.
+- FULL은 DB 볼륨 생성 시각이 같았고 Application은 외부 DB 컨테이너 ID와 기동 시각이 같았습니다. 원본 폴더가 남아 있거나 개인 키가 없는 경우에는 교체가 차단됐습니다.
+
+Podman 4.4.1과 AMD64 실장비, AMD64 Application 설치는 이번 검증에 포함하지 않았습니다.
 
 ## v1.5.0 폐쇄망 배포본 검증
 

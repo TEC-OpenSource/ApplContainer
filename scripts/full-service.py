@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start and stop the containers belonging to this FULL installation."""
+"""Manage the containers belonging to an offline installation."""
 import fcntl
 import json
 import os
@@ -8,30 +8,120 @@ import sys
 import time
 from pathlib import Path
 
-from credentials import ROOT, VAULT, check_full_properties, check_port, read_settings
+from credentials import ROOT, VAULT, atomic, check_full_properties, check_port, env_path, read_settings
 
 
 def podman(*args):
     return subprocess.check_output(['podman', *args], text=True).strip()
 
 
-def containers(project, engine):
+def inspect_project(project, engine):
     ids = set()
     for label in ('io.podman.compose.project', 'com.docker.compose.project'):
         ids.update(podman('ps', '-aq', '--filter', f'label={label}={project}').split())
     if not ids:
-        return {}
+        return {}, ROOT
     result = {}
+    roots = set()
+    differences = []
     for item in json.loads(podman('container', 'inspect', *sorted(ids))):
-        service = item['Config']['Labels'].get('com.docker.compose.service')
-        if service not in (engine, 'application') or service in result:
+        labels = item['Config']['Labels']
+        service = labels.get('com.docker.compose.service')
+        if not service or service not in (engine, 'application') or service in result:
             raise ValueError('같은 프로젝트에 다른 컨테이너가 있습니다. COMPOSE_PROJECT_NAME을 확인하세요.')
         mounts = {m['Destination']: m for m in item['Mounts']}
-        source = mounts.get('/run/appl-vault', {}).get('Source')
-        if not source or Path(source).resolve() != (VAULT / service).resolve():
-            raise ValueError(f'{service} 컨테이너의 설치 경로가 다릅니다. 프로젝트 이름과 .vault 경로를 확인하세요.')
+        expected = {
+            '/run/appl-key.pem': Path('.keys') / service / 'private.pem',
+            '/run/appl-vault': Path('.vault') / service,
+            '/opt/appl-scripts': Path('scripts'),
+        }
+        for destination, relative in expected.items():
+            source = Path(mounts.get(destination, {}).get('Source') or '')
+            if not source.is_absolute() or source.parts[-len(relative.parts):] != relative.parts:
+                raise ValueError(f'{service} 컨테이너의 설치 경로를 확인하세요: {destination}')
+            root = source.parents[len(relative.parts) - 1].resolve()
+            roots.add(root)
+            if root != ROOT:
+                differences.append(f'{destination} 이전 경로: {source}, 현재 경로: {ROOT / relative}')
         result[service] = item
-    return result
+    if len(roots) != 1:
+        raise ValueError('컨테이너의 설치 경로가 서로 다릅니다.\n' + '\n'.join(differences))
+    return result, roots.pop()
+
+
+def containers(project, engine):
+    current, origin = inspect_project(project, engine)
+    if origin != ROOT:
+        raise ValueError(f'컨테이너의 설치 경로가 다릅니다. 이전 경로: {origin}, 현재 경로: {ROOT}')
+    return current
+
+
+def installation(project, engine, root):
+    return {'project': project, 'target': 'full' if engine else 'application',
+            'database': (ROOT / 'deployment-engine').read_text().strip(), 'directory': str(root)}
+
+
+def remember_installation(project, engine):
+    path = ROOT / '.install-state.json'
+    data = json.dumps(installation(project, engine, ROOT)).encode()
+    if not path.exists() or path.read_bytes() != data:
+        atomic(path, data)
+
+
+def startup_project(project, engine, preflight=False):
+    current, origin = inspect_project(project, engine)
+    state = ROOT / '.install-state.json'
+    if state.exists():
+        saved = json.loads(state.read_text())
+        expected = installation(project, engine, origin)
+        if not isinstance(saved, dict) or any(saved.get(k) != expected[k] for k in ('project', 'target', 'database')):
+            raise ValueError('기존 설치 기록과 프로젝트 이름 또는 설치 방식이 다릅니다.')
+        if current and origin != ROOT and saved.get('directory') != str(origin):
+            raise ValueError('기존 설치 기록과 컨테이너가 다릅니다. 프로젝트 이름과 설치 경로를 확인하세요.')
+    if origin == ROOT:
+        return current, False
+
+    # A copy or another deployment with the same Compose name is not a move.
+    if preflight:
+        print(f'설치 경로 변경: {origin} -> {ROOT}', flush=True)
+    try:
+        origin.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise ValueError('이전 설치 경로가 남아 있어 컨테이너를 교체하지 않습니다. 프로젝트 이름을 확인하세요.')
+    if (ROOT / '.was-upgrade').exists():
+        raise ValueError('이전 WAS 업그레이드 상태를 먼저 확인하세요.')
+    for path in (ROOT / 'compose.yaml', env_path(ROOT), ROOT / 'db.properties', ROOT / 'scripts/start-service.sh'):
+        if not path.is_file():
+            raise ValueError(f'기존 설치 파일을 확인하세요: {path}')
+    groups = ['application', engine] if engine else ['application']
+    ready = VAULT / 'ready'
+    if set(current) != set(groups) or not ready.is_file() or ready.read_text().splitlines() != groups:
+        raise ValueError('기존 컨테이너와 .vault/ready의 설치 구성을 확인하세요.')
+    # v1.5 installations predate the local record. Require the original Compose
+    # working directory and the exact packaged images, not just a project name.
+    images = {line.split()[0]: line.split()[1] for line in (ROOT / 'IMAGES.txt').read_text().splitlines()
+              if line.startswith('localhost/applcontainer') and len(line.split()) == 3}
+    for service, item in current.items():
+        labels = item['Config']['Labels']
+        working = labels.get('com.docker.compose.project.working_dir')
+        if (not working or Path(working).resolve() != origin or
+                labels.get('com.docker.compose.project') != project or
+                labels.get('io.podman.compose.project', project) != project):
+            raise ValueError('기존 Compose 프로젝트와 설치 경로를 확인하세요.')
+        dependencies = [current[engine]['Id']] if engine and service == 'application' else []
+        if item.get('Dependencies') and item['Dependencies'] != dependencies:
+            raise ValueError('다른 컨테이너에 연결된 설치입니다. 기존 프로젝트를 확인하세요.')
+        image = images.get(item.get('ImageName'))
+        if not image or image.replace('sha256:', '', 1) != item['Image'].replace('sha256:', '', 1):
+            raise ValueError(f'{service} 이미지와 설치 기록이 다릅니다. IMAGES.txt를 확인하세요.')
+        for path in (ROOT / '.keys' / service / 'private.pem', VAULT / service / 'secrets.cms'):
+            if not path.is_file() or ROOT not in path.resolve().parents:
+                raise ValueError(f'이동한 설치 폴더에서 기존 키와 암호문을 확인하세요: {path}')
+    if engine and preflight:
+        check_volume(project, engine, current)
+    return current, True
 
 
 def needs_creation(current, engine, db_port, web_port):
@@ -62,6 +152,12 @@ def remove_containers(current, engine):
             podman('rm', current[service]['Id'])
 
 
+def stop_containers(current, engine):
+    for service in ('application', engine):
+        if service in current and current[service]['State']['Running']:
+            podman('stop', current[service]['Id'])
+
+
 def stop(project, engine, reset=False):
     current = containers(project, engine)
     if reset:
@@ -69,12 +165,22 @@ def stop(project, engine, reset=False):
             print('초기화할 컨테이너가 없습니다.')
             return
         check_volume(project, engine, current)
-    for service in ('application', engine):
-        if service in current and current[service]['State']['Running']:
-            podman('stop', current[service]['Id'])
+    stop_containers(current, engine)
     if reset:
         remove_containers(current, engine)
         print(f'{project} 컨테이너 초기화 완료. DB와 설정은 유지했습니다. sh scripts/start.sh로 다시 기동하세요.')
+
+
+def start_application(project):
+    current, moved = startup_project(project, None)
+    if moved:
+        print('외부 DB는 유지하고 새 경로로 WAS를 다시 생성합니다.', flush=True)
+        stop_containers(current, None)
+        remove_containers(current, None)
+    command = ['start'] if current and not moved else ['up', '--no-build', '-d']
+    subprocess.run(['sh', 'scripts/compose.sh', '-p', project, '-f', 'compose.yaml', *command], check=True)
+    if 'application' not in containers(project, None):
+        raise ValueError('WAS 컨테이너가 생성되지 않았습니다. Compose 실행 결과를 확인하세요.')
 
 
 def start(project, engine):
@@ -83,11 +189,13 @@ def start(project, engine):
     check_port('APP_PORT', web)
     if port != ('5432' if engine == 'postgres' else '3306') and 'dev.applcontainer.db-port' not in (ROOT / 'compose.yaml').read_text():
         raise ValueError('현재 compose.yaml은 내부 DB 포트 변경을 지원하지 않습니다. FULL 설치 파일을 확인하세요.')
-    current = containers(project, engine)
+    current, moved = startup_project(project, engine)
     check_volume(project, engine, current)
-    if needs_creation(current, engine, port, web):
+    if moved or needs_creation(current, engine, port, web):
         if current:
-            if any(c['State']['Running'] for c in current.values()):
+            if moved:
+                stop_containers(current, engine)
+            elif any(c['State']['Running'] for c in current.values()):
                 raise ValueError('컨테이너 구성이나 포트가 변경됐습니다. sh scripts/stop.sh 후 sh scripts/start.sh를 실행하세요.')
             # podman-compose 1.0.6 cannot reconcile partial projects on newer Podman.
             # Only remove stopped containers from this installation, never their volumes.
@@ -127,16 +235,27 @@ if __name__ == '__main__':
     try:
         os.chdir(ROOT)
         engine = (ROOT / 'deployment-engine').read_text().strip()
-        if engine not in ('postgres', 'mysql') or (ROOT / 'deployment-target').read_text().strip() != 'full':
-            raise ValueError('FULL 설치 디렉터리와 DB 종류를 확인하세요.')
-        with (ROOT / '.install.lock').open('a') as installation:
-            fcntl.flock(installation, fcntl.LOCK_EX)
-            if sys.argv[1] in ('stop', 'reset'):
+        target = (ROOT / 'deployment-target').read_text().strip()
+        if engine not in ('postgres', 'mysql') or target not in ('full', 'application'):
+            raise ValueError('설치 디렉터리와 DB 종류를 확인하세요.')
+        if target == 'application':
+            engine = None
+        with (ROOT / '.install.lock').open('a') as installation_lock:
+            fcntl.flock(installation_lock, fcntl.LOCK_EX)
+            if sys.argv[1] == 'check':
+                startup_project(sys.argv[2], engine, preflight=True)
+            elif sys.argv[1] in ('stop', 'reset') and engine:
                 stop(sys.argv[2], engine, reset=sys.argv[1] == 'reset')
             elif sys.argv[1] == 'start':
                 with (VAULT / '.lock').open('a') as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX)
-                    start(sys.argv[2], engine)
+                    if engine:
+                        start(sys.argv[2], engine)
+                    else:
+                        start_application(sys.argv[2])
+                    remember_installation(sys.argv[2], engine)
+            else:
+                raise ValueError('설치 방식과 실행 명령을 확인하세요.')
     except subprocess.CalledProcessError as error:
         sys.exit(error.returncode)
     except (OSError, ValueError) as error:

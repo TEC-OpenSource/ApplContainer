@@ -57,6 +57,29 @@ ApplContainer 운영
    Application에서는 start.sh가 접속 정보를 저장한 뒤 WAS를 기동합니다. 테스트용 입력이 남아 있지 않은지 확인합니다.
    컨테이너가 이미 없고 기존 설정이 남아 있다면 init을 반복하지 말고 sh scripts/start.sh를 실행합니다.
 
+   설치 폴더 이동 (같은 서버, 같은 운영 계정)
+
+   설치 폴더 전체를 옮긴 뒤 새 폴더에서 아래 명령을 실행합니다.
+   프로젝트 이름을 따로 지정했다면 COMPOSE_PROJECT_NAME을 기존과 동일하게 설정합니다.
+
+     sh scripts/start.sh
+
+   이동 전이라면 먼저 sh scripts/stop.sh로 중지하는 것을 권장합니다. 실행 중인 상태로 이동해도
+   start.sh가 이전 경로를 확인한 뒤 해당 컨테이너를 중지하고 새 경로로 다시 만듭니다.
+   접속 중인 사용자의 세션이 종료됩니다. 경로가 같으면 기존 컨테이너를 재사용합니다.
+
+   FULL           WAS와 DB 컨테이너를 다시 만듭니다. 기존 DB 볼륨을 그대로 연결합니다.
+   Application    WAS 컨테이너만 다시 만듭니다. 외부 DB는 계속 실행됩니다.
+
+   .keys, .vault, .install-state.json 등 숨김 파일과 env.properties, db.properties를 함께 옮깁니다.
+   .install-state.json은 기동 시 설치 경로, 프로젝트 이름, 설치 방식과 DB 종류를 기록합니다.
+   DB_TLS_DIR, DB_INIT_DIR에 직접 지정한 절대 경로는 이동 후 실제 경로에 맞게 수정합니다.
+   이전 폴더가 남아 있으면 다른 설치와 구분할 수 없어 교체를 중단합니다. TROUBLESHOOTING.txt 11번을 참고합니다.
+
+   자동 재생성은 이 기능이 포함된 start.sh와 full-service.py가 필요합니다.
+   기존 v1.5 배포본의 스크립트를 그대로 쓰는 경우에는 이동 전에 기존 설치 폴더에서 위의 down을
+   실행하고 이동한 뒤 기동합니다. WAS 이미지만 업그레이드하면 운영 스크립트는 갱신되지 않습니다.
+
 2. 설치 설정
 
    배포본의 FULL과 Application은 같은 env.properties 기본값을 사용합니다.
