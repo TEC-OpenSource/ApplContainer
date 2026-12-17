@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from credentials import atomic, env_path, full_properties, INSTALL_MODES, ROOT
+from credentials import atomic, ensure_image, env_path, full_properties, INSTALL_MODES, ROOT
 
 
 def select(engine, role):
@@ -35,13 +35,13 @@ def select(engine, role):
         entry, = [line.split() for line in manifest if line.startswith(repository + ':')]
         tag, image_id, platform = entry
         archive = ROOT / 'archives' / (name + '.oci.tar')
-        subprocess.run(['podman','load','-i',str(archive)],check=True)
-        actual = subprocess.check_output(['podman','image','inspect','--format','{{.Id}} {{.Os}}/{{.Architecture}}',tag],text=True)
-        if actual.strip().replace('sha256:', '', 1) != image_id.replace('sha256:', '', 1)+' '+platform:
-            raise ValueError('Loaded image does not match the archive manifest: '+tag)
+        if not ensure_image(tag, image_id, platform, archive, reuse=role == 'full'):
+            print(f'{name} 이미지는 이미 설치되어 있습니다.')
     for name, value in markers.items():
-        atomic(ROOT / name,(value+'\n').encode(),0o644)
-    atomic(ROOT / 'compose.yaml',compose,0o644)
+        if not (ROOT / name).exists():
+            atomic(ROOT / name,(value+'\n').encode(),0o644)
+    if role != 'full' or not (ROOT / 'compose.yaml').exists():
+        atomic(ROOT / 'compose.yaml',compose,0o644)
     for name, content in settings.items():
         if not (ROOT / name).exists():
             atomic(ROOT / name, content)
@@ -50,7 +50,9 @@ def select(engine, role):
         tls.mkdir()
         tls.chmod(0o755)
     if role == 'full':
-        print(f'{engine} / FULL 준비 완료. {environment} 파일을 확인한 뒤 sh scripts/start.sh를 실행하세요.')
+        print(f'{engine} / FULL 준비 완료. sh scripts/start.sh를 실행하세요.')
+        if not (ROOT / '.vault/ready').exists():
+            print('첫 기동 시 웹 포트, 내부 DB 포트와 메인 관리자 비밀번호를 입력합니다.')
     else:
         print(f'{engine} / Application 선택 완료. WAS 설정 파일은 {environment}입니다.')
         print('ApplContainer를 처음 설치하면 DB 서버가 있어도 DBA 작업이 필요합니다.')

@@ -50,7 +50,23 @@ def run(args, data=None):
     return result.stdout
 
 
-def images(groups, engine):
+def ensure_image(tag, image_id, platform, archive=None, reuse=True):
+    expected = image_id.replace('sha256:', '', 1) + ' ' + platform
+    inspect = ['podman', 'image', 'inspect', '--format', '{{.Id}} {{.Os}}/{{.Architecture}}', tag]
+    if reuse:
+        result = subprocess.run(inspect, text=True, capture_output=True)
+        if result.returncode == 0 and result.stdout.strip().replace('sha256:', '', 1) == expected:
+            return False
+    if archive is None:
+        raise ValueError('Load the packaged OCI image: ' + tag)
+    print(f'{tag} 이미지를 불러옵니다.', flush=True)
+    subprocess.run(['podman', 'load', '-i', str(archive)], check=True)
+    if run(inspect).decode().strip().replace('sha256:', '', 1) != expected:
+        raise ValueError('Loaded image does not match the archive manifest: ' + tag)
+    return True
+
+
+def images(groups, engine, install=False):
     manifest = ROOT / 'IMAGES.txt'
     if not manifest.exists() and groups == ['application'] and (ROOT / 'pom.xml').is_file():
         version = ET.parse(ROOT / 'pom.xml').getroot().findtext('{*}version')
@@ -65,9 +81,9 @@ def images(groups, engine):
     if len(records) != len(groups):
         raise ValueError('Check IMAGES.txt')
     for name, expected, platform in records:
-        actual = run(['podman','image','inspect','--format','{{.Id}} {{.Os}}/{{.Architecture}}',name])
-        if actual.decode().strip().replace('sha256:', '', 1) != expected.replace('sha256:', '', 1) + ' ' + platform:
-            raise ValueError('Load the packaged OCI image: ' + name)
+        service = 'application' if name.startswith('localhost/applcontainer:') else engine
+        archive = ROOT / 'archives' / (service + '.oci.tar') if install else None
+        ensure_image(name, expected, platform, archive)
     return records[-1][0]
 
 
@@ -228,9 +244,17 @@ def initialize(image,groups,upgrade,project,engine):
                     if not value: raise ValueError('Original credential required: '+key)
                 values[key]=value or secrets.token_hex(32)
     if not upgrade and 'application' in groups:
-        admin=supplied.get('ADMIN_PASSWORD') or getpass.getpass('Initial administrator password: ')
+        ports = None
+        if len(groups) > 1 and (ROOT / 'deployment-target').is_file() and sys.stdin.isatty():
+            web = prompt_port('웹 접속 포트', 'APP_PORT', read_settings({'APP_PORT'}).get('APP_PORT', '8080'))
+            db = prompt_port('내부 DB 포트', 'DB_PORT', check_full_properties(engine))
+            ports = web, db
+        admin=supplied.get('ADMIN_PASSWORD') or getpass.getpass('메인 관리자 비밀번호: ')
         if not admin:
             raise ValueError('Initial administrator password is required')
+        if ports:
+            save_port(env_path(ROOT), 'APP_PORT', ports[0])
+            save_port(ROOT / 'db.properties', 'DB_PORT', ports[1])
     for group in groups:
         prepare_key(image,group)
         directory=VAULT / group
@@ -313,9 +337,9 @@ def full_properties(engine):
     accounts = '\n\n'.join(f'# {ACCOUNT_USES[key]}\n{key}=@vault\n{key.replace("_USER", "_PASSWORD")}=@vault'
                              for key in LOGINS)
     return f"""# FULL 설치용 DB 설정
-# 연결 풀만 변경할 수 있습니다. 나머지 항목은 설치 시 자동으로 설정됩니다.
+# DB_PORT와 연결 풀을 변경할 수 있습니다. 웹 접속 포트는 env.properties의 APP_PORT입니다.
 
-# DB 접속 주소 (컨테이너 내부)
+# DB 접속 주소 (컨테이너 내부 전용, 호스트에 공개하지 않음)
 DB_HOST={engine}
 DB_PORT={5432 if postgres else 3306}
 
@@ -337,6 +361,31 @@ DB_SCHEMA=
 {tables}"""
 
 
+def check_port(key, value):
+    if not re.fullmatch(r'[1-9][0-9]{0,4}', value) or int(value) > 65535:
+        raise ValueError(f'{key}에는 1~65535 사이의 포트 번호를 입력하세요.')
+
+
+def prompt_port(label, key, default):
+    while True:
+        value = input(f'{label} [{default}]: ').strip() or default
+        try:
+            check_port(key, value)
+            return value
+        except ValueError as error:
+            print(error, file=sys.stderr)
+
+
+def save_port(path, key, port):
+    original = path.read_text()
+    setting = f'{key}={port}'
+    updated, count = re.subn(r'(?m)^[ \t]*(?:export[ \t]+)?' + key + r'[ \t]*=.*$', setting, original)
+    if not count:
+        updated = original.rstrip('\n') + '\n' + setting + '\n'
+    if updated != original:
+        atomic(path, updated.encode())
+
+
 def check_full_properties(engine):
     path = ROOT / 'db.properties'
     if path.is_symlink() or not path.is_file():
@@ -350,12 +399,16 @@ def check_full_properties(engine):
         if not sep or key not in expected:
             raise ValueError(f'Check db.properties line {number}')
         default = expected.pop(key)
-        if key in POOL_FIELDS:
+        if key == 'DB_PORT':
+            check_port(key, value)
+            port = value
+        elif key in POOL_FIELDS:
             connection_option(key, value)
         elif value != default:
             raise ValueError(f'FULL 설치에서 {key} 항목은 자동으로 설정됩니다. 기본값을 확인하세요.')
     if expected:
         raise ValueError('Missing setting in db.properties: ' + next(iter(expected)))
+    return port
 
 
 def default_names():
@@ -691,8 +744,10 @@ def main():
     if engine not in ('mysql','postgres'):
         raise ValueError('Select FULL or Application first')
     groups = ['application'] if target == 'application' or args.external else ['application', engine]
-    if marker.exists() and target == 'full' and args.action in ('init', 'check'):
+    install = marker.exists() and target == 'full' and args.action in ('init', 'check')
+    if install:
         check_full_properties(engine)
+        check_port('APP_PORT', read_settings({'APP_PORT'}).get('APP_PORT', '8080'))
     if marker.exists() and target == 'application' and args.action in ('init', 'connection'):
         raise ValueError('Application은 db.properties를 수정한 뒤 sh scripts/start.sh를 실행하세요.')
     if args.action == 'apply-file' and groups != ['application']:
@@ -702,7 +757,7 @@ def main():
                                                KEYS/'application/private.pem', KEYS/'application/public.pem')):
             raise ValueError('Existing WAS credential vault and private key required')
         groups = ['application']
-    image = images(groups, engine)
+    image = images(groups, engine, install=install)
     os.umask(0o077)
     for path in (KEYS,VAULT):
         path.mkdir(mode=0o700,exist_ok=True)
@@ -742,7 +797,8 @@ def main():
             path=env_path(ROOT)
             clean=[line for line in path.read_text().splitlines()
                    if not re.match(r'^(?:[A-Z_]+_PASSWORD=|(?:MYSQL_)?BACKUP_[A-Z_]+=)',line)]
-            atomic(path,('\n'.join(clean)+'\n').encode())
+            if clean != path.read_text().splitlines():
+                atomic(path,('\n'.join(clean)+'\n').encode())
             (VAULT/'application'/'bootstrap.cms').unlink(missing_ok=True)
             (VAULT/'application'/'native-admin.cms').unlink(missing_ok=True)
     print('Credential '+args.action+' complete')
@@ -752,4 +808,5 @@ if __name__=='__main__':
     try: main()
     except (KeyboardInterrupt, EOFError): sys.exit('Cancelled')
     except getpass.GetPassWarning: sys.exit('A terminal with hidden input is required')
+    except subprocess.CalledProcessError as error: sys.exit(error.returncode)
     except (OSError,ValueError) as error: sys.exit(str(error))

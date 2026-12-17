@@ -8,6 +8,9 @@ ApplContainer 운영
 
 1. 정지와 재기동
 
+   새 버전의 WAS로 교체할 때는 기존 서비스를 실행한 상태에서 UPGRADE.txt를 따릅니다.
+   FULL 설치에서는 upgrade.sh가 DB를 계속 실행합니다. 설치 방식을 변경하지 않습니다.
+
    설정을 바꾸지 않고 잠시 멈췄다가 다시 시작할 때
 
      sh scripts/stop.sh
@@ -16,11 +19,35 @@ ApplContainer 운영
    FULL은 WAS와 DB를 함께 중지하고 Application은 WAS만 중지합니다.
    컨테이너와 볼륨, 설정 파일은 유지합니다. 기동할 때와 같은 COMPOSE_PROJECT_NAME을 사용합니다.
 
+   FULL에서 컨테이너만 초기화할 때
+
+     sh scripts/reset.sh
+     sh scripts/start.sh
+
+   reset.sh는 해당 설치의 WAS와 DB를 중지한 뒤 컨테이너만 제거합니다. 실행 중에는 서비스가 중단됩니다.
+   DB 볼륨, env.properties, db.properties, .keys, .vault, 이미지와 네트워크는 유지합니다.
+   컨테이너가 이미 없으면 아무것도 변경하지 않습니다. Application 설치에서는 실행할 수 없습니다.
+   start.sh는 기존 볼륨에 새 컨테이너를 연결합니다. 포트와 관리자 비밀번호를 다시 묻지 않습니다.
+
+   FULL을 다시 선택하면 일치하는 이미지는 건너뛰고 필요한 이미지만 archives/에서 불러옵니다.
+   기존 설정과 compose.yaml을 유지합니다. 정상 구성이라면 start.sh는 기존 컨테이너를 재사용합니다.
+
    WAS만 재시작할 때
 
      sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" restart application
 
-   env.properties, compose.yaml 또는 마운트 경로를 변경해 컨테이너를 다시 만들 때
+   FULL에서 포트를 바꿀 때
+
+     ① sh scripts/stop.sh
+     ② 웹 포트는 env.properties에서 APP_PORT를 변경합니다. 예시 APP_PORT=9090
+        내부 DB 포트는 db.properties에서 DB_PORT를 변경합니다. 예시 DB_PORT=15432
+     ③ sh scripts/start.sh
+
+   변경한 포트에 맞춰 컨테이너를 다시 만듭니다. 기존 DB 볼륨과 암호화 키는 유지합니다.
+   DB_PORT는 DB 리스너, WAS 접속 주소와 상태 점검에 함께 적용합니다. 호스트의 DB 포트는 열리지 않습니다.
+   호스트에 PostgreSQL이 이미 있어도 웹 포트만 바꾸려면 APP_PORT만 변경하면 됩니다.
+
+   그 밖의 환경 설정, compose.yaml 또는 마운트 경로를 변경해 컨테이너를 다시 만들 때
 
      sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" down
      sh scripts/start.sh
@@ -33,7 +60,8 @@ ApplContainer 운영
 2. 설치 설정
 
    배포본의 FULL과 Application은 같은 env.properties 기본값을 사용합니다.
-   start.sh와 stop.sh는 scripts/compose.sh를 통해 설정 파일을 지정합니다.
+   FULL 첫 기동 시 터미널에서 웹 포트와 내부 DB 포트를 입력합니다. Enter를 누르면 현재 값을 사용합니다.
+   터미널 없이 기동할 때는 두 파일에 설정한 포트를 사용합니다.
    기존 설치에 .env만 있다면 그대로 사용합니다. 두 파일이 있으면 env.properties를 우선합니다.
    podman-compose를 직접 실행할 때는 --env-file env.properties를 지정합니다.
 
@@ -52,8 +80,8 @@ ApplContainer 운영
    초기 관리자 ID와 비밀번호를 다시 설정해도 이미 생성한 DB의 계정은 바뀌지 않습니다.
    두 설치 방식 모두 db.properties에서 DB_POOL_SIZE와 DB_CONNECTION_TIMEOUT_MS를 변경할 수 있습니다.
    변경 후 1단계에 따라 컨테이너를 다시 만듭니다.
-   FULL은 내부 DB 설정과 계정 정보를 자동으로 관리합니다. 연결 풀 이외의 항목은 그대로 둡니다.
-   PostgreSQL은 postgres:5432의 applcontainer DB에 접속합니다. MySQL은 mysql:3306에 접속하며
+   FULL은 db.properties에서 DB_PORT와 연결 풀만 변경할 수 있습니다.
+   기본 설정에서 PostgreSQL은 postgres:5432의 applcontainer DB에 접속합니다. MySQL은 mysql:3306에 접속하며
    스키마별로 DB 이름을 지정하므로 DB_NAME이 비어 있어도 정상입니다.
    Application은 외부 DB 접속 정보와 실제 스키마·테이블 이름을 직접 지정합니다.
    DB_CONNECTION_TIMEOUT_MS는 연결을 빌릴 때 대기할 시간입니다. 기본값은 10000ms입니다.

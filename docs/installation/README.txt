@@ -7,7 +7,7 @@ ApplContainer 최초 기동
    빈 디렉터리에 tar와 .tar.sha256을 두고 실제 파일명으로 아래 명령을 실행합니다.
    두 번의 체크섬 검사가 모두 성공한 뒤 설정을 수정합니다.
 
-   archive=applcontainer-1.4.0-linux-amd64.tar
+   archive=applcontainer-1.5.0-linux-amd64.tar
    sha256sum -c "$archive.sha256"
    tar -xf "$archive"
    cd applcontainer
@@ -18,7 +18,8 @@ ApplContainer 최초 기동
    사용할 DB와 설치 방식에 맞는 명령 하나만 실행합니다.
    설치 명령이 최상위에 env.properties와 db.properties를 만듭니다. 이미 있는 파일은 유지합니다.
    env.properties는 WAS 기동 설정, db.properties는 DB 접속 설정입니다.
-   기동 전에 env.properties에서 APP_BIND, APP_PORT, ADMIN_USERNAME을 확인합니다. 기본값은 0.0.0.0, 8080, admin입니다.
+   기동 전에 env.properties에서 APP_BIND와 ADMIN_USERNAME을 확인합니다. 기본값은 0.0.0.0과 admin입니다.
+   Application은 같은 파일에서 웹 접속 포트(APP_PORT, 기본 8080)도 확인합니다.
 
    2-1. FULL | WAS와 DB를 함께 설치
 
@@ -27,8 +28,15 @@ ApplContainer 최초 기동
 
      sh scripts/start.sh
 
-     db.properties는 선택한 DB에 맞춰 자동으로 채워집니다. @vault는 그대로 둡니다.
-     최초 기동 시 웹 관리자 비밀번호만 입력합니다. DB 계정과 시스템 테이블은 자동으로 생성됩니다.
+     처음 기동할 때 아래 순서로 입력합니다. 포트는 Enter를 누르면 대괄호 안의 값을 사용합니다.
+
+       웹 접속 포트 [8080]
+       내부 DB 포트 [5432]    MySQL 기본값은 3306입니다.
+       메인 관리자 비밀번호
+
+     웹 포트는 env.properties의 APP_PORT, 내부 DB 포트는 db.properties의 DB_PORT에 저장됩니다.
+     DB 포트는 호스트에 공개되지 않습니다. @vault는 그대로 둡니다.
+     같은 설치 폴더와 프로젝트에서 다시 기동하면 기존 설정과 DB를 사용합니다.
 
    2-2. Application | 같은 서버 또는 다른 서버의 DB에 WAS만 연결
 
@@ -75,5 +83,5 @@ ApplContainer 최초 기동
 
 3. 로그인
 
-   http://서버주소:8080/login 에서 메인 관리자 계정으로 로그인합니다.
-   서버주소에는 IP나 호스트 이름을 입력합니다. 웹 포트를 변경했다면 APP_PORT 값을 사용합니다.
+   http://서버주소:웹포트/login 에서 메인 관리자 계정으로 로그인합니다.
+   예를 들어 웹 포트가 9090이면 http://서버주소:9090/login 으로 접속합니다.

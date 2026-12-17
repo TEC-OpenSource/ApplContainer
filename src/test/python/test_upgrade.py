@@ -1,0 +1,129 @@
+import hashlib
+import json
+import os
+import runpy
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[3]
+upgrade = runpy.run_path(str(ROOT / 'scripts/upgrade.py'))
+
+
+class UpgradeTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve() / 'installed'
+        self.package = Path(temp.name).resolve() / 'incoming'
+        for directory, version in ((self.root, '1.3.0'), (self.package, '1.4.0')):
+            self.package_files(directory, version)
+        self.old = self.record(self.root)
+        self.new = self.record(self.package)
+        self.app = {
+            'Name': 'trial_application_1', 'Id': 'old', 'Image': self.old[1],
+            'Config': {'CreateCommand': ['podman', 'run', '--name=trial_application_1', '-d',
+                                          '--requires=trial_postgres_1', '-p', '127.0.0.1:9100:8080', self.old[0]],
+                       'Entrypoint': upgrade['ENTRYPOINT']},
+            'State': {'Running': True}
+        }
+
+    def package_files(self, directory, version):
+        tag = 'localhost/applcontainer:' + version + '-arm64'
+        files = {
+            'archives/application.oci.tar': version,
+            'scripts/start-service.sh': 'start',
+            'db/migration/postgresql/V1.sql': 'schema',
+            'db/migration/mysql/V1.sql': 'schema',
+            'compose/postgres/full.yaml': '  image: database\n  image: ' + tag + '\n',
+            'IMAGES.txt': f'{tag}  {hashlib.sha256(version.encode()).hexdigest()}  linux/arm64\nDB image\n',
+        }
+        checks = []
+        for name, content in files.items():
+            path = directory / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+            checks.append(upgrade['digest'](path) + '  ' + name)
+        (directory / 'SHA256SUMS').write_text('\n'.join(checks) + '\n')
+        (directory / 'compose.yaml').write_text(files['compose/postgres/full.yaml'])
+        (directory / 'deployment-target').write_text('full\n')
+        (directory / 'deployment-engine').write_text('postgres\n')
+        (directory / '.vault').mkdir()
+        (directory / '.vault/ready').write_text('application\npostgres\n')
+
+    def record(self, directory):
+        return upgrade['application'](directory, upgrade['checksums'](directory))
+
+    def test_was_only_arguments(self):
+        create = upgrade['creation_args'](self.app, self.old[0], self.new[0])
+        self.assertEqual(create, ['create', '--name=trial_application_1', '--requires=trial_postgres_1',
+                                  '-p', '127.0.0.1:9100:8080', self.new[0]])
+        self.app['Config']['CreateCommand'].insert(2, '--replace')
+        with self.assertRaises(ValueError):
+            upgrade['creation_args'](self.app, self.old[0], self.new[0])
+
+    def test_wrong_architecture_and_invalid_manifest(self):
+        manifest = self.package / 'IMAGES.txt'
+        manifest.write_text(manifest.read_text().replace('arm64', 'amd64'))
+        with self.assertRaisesRegex(ValueError, '무결성'):
+            self.record(self.package)
+        sums = self.package / 'SHA256SUMS'
+        sums.write_text(sums.read_text().replace(upgrade['checksums'](self.package)['IMAGES.txt'],
+                                                  upgrade['digest'](manifest)))
+        with self.assertRaisesRegex(ValueError, 'CPU'):
+            upgrade['upgrade'](self.root, self.package)
+
+    def test_different_schema_rejected_for_selected_engine(self):
+        old = upgrade['checksums'](self.root)
+        new = upgrade['checksums'](self.package)
+        new['db/migration/mysql/V2.sql'] = '0' * 64
+        upgrade['compatible'](self.root, self.package, old, new, 'postgres')
+        with self.assertRaisesRegex(ValueError, 'DB 설치 SQL'):
+            upgrade['compatible'](self.root, self.package, old, new, 'mysql')
+
+    def test_damaged_archive_does_not_stop_old_was(self):
+        (self.package / upgrade['ARCHIVE']).write_bytes(b'corrupt')
+        with patch.dict(upgrade['upgrade'].__globals__, active_was=lambda *_: self.app,
+                        healthy=lambda _: True), patch('subprocess.run') as command:
+            with self.assertRaisesRegex(ValueError, '무결성'):
+                upgrade['upgrade'](self.root, self.package)
+            command.assert_not_called()
+
+    def test_publish_and_file_failure_rollback(self):
+        before = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        calls = []
+
+        def podman(*args, **kwargs):
+            calls.append(args)
+            if args[:2] == ('image', 'inspect'):
+                return self.new[1] + ' linux/arm64'
+            if args[0] == 'create':
+                return 'candidate'
+            if args[:2] == ('container', 'inspect'):
+                return json.dumps([{'Image': self.new[1]} if args[2] == 'candidate' else
+                                   {'Name': 'previous', 'State': {'Running': False}}])
+
+        real_replace = os.replace
+
+        def fail_manifest(source, target):
+            if source.parent.name == 'next' and source.name == 'IMAGES.txt':
+                raise OSError('write failed')
+            real_replace(source, target)
+
+        with patch.dict(upgrade['upgrade'].__globals__, active_was=lambda *_: self.app, podman=podman,
+                        healthy=lambda _: True, wait_ready=lambda *args, **kwargs: None), \
+                patch('subprocess.run') as exists, patch('builtins.print'):
+            exists.return_value.returncode = 0
+            with patch('os.replace', side_effect=fail_manifest), self.assertRaisesRegex(ValueError, '복구와 상태 확인'):
+                upgrade['upgrade'](self.root, self.package)
+            self.assertIn(('start', 'old'), calls)
+            self.assertNotIn(('rm', 'old'), calls)
+            self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
+            upgrade['upgrade'](self.root, self.package)
+        self.assertEqual(self.record(self.root), self.new)
+        self.assertIn(('rm', 'old'), calls)
+        self.assertIn('image: database', (self.root / 'compose.yaml').read_text())
+        for name, checksum in upgrade['checksums'](self.root).items():
+            self.assertEqual(upgrade['digest'](self.root / name), checksum)

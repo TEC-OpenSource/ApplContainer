@@ -57,6 +57,12 @@ class DeploymentTest(unittest.TestCase):
                     self.assertEqual(set(services), expected)
                     self.assertNotIn('ports', services.get(engine, {}))
                     self.assertNotIn('DB_BIND', (self.package / 'env.properties.example').read_text())
+                    if role == 'full':
+                        port = '${DB_PORT:-5432}' if engine == 'postgres' else '${DB_PORT:-3306}'
+                        self.assertIn(port, ' '.join(services[engine]['command']))
+                        self.assertIn(port, ' '.join(services[engine]['healthcheck']['test']))
+                        self.assertIn(port, services['application']['environment']['DB_URL'])
+                        self.assertEqual(services[engine]['labels']['dev.applcontainer.db-port'], port)
                     for service in services.values():
                         self.assertNotIn('build', service)
                         self.assertEqual(service['platform'], 'linux/' + arch)
@@ -68,7 +74,9 @@ class DeploymentTest(unittest.TestCase):
         podman = self.base / 'podman'
         podman.write_text('#!/bin/sh\ncase "$1" in\n'
                           'load) basename "$3" >> loads ;;\n'
-                          'image) echo "sha256:123 linux/arm64" ;;\n'
+                          'image) case "$5" in *-mysql:*) name=mysql;; *-postgres:*) name=postgres;; *) name=application;; esac\n'
+                          '       grep -qx "$name.oci.tar" loads 2>/dev/null || exit 125\n'
+                          '       echo "sha256:123 linux/arm64" ;;\n'
                           '*) exit 1 ;;\nesac\n')
         podman.chmod(0o700)
         for engine in ('mysql', 'postgres'):
@@ -129,6 +137,9 @@ class DeploymentTest(unittest.TestCase):
                                      {'01-accounts.sql', '02-create.sql', '03-grant.sql', '04-insert.sql', '05-check.sql', 'README.txt'})
                     self.assertFalse((self.package / 'db-dba').exists())
                 (self.package / 'env.properties').write_text('APP_PORT=9100\n')
+                compose = self.package / 'compose.yaml'
+                if role == 'FULL':
+                    compose.write_text(compose.read_text() + '# local\n')
                 edited = db.read_text().replace('DB_POOL_SIZE=8', 'DB_POOL_SIZE=5')
                 db.write_text(edited)
                 result = subprocess.run(command + [role], **options)
@@ -136,7 +147,10 @@ class DeploymentTest(unittest.TestCase):
                 self.assertEqual((self.package / 'env.properties').read_text(), 'APP_PORT=9100\n')
                 self.assertEqual(db.read_text(), edited)
                 self.assertEqual(certificate.read_bytes(), b'test certificate')
-                expected *= 2
+                if role == 'FULL':
+                    self.assertTrue(compose.read_text().endswith('# local\n'))
+                else:
+                    expected *= 2
                 alternative = 'full' if role == 'Application' else 'application'
                 self.assertNotEqual(subprocess.run(command + [alternative], **options).returncode, 0)
                 self.assertEqual((self.package / 'loads').read_text().splitlines(), expected)
@@ -151,12 +165,57 @@ class DeploymentTest(unittest.TestCase):
                 path = self.package / 'db.properties'
                 path.write_text(content.replace('DB_POOL_SIZE=8', 'DB_POOL_SIZE=5'))
                 credentials.check_full_properties(engine)
-                for invalid in ('DB_PORT=1', 'DB_POOL_SIZE=0', 'DB_CONNECTION_TIMEOUT_MS=249',
+                path.write_text(re.sub('^DB_PORT=.*', 'DB_PORT=35432', content, flags=re.M))
+                self.assertEqual(credentials.check_full_properties(engine), '35432')
+                for invalid in ('DB_PORT=0', 'DB_PORT=65536', 'DB_PORT=123:234', 'DB_PORT=+1000',
+                                'DB_POOL_SIZE=0', 'DB_CONNECTION_TIMEOUT_MS=249',
                                 'QUERY_PASSWORD=plaintext', 'policy_data=wrong'):
                     key = invalid.split('=')[0]
                     path.write_text(re.sub('^' + key + '=.*', invalid, content, flags=re.M))
                     with self.subTest(engine=engine, key=key), self.assertRaises(ValueError):
                         credentials.check_full_properties(engine)
+
+    def test_full_port_prompts_and_saved_settings(self):
+        import credentials
+        from unittest.mock import patch
+        with patch('builtins.input', side_effect=['0', '65536', '9100', '']), patch('sys.stderr'):
+            web = credentials.prompt_port('웹 접속 포트', 'APP_PORT', '8080')
+            db = credentials.prompt_port('내부 DB 포트', 'DB_PORT', '15432')
+        self.assertEqual((web, db), ('9100', '15432'))
+        path = self.base / 'env.properties'
+        path.write_text('APP_PORT=8080\nAPP_BIND=127.0.0.1\n')
+        credentials.save_port(path, 'APP_PORT', web)
+        self.assertEqual(path.read_text(), 'APP_PORT=9100\nAPP_BIND=127.0.0.1\n')
+        with patch.object(credentials, 'atomic') as write:
+            credentials.save_port(path, 'APP_PORT', web)
+            write.assert_not_called()
+
+    def test_full_reset_removes_only_verified_containers(self):
+        from unittest.mock import Mock, patch
+        self.prepare()
+        command = ['sh', 'scripts/reset.sh']
+        for marker, args in (('application', []), ('full', ['-v'])):
+            (self.package / 'deployment-target').write_text(marker)
+            result = subprocess.run(command + args, cwd=self.package, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+        service = runpy.run_path(str(ROOT / 'scripts/full-service.py'))
+        current = {name: {'Id': name + '-id', 'State': {'Running': True}}
+                   for name in ('application', 'postgres')}
+        calls = []
+        check = Mock()
+        with patch.dict(service['stop'].__globals__, containers=lambda *_: current,
+                        check_volume=check, podman=lambda *args: calls.append(args)), patch('builtins.print'):
+            service['stop']('trial', 'postgres', reset=True)
+            self.assertEqual(calls, [('stop', 'application-id'), ('stop', 'postgres-id'),
+                                     ('rm', 'application-id'), ('rm', 'postgres-id')])
+            calls.clear()
+            check.side_effect = ValueError('volume mismatch')
+            with self.assertRaises(ValueError):
+                service['stop']('trial', 'postgres', reset=True)
+            self.assertFalse(calls)
+            current.clear()
+            service['stop']('trial', 'postgres', reset=True)
+            self.assertFalse(calls)
 
     def test_packaged_guides(self):
         self.prepare()
@@ -267,11 +326,42 @@ class DeploymentTest(unittest.TestCase):
                                 COMPOSE_PROJECT_NAME='trial'))
         command = ['sh', str(self.package/'scripts/stop.sh')]
         self.assertNotEqual(subprocess.run(command, **options).returncode, 0)
-        for mode in ('application', 'full'):
-            (self.package/'deployment-target').write_text(mode)
-            subprocess.run(command, check=True, **options)
-            self.assertEqual((self.package/'commands').read_text().strip(), '--env-file env.properties -p trial -f compose.yaml stop')
-            self.assertNotEqual(subprocess.run(command + ['-v'], **options).returncode, 0)
+        (self.package/'deployment-target').write_text('application')
+        subprocess.run(command, check=True, **options)
+        self.assertEqual((self.package/'commands').read_text().strip(), '--env-file env.properties -p trial -f compose.yaml stop')
+        self.assertNotEqual(subprocess.run(command + ['-v'], **options).returncode, 0)
+        (self.package/'deployment-target').write_text('full')
+        (self.package/'deployment-engine').write_text('postgres')
+        podman = self.base / 'podman'
+        podman.write_text('#!/bin/sh\necho "$@" >> calls\n')
+        podman.chmod(0o700)
+        subprocess.run(command, check=True, **options)
+        calls = (self.package/'calls').read_text().splitlines()
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(line.startswith('ps ') and 'project=trial' in line for line in calls))
+        self.assertNotEqual(subprocess.run(command + ['-v'], **options).returncode, 0)
+
+    def test_full_reuses_only_complete_matching_containers(self):
+        service = runpy.run_path(str(ROOT / 'scripts/full-service.py'))
+        needs_creation = service['needs_creation']
+        current = {'application': {'HostConfig': {'PortBindings': {'8080/tcp': [{'HostPort': '9100'}]}}}}
+        self.assertTrue(needs_creation(current, 'postgres', '5432', '9100'))
+        current['postgres'] = {'Config': {'Labels': {}}}
+        self.assertFalse(needs_creation(current, 'postgres', '5432', '9100'))
+        self.assertTrue(needs_creation(current, 'postgres', '5432', '9101'))
+        self.assertTrue(needs_creation(current, 'postgres', '35432', '9100'))
+        current['postgres']['Config']['Labels']['dev.applcontainer.db-port'] = '35432'
+        self.assertFalse(needs_creation(current, 'postgres', '35432', '9100'))
+
+    def test_full_refuses_unrelated_mount_or_volume(self):
+        from unittest.mock import patch
+        service = runpy.run_path(str(ROOT / 'scripts/full-service.py'))
+        other = '[{"Config":{"Labels":{"com.docker.compose.service":"postgres"}},"Mounts":[]}]'
+        with patch('subprocess.check_output', side_effect=['id', 'id', other]):
+            with self.assertRaisesRegex(ValueError, '설치 경로'):
+                service['containers']('trial', 'postgres')
+        with self.assertRaisesRegex(ValueError, '기존 DB 볼륨'):
+            service['check_volume']('trial', 'postgres', {'postgres': {'Mounts': []}})
 
     def test_start_reuses_stopped_application(self):
         self.prepare()

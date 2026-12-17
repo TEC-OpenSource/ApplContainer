@@ -74,7 +74,7 @@ Linux AMD64와 ARM64용 폐쇄망 배포 파일을 제공함. 서버 CPU에 맞�
 
 설치 방식을 선택하면 최상위에 `env.properties`와 `db.properties`가 생성됨. 기존 파일은 유지함. `env.properties`에서 웹 주소와 포트, 관리자 ID를 설정함
 
-FULL은 선택한 DB에 맞춰 `db.properties`를 자동으로 채움. 첫 기동 시 DB 계정과 시스템 테이블을 생성하므로 DB 설정을 따로 입력할 필요가 없음
+FULL은 첫 기동 시 웹 포트, 내부 DB 포트와 메인 관리자 비밀번호를 입력함. DB 계정과 시스템 테이블은 자동으로 생성됨. 다음 기동부터 기존 설정과 DB를 사용함
 
 ### Application 설치
 
@@ -113,13 +113,25 @@ sh scripts/start.sh
 
 `sh scripts/stop.sh`로 중지하고 `sh scripts/start.sh`로 다시 기동함. FULL은 WAS와 DB를 함께 중지하고 Application은 WAS만 중지함. 기존 데이터와 설정은 유지됨
 
+FULL에서 [컨테이너만 초기화](docs/operations/OPERATIONS.txt)하려면 `sh scripts/reset.sh`를 실행함. 다시 기동하면 기존 DB와 설정으로 컨테이너를 생성함
+
+### WAS 업그레이드
+
+새 배포본을 **별도 디렉터리**에 풀고 기존 설치 디렉터리에서 아래 명령을 실행함. `../new/applcontainer`는 새 배포본을 푼 경로임
+
+```sh
+sh ../new/applcontainer/scripts/upgrade.sh
+```
+
+FULL과 Application을 자동으로 구분해 WAS만 교체함. DB와 기존 설정은 유지함. 새 WAS가 기동하지 않으면 이전 WAS를 다시 기동함. DB 구조가 달라지는 버전은 [업그레이드 안내](docs/operations/UPGRADE.txt)를 확인함
+
 ## 관련 문서
 
 - [화면 사용법](docs/usage/USAGE.md) · [테스트 데이터 3,000건과 JOIN 예제](example/README.md)
 - [문서 목록과 설치 안내](docs/README.md) · [최초 기동](docs/installation/README.txt) · [설치 점검표](docs/installation/CHECKLIST.txt)
 - [DBA용 테이블 정의서](docs/database/DB-TABLES.md) · [DB 명명 규칙](docs/database/DB-NAMING.md)
 - [네이티브 DB 최초 설치](docs/installation/NATIVE-DB.txt) · [기존 DB 연결](docs/installation/EXTERNAL-DB.txt)
-- [운영](docs/operations/OPERATIONS.txt) · [DB 접속 정보 변경](docs/operations/DB-ACCOUNTS.txt) · [오류 확인](docs/operations/TROUBLESHOOTING.txt)
+- [운영](docs/operations/OPERATIONS.txt) · [WAS 업그레이드](docs/operations/UPGRADE.txt) · [DB 접속 정보 변경](docs/operations/DB-ACCOUNTS.txt) · [오류 확인](docs/operations/TROUBLESHOOTING.txt)
 - [PostgreSQL 서버 이관](docs/migration/SERVER-MIGRATION.txt) · [MySQL 서버 이관](docs/migration/MYSQL-SERVER-MIGRATION.txt)
 - [시스템 구성과 데이터베이스 설계](docs/development/ARCHITECTURE.md) · [개발 환경 및 버전 선정](docs/development/DEVELOPMENT.md)
 - [빌드 및 반입 파일 생성](docs/build/BUILD.md) · [테스트 방법과 결과](docs/test/TEST.md)

@@ -31,13 +31,14 @@ ApplContainer 오류 확인
 2. Select the installation mode in a fresh directory / This directory already has another installation mode
 
    배포본을 빈 디렉터리에 다시 풀고 기존 설정을 복사하기 전에 DB와 역할을 선택합니다.
-   같은 구성을 다시 선택해도 compose.yaml은 배포본 내용으로 교체됩니다.
+   같은 FULL 구성을 다시 선택하면 기존 compose.yaml을 유지합니다. Application에서는 배포본 내용으로 교체됩니다.
    기존 인증서 마운트와 사용자 설정이 있다면 먼저 변경 내용을 확인합니다.
 
 3. Load the packaged OCI image / Check IMAGES.txt
 
    IMAGES.txt와 podman images --no-trunc에서 태그와 이미지 ID를 비교합니다.
-   해당 CPU의 원본 반입 파일을 검증한 뒤 누락된 이미지만 다시 불러옵니다. 아래는 WAS 예시입니다.
+   FULL은 start.sh 실행 시 이미지 ID와 CPU 종류를 확인하고 필요한 이미지를 archives/에서 불러옵니다.
+   직접 복구할 때는 해당 CPU의 원본 반입 파일을 검증한 뒤 누락된 이미지만 다시 불러옵니다. 아래는 WAS 예시입니다.
 
      podman load -i archives/application.oci.tar
      python3 scripts/credentials.py check
@@ -146,3 +147,20 @@ ApplContainer 오류 확인
    Podman 6.1.4와 podman-compose 1.0.6에서 기존 컨테이너에 up을 반복할 때 나타날 수 있습니다.
    설정이 그대로라면 start를 사용합니다. 설정을 변경했다면 OPERATIONS.txt 1단계의
    컨테이너 재생성 절차를 따릅니다. 기존 데이터 볼륨은 유지합니다.
+
+10. FULL 기동 중 no container with name or ID / exit code 125
+
+   125는 Podman 명령이 실패했다는 뜻입니다. 설치할 때와 같은 사용자, 설치 경로, 프로젝트 이름으로 확인합니다.
+
+     project=${COMPOSE_PROJECT_NAME:-applcontainer}
+     echo "$project"
+     podman ps -a --filter "label=io.podman.compose.project=$project"
+     podman volume ls
+
+   오류에 나온 이름에서 _postgres_1 또는 _mysql_1 앞부분과 프로젝트 이름을 대조합니다.
+   기존 DB가 있다면 원래 볼륨, .keys와 .vault가 모두 있어야 합니다. init을 다시 실행하거나 볼륨을 지우지 않습니다.
+
+   컨테이너 한쪽만 남아 있다면 sh scripts/stop.sh로 중지하고 sh scripts/start.sh로 다시 기동합니다.
+   기존 볼륨을 연결해 컨테이너를 다시 만듭니다. 포트 변경도 같은 순서로 적용합니다.
+   처음 컨테이너를 만들 때부터 실패한다면 podman create 또는 podman run 직후의 첫 Error를 확인합니다.
+   컨테이너가 생성되기 전의 오류는 podman logs에 남지 않습니다.

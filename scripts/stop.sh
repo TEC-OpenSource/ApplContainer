@@ -9,6 +9,9 @@ if [ -f deployment-target ]; then
         *) echo 'Check deployment-target.' >&2; exit 2 ;;
     esac
     if [ "$#" -ne 0 ]; then echo 'Usage: sh scripts/stop.sh' >&2; exit 2; fi
+    if [ "$(cat deployment-target)" = full ]; then
+        exec python3 scripts/full-service.py stop "$project"
+    fi
 elif [ -f pom.xml ]; then
     case "${1:-local}/${2:-postgres}" in
         external/postgres) compose=compose.external.yaml ;;

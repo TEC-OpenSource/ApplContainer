@@ -40,6 +40,20 @@ def profile(engine, role, images, platform):
     base = 'compose.mysql' if engine == 'mysql' else 'compose'
     suffix = {'application': '.external', 'full': ''}[role]
     config = source_compose(base + suffix + '.yaml')
+    if role == 'full':
+        database = config['services'][engine]
+        application = config['services']['application']
+        if engine == 'postgres':
+            port = '${DB_PORT:-5432}'
+            database['environment']['PGPORT'] = port
+            database['command'].extend(['-p', port])
+            database['healthcheck']['test'].extend(['-p', port])
+        else:
+            port = '${DB_PORT:-3306}'
+            database['command'].append('--port=' + port)
+            database['healthcheck']['test'].insert(2, '--port=' + port)
+            application['environment']['DB_URL'] = 'jdbc:mysql://mysql:' + port + '/?sslMode=REQUIRED'
+        database['labels'] = {'dev.applcontainer.db-port': port}
     for service, body in config['services'].items():
         body.pop('build', None)
         body['image'] = images[service]
@@ -90,7 +104,7 @@ def export_image(package, name, tag, platform):
 
 def copy_files(package):
     for name in ('LICENSE', 'db.properties.example', 'scripts/configure-db.py', 'scripts/select-install.py', 'scripts/start-service.sh', 'scripts/start.sh',
-                 'scripts/stop.sh', 'scripts/compose.sh', 'scripts/credentials.py', 'scripts/WasDbProbe.java',
+                 'scripts/upgrade.sh', 'scripts/upgrade.py', 'scripts/stop.sh', 'scripts/reset.sh', 'scripts/compose.sh', 'scripts/full-service.py', 'scripts/credentials.py', 'scripts/WasDbProbe.java',
                  'db/init/01-roles.sql', 'db/mysql/01-bootstrap.sh', 'db/upgrade/rebind.sql'):
         dst = package / name
         dst.parent.mkdir(parents=True, exist_ok=True)

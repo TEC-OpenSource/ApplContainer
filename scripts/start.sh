@@ -31,14 +31,6 @@ if [ -f db.properties ] && { [ "$target" = application ] || [ -n "$mode" ]; }; t
     python3 scripts/credentials.py apply-file --project "$project" $mode --auto-admin
 fi
 python3 scripts/credentials.py check --project "$project" $mode
-if [ "$target" = full ] && [ -f deployment-target ]; then
-    # Pass only the validated pool settings. Never source DB credentials as shell code.
-    while IFS='=' read -r key value || [ -n "$key" ]; do
-        case "$key" in
-            DB_POOL_SIZE|DB_CONNECTION_TIMEOUT_MS) export "$key=$value";;
-        esac
-    done < db.properties
-fi
 application_container() {
     for label in io.podman.compose.project com.docker.compose.project; do
         ids=$(podman ps -aq --filter "label=$label=$project" --filter label=com.docker.compose.service=application)
@@ -46,13 +38,17 @@ application_container() {
     done
 }
 # podman-compose 1.0.6 cannot read the config hash of existing containers on newer Podman.
-id=$(application_container)
-if [ -n "$id" ]; then
-    set -- start
+if [ "$target" = full ] && [ -f deployment-target ]; then
+    python3 scripts/full-service.py start "$project"
 else
-    set -- up --no-build -d
+    id=$(application_container)
+    if [ -n "$id" ]; then
+        set -- start
+    else
+        set -- up --no-build -d
+    fi
+    sh scripts/compose.sh -p "$project" -f "$compose" "$@"
 fi
-sh scripts/compose.sh -p "$project" -f "$compose" "$@"
 id=$(application_container)
 test -n "$id"
 i=0

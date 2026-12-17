@@ -2,6 +2,15 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+if [ -f deployment-target ] && [ "$(cat deployment-target)" = full ] && [ -f db.properties ]; then
+    # Never evaluate a DB settings file as shell code.
+    while IFS='=' read -r key value || [ -n "$key" ]; do
+        case "$key" in
+            DB_PORT|DB_POOL_SIZE|DB_CONNECTION_TIMEOUT_MS) export "$key=$value";;
+        esac
+    done < db.properties
+fi
+
 # Compose only discovers .env automatically. Keep explicit local overrides.
 use_default=true
 for arg do
