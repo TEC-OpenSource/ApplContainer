@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replace just the WAS of an installed offline package. No Compose down or DB changes."""
+"""Upgrade the WAS and its host tools without restarting or changing the DB."""
 import fcntl
 import hashlib
 import json
@@ -15,6 +15,12 @@ from pathlib import Path
 ARCHIVE = 'archives/application.oci.tar'
 TAG = re.compile(r'localhost/applcontainer:([0-9]+\.[0-9]+\.[0-9]+)-(amd64|arm64)')
 ENTRYPOINT = ['/bin/sh', '/opt/appl-scripts/start-service.sh', 'application']
+# start-service.sh is shared with the DB container and checked by compatible().
+HOST_TOOLS = (
+    'scripts/start.sh', 'scripts/stop.sh', 'scripts/reset.sh', 'scripts/compose.sh',
+    'scripts/full-service.py', 'scripts/credentials.py', 'scripts/WasDbProbe.java',
+    'scripts/configure-db.py', 'scripts/select-install.py', 'scripts/upgrade.sh', 'scripts/upgrade.py',
+)
 
 
 def podman(*args, timeout=60):
@@ -48,7 +54,7 @@ def checksums(root):
 
 def verify(root, sums, name):
     path = root / name
-    if path.is_symlink() or not path.is_file() or digest(path) != sums.get(name):
+    if path.resolve() != path or not path.is_file() or digest(path) != sums.get(name):
         raise ValueError(f'파일 무결성 검사 실패: {name}')
 
 
@@ -74,10 +80,43 @@ def compatible(root, package, installed, incoming, engine):
     if not sql or sql != {k: v for k, v in incoming.items() if k.startswith(directory)}:
         raise ValueError('DB 설치 SQL이 달라 WAS만 교체할 수 없습니다. DB 변경 절차를 확인하세요.')
     for name in ('scripts/start-service.sh', *sql):
-        if installed[name] != incoming.get(name):
+        if name not in installed or installed[name] != incoming.get(name):
             raise ValueError('컨테이너 기동 방식이 다릅니다. 해당 버전의 설치 안내를 확인하세요.')
         verify(root, installed, name)
         verify(package, incoming, name)
+
+
+def tool_changes(root, package, installed, incoming):
+    changes = []
+    for name in HOST_TOOLS:
+        verify(package, incoming, name)
+        path = root / name
+        if path.resolve() != path or (path.exists() and not path.is_file()):
+            raise ValueError('운영 스크립트 경로를 확인하세요: ' + name)
+        actual = digest(path) if path.exists() else None
+        # v1.5 operators may have already copied the new files by hand.
+        if actual and actual not in (installed.get(name), incoming[name]):
+            raise ValueError('직접 수정한 운영 파일입니다. 변경 내용을 먼저 확인하세요: ' + name)
+        if actual != incoming[name] or installed.get(name) != incoming[name]:
+            changes.append(name)
+    return changes
+
+
+def stage_tools(package, staged, incoming, tools):
+    for name in tools:
+        path = staged / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(package / name, path)
+        verify(staged, incoming, name)
+        path.chmod(0o644)
+        if path.suffix == '.py':
+            try:
+                compile(path.read_bytes(), name, 'exec')
+            except (SyntaxError, ValueError):
+                raise ValueError('Python 구문을 확인하세요: ' + name) from None
+        elif path.suffix == '.sh':
+            if subprocess.run(['sh', '-n', path], capture_output=True).returncode:
+                raise ValueError('셸 구문을 확인하세요: ' + name)
 
 
 def inspect(*ids):
@@ -157,18 +196,24 @@ def replace_tag(text, old, new):
     return result
 
 
-def stage_files(root, package, stage, installed, incoming, old, new):
+def stage_files(root, package, stage, installed, incoming, old, new, tools):
     staged = stage / 'next'
-    changes = {'IMAGES.txt': (root / 'IMAGES.txt').read_text().replace(old[3], new[3])}
-    for name in ['compose.yaml', *[n for n in installed if re.fullmatch(
-            r'compose/(postgres|mysql)/(application|full)\.yaml', n)]]:
-        changes[name] = replace_tag((root / name).read_text(), old[0], new[0])
-    archive = staged / ARCHIVE
-    archive.parent.mkdir(parents=True)
-    shutil.copyfile(package / ARCHIVE, archive)
-    verify(staged, incoming, ARCHIVE)
+    names = list(tools)
     sums = installed.copy()
-    sums[ARCHIVE] = incoming[ARCHIVE]
+    sums.update({name: incoming[name] for name in tools})
+    changes = {}
+    if old[:2] != new[:2]:
+        changes['IMAGES.txt'] = (root / 'IMAGES.txt').read_text().replace(old[3], new[3])
+        for name in ['compose.yaml', *[n for n in installed if re.fullmatch(
+                r'compose/(postgres|mysql)/(application|full)\.yaml', n)]]:
+            changes[name] = replace_tag((root / name).read_text(), old[0], new[0])
+        archive = staged / ARCHIVE
+        archive.parent.mkdir(parents=True)
+        shutil.copyfile(package / ARCHIVE, archive)
+        verify(staged, incoming, ARCHIVE)
+        sums[ARCHIVE] = incoming[ARCHIVE]
+        names.append(ARCHIVE)
+    stage_tools(package, staged, incoming, tools)
     for name, content in changes.items():
         path = staged / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -176,7 +221,7 @@ def stage_files(root, package, stage, installed, incoming, old, new):
         if name in sums:
             sums[name] = digest(path)
     (staged / 'SHA256SUMS').write_text(''.join(f'{value}  {key}\n' for key, value in sums.items()))
-    names = [ARCHIVE, *changes, 'SHA256SUMS']
+    names.extend([*changes, 'SHA256SUMS'])
     for name in names:
         path = root / name
         if path.is_symlink() or root not in path.resolve().parents:
@@ -189,21 +234,38 @@ def stage_files(root, package, stage, installed, incoming, old, new):
     return names
 
 
-def rollback(root, stage, previous, name, candidate, changed):
+def restore_files(root, stage, changed):
     for filename in reversed(changed):
         saved = stage / 'previous' / filename
         if saved.exists():
             os.replace(saved, root / filename)
         else:
             (root / filename).unlink(missing_ok=True)
+
+
+def rollback(root, stage, previous, name, candidate, changed):
+    # A timeout while removing the previous container can leave only the new WAS.
+    # Confirm the original still exists before reverting files or removing the candidate.
+    original, = inspect(previous)
+    restore_files(root, stage, changed)
     if candidate:
         podman('rm', '-f', candidate)
-    original, = inspect(previous)
     if original['Name'].lstrip('/') != name:
         podman('rename', previous, name)
     if not original['State']['Running']:
         podman('start', previous)
     wait_ready(previous, restoring=True)
+
+
+def prepare_image(stage, new):
+    exists = subprocess.run(['podman', 'image', 'exists', new[0]]).returncode
+    if exists == 1:
+        podman('load', '-i', str(stage / 'next' / ARCHIVE), timeout=600)
+    elif exists != 0:
+        raise ValueError('Podman의 WAS 이미지 상태를 확인할 수 없습니다.')
+    actual = podman('image', 'inspect', '--format', '{{.Id}} {{.Os}}/{{.Architecture}}', new[0])
+    if actual.replace('sha256:', '', 1) != new[1] + ' ' + new[2]:
+        raise ValueError('새 WAS 이미지 ID 또는 CPU가 배포 기록과 다릅니다.')
 
 
 def upgrade(root, package):
@@ -221,58 +283,68 @@ def upgrade(root, package):
     app = active_was(root, mode, engine)
     if app['Image'].replace('sha256:', '', 1) != old[1]:
         raise ValueError('실행 중인 WAS와 설치 기록의 이미지 ID가 다릅니다.')
-    if old[:2] == new[:2]:
-        print('이미 같은 WAS 이미지가 설치되어 있습니다.')
-        return
-    if version(new[0]) <= version(old[0]):
+    replace_was = old[:2] != new[:2]
+    if replace_was and version(new[0]) <= version(old[0]):
         raise ValueError('기존 WAS보다 높은 버전의 배포본을 지정하세요.')
-    print(f'{mode.upper()} / {engine}  {old[0]} -> {new[0]}', flush=True)
+    stage = root / '.was-upgrade'
+    if stage.exists() or stage.is_symlink():
+        raise ValueError('이전 작업 파일이 남아 있습니다. .was-upgrade와 컨테이너 상태를 확인하세요.')
     compatible(root, package, installed, incoming, engine)
-    command = creation_args(app, old[0], new[0])
+    tools = tool_changes(root, package, installed, incoming)
+    if not replace_was and not tools:
+        print('이미 같은 WAS 이미지와 운영 스크립트가 설치되어 있습니다.')
+        return
+    print(f'{mode.upper()} / {engine}  {old[0]} -> {new[0]}', flush=True)
+    if tools:
+        print('운영 파일 갱신 대상: ' + ', '.join(tools), flush=True)
     previous, name = app['Id'], app['Name'].lstrip('/')
     if not healthy(previous):
         raise ValueError('기존 WAS 상태를 먼저 확인하세요.')
-    stage = root / '.was-upgrade'
-    if stage.exists():
-        raise ValueError('이전 작업 파일이 남아 있습니다. .was-upgrade와 컨테이너 상태를 확인하세요.')
     stage.mkdir(mode=0o700)
     cleanup = True
     try:
-        names = stage_files(root, package, stage, installed, incoming, old, new)
-        exists = subprocess.run(['podman', 'image', 'exists', new[0]]).returncode
-        if exists == 1:
-            podman('load', '-i', str(stage / 'next' / ARCHIVE), timeout=600)
-        elif exists != 0:
-            raise ValueError('Podman의 WAS 이미지 상태를 확인할 수 없습니다.')
-        actual = podman('image', 'inspect', '--format', '{{.Id}} {{.Os}}/{{.Architecture}}', new[0])
-        if actual.replace('sha256:', '', 1) != new[1] + ' ' + new[2]:
-            raise ValueError('새 WAS 이미지 ID 또는 CPU가 배포 기록과 다릅니다.')
+        names = stage_files(root, package, stage, installed, incoming, old, new, tools)
+        if replace_was:
+            command = creation_args(app, old[0], new[0])
+            prepare_image(stage, new)
         candidate = None
         changed = []
         try:
-            print('기존 WAS를 중지하고 새 WAS를 기동합니다.', flush=True)
-            podman('stop', previous)
-            podman('rename', previous, name + '-previous-' + previous[:12])
-            candidate = podman(*command)
-            item, = inspect(candidate)
-            if item['Image'].replace('sha256:', '', 1) != new[1]:
-                raise ValueError('생성된 WAS 이미지 ID가 다릅니다.')
-            podman('start', candidate)
-            wait_ready(candidate)
+            if replace_was:
+                print('기존 WAS를 중지하고 새 WAS를 기동합니다.', flush=True)
+                podman('stop', previous)
+                podman('rename', previous, name + '-previous-' + previous[:12])
+                candidate = podman(*command)
+                item, = inspect(candidate)
+                if item['Image'].replace('sha256:', '', 1) != new[1]:
+                    raise ValueError('생성된 WAS 이미지 ID가 다릅니다.')
+                podman('start', candidate)
+                wait_ready(candidate)
             for filename in names:
                 changed.append(filename)
                 os.replace(stage / 'next' / filename, root / filename)
+            for filename in tools:
+                verify(root, incoming, filename)
+            if not healthy(candidate or previous):
+                raise ValueError('운영 파일 반영 후 WAS 상태 확인에 실패했습니다.')
+            if replace_was:
+                podman('rm', previous)
         except (Exception, KeyboardInterrupt) as failure:
-            print('업그레이드 실패. 기존 WAS를 복구합니다.', file=sys.stderr, flush=True)
+            print('업그레이드 실패. 이전 상태를 복구합니다.', file=sys.stderr, flush=True)
             cleanup = False
             try:
-                rollback(root, stage, previous, name, candidate, changed)
+                if replace_was:
+                    rollback(root, stage, previous, name, candidate, changed)
+                else:
+                    restore_files(root, stage, changed)
             except (Exception, KeyboardInterrupt) as recovery:
-                raise ValueError(f'자동 복구 실패. 기존 WAS {previous[:12]}와 {stage}를 유지합니다. {recovery}') from None
+                raise ValueError(f'자동 복구 실패. 기존 WAS {previous[:12]}와 {stage}를 확인하세요. {recovery}') from None
             cleanup = True
-            raise ValueError(f'{failure} 기존 WAS 복구와 상태 확인을 완료했습니다.') from None
-        podman('rm', previous)
-        print('WAS 업그레이드 완료: ' + new[0], flush=True)
+            message = '기존 운영 파일을 복구했습니다.'
+            if replace_was:
+                message += ' 기존 WAS 복구와 상태 확인을 완료했습니다.'
+            raise ValueError(f'{failure} {message}') from None
+        print('업그레이드 완료: ' + new[0], flush=True)
     finally:
         if cleanup:
             shutil.rmtree(stage)

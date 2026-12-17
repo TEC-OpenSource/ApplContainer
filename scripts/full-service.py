@@ -11,6 +11,49 @@ from pathlib import Path
 from credentials import ROOT, VAULT, atomic, check_full_properties, check_port, env_path, read_settings
 
 
+# Only compare public values baked into the container by Compose. Application
+# reads its DB connection and pool from the encrypted files at each WAS start.
+WAS_DEFAULTS = {
+    'APP_BIND': '0.0.0.0', 'APP_PORT': '8080', 'ADMIN_USERNAME': 'admin',
+    'GRID_LIMIT': '3000', 'QUERY_LIMIT': '10000', 'QUERY_TIMEOUT': '10',
+    'QUERY_CONCURRENCY': '3', 'EXCEL_FILE_LIMIT': '4MB',
+    'EXCEL_REQUEST_LIMIT': '5MB', 'EXCEL_ROW_LIMIT': '10000',
+}
+
+
+def was_settings(full=False):
+    configured = read_settings(WAS_DEFAULTS)
+    values = {key: configured.get(key) or default for key, default in WAS_DEFAULTS.items()}
+    check_port('APP_PORT', values['APP_PORT'])
+    if full:
+        # check_full_properties has already validated the FULL file.
+        for line in (ROOT / 'db.properties').read_text(encoding='utf8').splitlines():
+            key, _, value = line.partition('=')
+            if key in ('DB_POOL_SIZE', 'DB_CONNECTION_TIMEOUT_MS'):
+                values[key] = value
+    return values
+
+
+def changed_settings(item, expected):
+    env = dict(entry.split('=', 1) for entry in item['Config'].get('Env', []) if '=' in entry)
+    bindings = item['HostConfig'].get('PortBindings') or {}
+    ports = bindings.get('8080/tcp') or []
+    changed = [key for key, value in expected.items()
+               if key not in ('APP_PORT', 'APP_BIND') and env.get(key) != value]
+    if len(ports) != 1 or str(ports[0]['HostPort']) != expected['APP_PORT']:
+        changed.append('APP_PORT')
+    if len(ports) != 1 or (ports[0].get('HostIp') or '0.0.0.0') != expected['APP_BIND'].strip('[]'):
+        changed.append('APP_BIND')
+    return changed
+
+
+def check_applied(current, settings):
+    changed = changed_settings(current['application'], settings)
+    if changed:
+        raise ValueError('컨테이너에 반영되지 않은 설정: ' + ', '.join(changed)
+                         + '. 환경변수와 compose.yaml을 확인하세요.')
+
+
 def podman(*args):
     return subprocess.check_output(['podman', *args], text=True).strip()
 
@@ -124,14 +167,12 @@ def startup_project(project, engine, preflight=False):
     return current, True
 
 
-def needs_creation(current, engine, db_port, web_port):
+def needs_creation(current, engine, db_port, settings):
     if engine not in current or 'application' not in current:
         return True
     labels = current[engine]['Config']['Labels']
     old_port = labels.get('dev.applcontainer.db-port', '5432' if engine == 'postgres' else '3306')
-    bindings = current['application']['HostConfig'].get('PortBindings') or {}
-    ports = bindings.get('8080/tcp') or []
-    return old_port != db_port or not any(str(p['HostPort']) == web_port for p in ports)
+    return old_port != db_port or bool(changed_settings(current['application'], settings))
 
 
 def check_volume(project, engine, current):
@@ -173,25 +214,35 @@ def stop(project, engine, reset=False):
 
 def start_application(project):
     current, moved = startup_project(project, None)
+    settings = was_settings()
+    changed = changed_settings(current['application'], settings) if current else []
     if moved:
         print('외부 DB는 유지하고 새 경로로 WAS를 다시 생성합니다.', flush=True)
         stop_containers(current, None)
+    elif changed:
+        if current['application']['State']['Running']:
+            raise ValueError('WAS 설정이 변경됐습니다. sh scripts/stop.sh 후 sh scripts/start.sh를 실행하세요.')
+        print('WAS 컨테이너를 다시 생성합니다. 변경 항목: ' + ', '.join(changed), flush=True)
+    if moved or changed:
         remove_containers(current, None)
-    command = ['start'] if current and not moved else ['up', '--no-build', '-d']
+    command = ['start'] if current and not (moved or changed) else ['up', '--no-build', '-d']
     subprocess.run(['sh', 'scripts/compose.sh', '-p', project, '-f', 'compose.yaml', *command], check=True)
-    if 'application' not in containers(project, None):
+    current = containers(project, None)
+    if 'application' not in current:
         raise ValueError('WAS 컨테이너가 생성되지 않았습니다. Compose 실행 결과를 확인하세요.')
+    check_applied(current, settings)
+    if not current['application']['State']['Running']:
+        raise ValueError('WAS 기동에 실패했습니다. APP_BIND, APP_PORT와 위 Podman 오류를 확인하세요.')
 
 
 def start(project, engine):
     port = check_full_properties(engine)
-    web = read_settings({'APP_PORT'}).get('APP_PORT', '8080')
-    check_port('APP_PORT', web)
+    settings = was_settings(full=True)
     if port != ('5432' if engine == 'postgres' else '3306') and 'dev.applcontainer.db-port' not in (ROOT / 'compose.yaml').read_text():
         raise ValueError('현재 compose.yaml은 내부 DB 포트 변경을 지원하지 않습니다. FULL 설치 파일을 확인하세요.')
     current, moved = startup_project(project, engine)
     check_volume(project, engine, current)
-    if moved or needs_creation(current, engine, port, web):
+    if moved or needs_creation(current, engine, port, settings):
         if current:
             if moved:
                 stop_containers(current, engine)
@@ -208,8 +259,9 @@ def start(project, engine):
             if service not in current:
                 raise ValueError(f'{service} 컨테이너가 생성되지 않았습니다. 위 podman create의 첫 Error를 확인하세요.')
         check_volume(project, engine, current)
-        if needs_creation(current, engine, port, web):
-            raise ValueError('포트가 적용되지 않았습니다. compose.yaml과 DB_PORT, APP_PORT 설정을 확인하세요.')
+        check_applied(current, settings)
+        if needs_creation(current, engine, port, settings):
+            raise ValueError('포트가 적용되지 않았습니다. compose.yaml과 DB_PORT 설정을 확인하세요.')
     else:
         print('기존 FULL 컨테이너를 사용합니다.', flush=True)
 

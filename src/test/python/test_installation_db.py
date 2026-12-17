@@ -339,6 +339,39 @@ class ExistingDatabaseTest(unittest.TestCase):
                 self.assertEqual(credentials.native_values(changed, engine, values),
                                  (dict(values, APP_PASSWORD='changed'), cleaned))
 
+    def test_reapply_each_application_setting_after_initial_save(self):
+        import credentials
+        template = (ROOT / 'db.properties.example').read_text()
+        source = template.replace('DB_HOST=\n', 'DB_HOST=db.internal\n').replace('DB_NAME=\n', 'DB_NAME=work\n')
+        source = source.replace('_PASSWORD=\n', '_PASSWORD=initial\n')
+        source += 'CRUD_ROLE=writer\nQUERY_ROLE=reader\n'
+        for engine in ('postgres', 'mysql'):
+            previous, saved = credentials.native_values(source, engine, {})
+            for line in saved.splitlines():
+                if not line or line.startswith('#'):
+                    continue
+                key = line.split('=', 1)[0]
+                replacement = {'DB_HOST': 'new-db.internal', 'DB_PORT': '15432', 'DB_SSL_ENABLED': 'false',
+                               'DB_POOL_SIZE': '5', 'DB_CONNECTION_TIMEOUT_MS': '5300'}.get(key, 'new_' + key.lower())
+                with self.subTest(engine=engine, key=key):
+                    edited = saved.replace('\n' + line + '\n', f'\n{key}={replacement}\n')
+                    values, cleaned = credentials.native_values(edited, engine, previous)
+                    if key in credentials.RUNTIME_FIELDS | {'CRUD_ROLE', 'QUERY_ROLE'}:
+                        self.assertEqual(values, {**previous, key: replacement})
+                    elif key in credentials.ENDPOINT_FIELDS or key == 'DB_SSL_ENABLED':
+                        endpoint = values[credentials.ENDPOINT]
+                        self.assertNotEqual(endpoint, previous[credentials.ENDPOINT])
+                        self.assertIn('disable' if key == 'DB_SSL_ENABLED' else replacement, endpoint.lower())
+                    else:
+                        settings = values[credentials.NATIVE_SETTINGS].splitlines()
+                        if key in credentials.POOL_FIELDS:
+                            self.assertIn(f'{key}={replacement}', settings)
+                        else:
+                            for name in credentials.SCHEMAS if key == 'DB_SCHEMA' else (key,):
+                                self.assertIn(f'appl.db.names[{name}]={replacement}', settings)
+                    self.assertEqual(cleaned, saved if line.endswith('=@vault') else edited)
+                    self.assertEqual(credentials.native_values(cleaned, engine, values), (values, cleaned))
+
     def test_shared_logins_use_one_password_and_can_rotate_from_one_field(self):
         import credentials
         config = ('APP_USER=test_app\nCRUD_USER=test_app\nQUERY_USER=test_app\nDDL_USER=test_app\n'

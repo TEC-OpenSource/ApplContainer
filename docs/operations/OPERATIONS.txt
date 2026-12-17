@@ -8,7 +8,7 @@ ApplContainer 운영
 
 1. 정지와 재기동
 
-   새 버전의 WAS로 교체할 때는 기존 서비스를 실행한 상태에서 UPGRADE.txt를 따릅니다.
+   WAS와 운영 스크립트를 갱신할 때는 기존 서비스를 실행한 상태에서 UPGRADE.txt를 따릅니다.
    FULL 설치에서는 upgrade.sh가 DB를 계속 실행합니다. 설치 방식을 변경하지 않습니다.
 
    설정을 바꾸지 않고 잠시 멈췄다가 다시 시작할 때
@@ -36,18 +36,23 @@ ApplContainer 운영
 
      sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" restart application
 
-   FULL에서 포트를 바꿀 때
+   포트, 조회·업로드 한도 또는 DB 연결 풀을 바꿀 때 (FULL·Application)
 
      ① sh scripts/stop.sh
      ② 웹 포트는 env.properties에서 APP_PORT를 변경합니다. 예시 APP_PORT=9090
-        내부 DB 포트는 db.properties에서 DB_PORT를 변경합니다. 예시 DB_PORT=15432
+        DB 포트는 db.properties에서 DB_PORT를 변경합니다. 예시 DB_PORT=15432
+        다른 설정은 2번을 참고합니다.
      ③ sh scripts/start.sh
 
-   변경한 포트에 맞춰 컨테이너를 다시 만듭니다. 기존 DB 볼륨과 암호화 키는 유지합니다.
-   DB_PORT는 DB 리스너, WAS 접속 주소와 상태 점검에 함께 적용합니다. 호스트의 DB 포트는 열리지 않습니다.
-   호스트에 PostgreSQL이 이미 있어도 웹 포트만 바꾸려면 APP_PORT만 변경하면 됩니다.
+   start.sh는 기존 컨테이너의 설정과 파일을 비교해 필요한 경우에만 컨테이너를 다시 만듭니다.
+   podman restart나 Compose의 restart만 실행하면 변경한 포트와 환경변수가 적용되지 않습니다.
 
-   그 밖의 환경 설정, compose.yaml 또는 마운트 경로를 변경해 컨테이너를 다시 만들 때
+   FULL은 기존 DB 볼륨과 암호화 키를 유지합니다. DB_PORT는 DB 리스너, WAS 접속 주소와 상태
+   점검에 함께 적용합니다. DB 포트는 호스트에 공개되지 않습니다.
+   Application은 외부 DB의 설정을 바꾸지 않습니다. DB_PORT에는 실제 DB가 사용하는 포트를 입력합니다.
+   DB 접속 정보만 변경하면 기존 WAS 컨테이너에서 새 값을 읽습니다. 계정 변경은 DB-ACCOUNTS.txt를 따릅니다.
+
+   compose.yaml이나 마운트 경로를 직접 바꿨거나 v1.5.1에서 설정이 적용되지 않을 때
 
      sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" down
      sh scripts/start.sh
@@ -66,7 +71,7 @@ ApplContainer 운영
 
    이동 전이라면 먼저 sh scripts/stop.sh로 중지하는 것을 권장합니다. 실행 중인 상태로 이동해도
    start.sh가 이전 경로를 확인한 뒤 해당 컨테이너를 중지하고 새 경로로 다시 만듭니다.
-   접속 중인 사용자의 세션이 종료됩니다. 경로가 같으면 기존 컨테이너를 재사용합니다.
+   접속 중인 사용자의 세션이 종료됩니다. 경로와 컨테이너 설정이 같으면 기존 컨테이너를 재사용합니다.
 
    FULL           WAS와 DB 컨테이너를 다시 만듭니다. 기존 DB 볼륨을 그대로 연결합니다.
    Application    WAS 컨테이너만 다시 만듭니다. 외부 DB는 계속 실행됩니다.
@@ -78,7 +83,7 @@ ApplContainer 운영
 
    자동 재생성은 이 기능이 포함된 start.sh와 full-service.py가 필요합니다.
    기존 v1.5 배포본의 스크립트를 그대로 쓰는 경우에는 이동 전에 기존 설치 폴더에서 위의 down을
-   실행하고 이동한 뒤 기동합니다. WAS 이미지만 업그레이드하면 운영 스크립트는 갱신되지 않습니다.
+   실행하고 이동한 뒤 기동합니다. 이동 전에 새 배포본의 upgrade.sh로 운영 스크립트까지 갱신할 수도 있습니다.
 
 2. 설치 설정
 
@@ -102,7 +107,7 @@ ApplContainer 운영
    APP_BIND는 서버가 요청을 받을 주소입니다. 사용자는 실제 호스트 이름이나 서비스 IP로 접속합니다.
    초기 관리자 ID와 비밀번호를 다시 설정해도 이미 생성한 DB의 계정은 바뀌지 않습니다.
    두 설치 방식 모두 db.properties에서 DB_POOL_SIZE와 DB_CONNECTION_TIMEOUT_MS를 변경할 수 있습니다.
-   변경 후 1단계에 따라 컨테이너를 다시 만듭니다.
+   변경할 때는 1번의 정지와 재기동 절차를 따릅니다.
    FULL은 db.properties에서 DB_PORT와 연결 풀만 변경할 수 있습니다.
    기본 설정에서 PostgreSQL은 postgres:5432의 applcontainer DB에 접속합니다. MySQL은 mysql:3306에 접속하며
    스키마별로 DB 이름을 지정하므로 DB_NAME이 비어 있어도 정상입니다.

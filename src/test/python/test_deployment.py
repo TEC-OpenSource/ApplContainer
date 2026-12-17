@@ -168,9 +168,10 @@ class DeploymentTest(unittest.TestCase):
                 credentials.check_full_properties(engine)
                 path.write_text(re.sub('^DB_PORT=.*', 'DB_PORT=35432', content, flags=re.M))
                 self.assertEqual(credentials.check_full_properties(engine), '35432')
+                fixed = [key + '=wrong' for key in re.findall(r'^([a-zA-Z_]+)=', content, re.M)
+                         if key not in {'DB_PORT', *credentials.POOL_FIELDS}]
                 for invalid in ('DB_PORT=0', 'DB_PORT=65536', 'DB_PORT=123:234', 'DB_PORT=+1000',
-                                'DB_POOL_SIZE=0', 'DB_CONNECTION_TIMEOUT_MS=249',
-                                'QUERY_PASSWORD=plaintext', 'policy_data=wrong'):
+                                'DB_POOL_SIZE=0', 'DB_CONNECTION_TIMEOUT_MS=249', *fixed):
                     key = invalid.split('=')[0]
                     path.write_text(re.sub('^' + key + '=.*', invalid, content, flags=re.M))
                     with self.subTest(engine=engine, key=key), self.assertRaises(ValueError):
@@ -217,6 +218,12 @@ class DeploymentTest(unittest.TestCase):
             current.clear()
             service['stop']('trial', 'postgres', reset=True)
             self.assertFalse(calls)
+
+    def test_packaged_tools_are_all_accounted_for(self):
+        self.prepare()
+        upgrade = runpy.run_path(str(ROOT / 'scripts/upgrade.py'))
+        names = {str(p.relative_to(self.package)) for p in (self.package / 'scripts').iterdir()}
+        self.assertEqual(names, {*upgrade['HOST_TOOLS'], 'scripts/start-service.sh'})
 
     def test_packaged_guides(self):
         self.prepare()
@@ -344,17 +351,68 @@ class DeploymentTest(unittest.TestCase):
         self.assertTrue(all(line.startswith('ps ') and 'project=trial' in line for line in calls))
         self.assertNotEqual(subprocess.run(command + ['-v'], **options).returncode, 0)
 
+    def was_container(self, settings):
+        env = [f'{key}={value}' for key, value in settings.items() if key not in ('APP_PORT', 'APP_BIND')]
+        binding = {'HostPort': settings['APP_PORT'], 'HostIp': settings['APP_BIND']}
+        return {'Config': {'Env': env, 'Labels': {'com.docker.compose.service': 'application'}},
+                'HostConfig': {'PortBindings': {'8080/tcp': [binding]}}, 'State': {'Running': True}}
+
     def test_full_reuses_only_complete_matching_containers(self):
         service = runpy.run_path(str(ROOT / 'scripts/full-service.py'))
         needs_creation = service['needs_creation']
-        current = {'application': {'HostConfig': {'PortBindings': {'8080/tcp': [{'HostPort': '9100'}]}}}}
-        self.assertTrue(needs_creation(current, 'postgres', '5432', '9100'))
+        settings = dict(service['WAS_DEFAULTS'], APP_PORT='9100', DB_POOL_SIZE='8', DB_CONNECTION_TIMEOUT_MS='10000')
+        current = {'application': self.was_container(settings)}
+        self.assertTrue(needs_creation(current, 'postgres', '5432', settings))
         current['postgres'] = {'Config': {'Labels': {}}}
-        self.assertFalse(needs_creation(current, 'postgres', '5432', '9100'))
-        self.assertTrue(needs_creation(current, 'postgres', '5432', '9101'))
-        self.assertTrue(needs_creation(current, 'postgres', '35432', '9100'))
+        self.assertFalse(needs_creation(current, 'postgres', '5432', settings))
+        for key in settings:
+            with self.subTest(key=key):
+                changed = {**settings, key: 'different'}
+                self.assertTrue(needs_creation(current, 'postgres', '5432', changed))
+                self.assertEqual(service['changed_settings'](current['application'], changed), [key])
+        self.assertTrue(needs_creation(current, 'postgres', '35432', settings))
         current['postgres']['Config']['Labels']['dev.applcontainer.db-port'] = '35432'
-        self.assertFalse(needs_creation(current, 'postgres', '35432', '9100'))
+        self.assertFalse(needs_creation(current, 'postgres', '35432', settings))
+
+    def test_application_recreates_only_stopped_was_for_setting_changes(self):
+        from unittest.mock import patch
+        self.prepare()
+        service = runpy.run_path(str(ROOT / 'scripts/full-service.py'))
+        defaults = service['WAS_DEFAULTS']
+        self.assertEqual(defaults, dict(line.split('=', 1) for line in
+                                      (self.package/'env.properties.example').read_text().splitlines()))
+        for key in defaults:
+            current = {'application': dict(self.was_container(defaults), Id='was')}
+            settings = {**defaults, key: 'changed'}
+            calls = []
+            with self.subTest(key=key), patch.dict(service['start_application'].__globals__,
+                    startup_project=lambda *_: (current, False), was_settings=lambda: settings,
+                    containers=lambda *_: {'application': self.was_container(settings)},
+                    podman=lambda *args: calls.append(args)), patch('subprocess.run') as run, patch('builtins.print'):
+                with self.assertRaisesRegex(ValueError, 'stop.sh'):
+                    service['start_application']('trial')
+                self.assertFalse(calls)
+                run.assert_not_called()
+                current['application']['State']['Running'] = False
+                service['start_application']('trial')
+                self.assertEqual(calls, [('rm', 'was')])
+                self.assertEqual(run.call_args[0][0][-3:], ['up', '--no-build', '-d'])
+
+    def test_application_rejects_stale_settings_or_failed_start(self):
+        from unittest.mock import patch
+        service = runpy.run_path(str(ROOT / 'scripts/full-service.py'))
+        defaults = service['WAS_DEFAULTS']
+        item = self.was_container(defaults)
+        with patch.dict(service['start_application'].__globals__, startup_project=lambda *_: ({}, False),
+                        was_settings=lambda: defaults, containers=lambda *_: {'application': item}), \
+                patch('subprocess.run'):
+            item['State']['Running'] = False
+            with self.assertRaisesRegex(ValueError, 'WAS 기동에 실패'):
+                service['start_application']('trial')
+            item['State']['Running'] = True
+            item['HostConfig']['PortBindings'] = {}
+            with self.assertRaisesRegex(ValueError, 'APP_PORT'):
+                service['start_application']('trial')
 
     def test_full_refuses_unrelated_mount_or_volume(self):
         from unittest.mock import patch
@@ -403,7 +461,7 @@ class DeploymentTest(unittest.TestCase):
         service = runpy.run_path(str(ROOT / 'scripts/full-service.py'))
         for engine in (None, 'mysql', 'postgres'):
             with self.subTest(engine=engine):
-                current = {'application': {'Id': 'was', 'State': {'Running': True}}}
+                current = {'application': dict(self.was_container(service['WAS_DEFAULTS']), Id='was')}
                 expected = [('stop', 'was'), ('rm', 'was')]
                 if engine:
                     current[engine] = {'Id': 'db', 'State': {'Running': True}}
@@ -411,10 +469,12 @@ class DeploymentTest(unittest.TestCase):
                 updated = {key: {'Id': 'new-' + value['Id'], 'State': {'Running': False}}
                            for key, value in current.items()}
                 calls = []
+                updated['application'].update(self.was_container(service['WAS_DEFAULTS']))
+                updated['application']['State']['Running'] = engine is None
                 port = '3306' if engine == 'mysql' else '5432'
                 with patch.dict(service['start'].__globals__,
                                 startup_project=lambda *_: (current, True), containers=lambda *_: updated,
-                                check_full_properties=lambda *_: port, read_settings=lambda *_: {},
+                                check_full_properties=lambda *_: port, was_settings=lambda **_: service['WAS_DEFAULTS'],
                                 needs_creation=lambda *_: False, check_volume=lambda *_: None,
                                 podman=lambda *args: calls.append(args)), patch('builtins.print'), \
                         patch('subprocess.run') as run:
@@ -484,7 +544,8 @@ class DeploymentTest(unittest.TestCase):
         mounts = [{'Destination': dest, 'Source': str(self.package / path)} for dest, path in [
             ('/run/appl-key.pem', '.keys/application/private.pem'),
             ('/run/appl-vault', '.vault/application'), ('/opt/appl-scripts', 'scripts')]]
-        item = {'Config': {'Labels': {'com.docker.compose.service': 'application'}}, 'Mounts': mounts}
+        service = runpy.run_path(str(ROOT / 'scripts/full-service.py'))
+        item = dict(self.was_container(service['WAS_DEFAULTS']), Mounts=mounts)
         (self.package/'inspect.json').write_text(json.dumps([item]))
         for name, body in {
             'python3': f'if [ "$1" != scripts/credentials.py ]; then exec "{sys.executable}" "$@"; fi',

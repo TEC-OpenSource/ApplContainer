@@ -113,11 +113,13 @@ sh scripts/start.sh
 
 `sh scripts/stop.sh`로 중지하고 `sh scripts/start.sh`로 다시 기동함. FULL은 WAS와 DB를 함께 중지하고 Application은 WAS만 중지함. 기존 데이터와 설정은 유지됨
 
+웹 포트, 조회 한도와 같은 [운영 설정](docs/operations/OPERATIONS.txt)을 변경하면 기동 시 필요한 경우에만 컨테이너를 다시 생성함. DB 접속 계정을 변경할 때는 [설치 방식별 변경 절차](docs/operations/DB-ACCOUNTS.txt)를 따름
+
 FULL에서 [컨테이너만 초기화](docs/operations/OPERATIONS.txt)하려면 `sh scripts/reset.sh`를 실행함. 다시 기동하면 기존 DB와 설정으로 컨테이너를 생성함
 
 같은 서버에서 [설치 폴더를 이동](docs/operations/OPERATIONS.txt)한 뒤 새 폴더에서 `sh scripts/start.sh`를 실행하면 변경된 경로로 컨테이너를 다시 생성함. 기존 DB와 설정은 유지함
 
-### WAS 업그레이드
+### WAS와 운영 스크립트 업그레이드
 
 새 배포본을 **별도 디렉터리**에 풀고 기존 설치 디렉터리에서 아래 명령을 실행함. `../new/applcontainer`는 새 배포본을 푼 경로임
 
@@ -125,7 +127,7 @@ FULL에서 [컨테이너만 초기화](docs/operations/OPERATIONS.txt)하려면 
 sh ../new/applcontainer/scripts/upgrade.sh
 ```
 
-FULL과 Application을 자동으로 구분해 WAS만 교체함. DB와 기존 설정은 유지함. 새 WAS가 기동하지 않으면 이전 WAS를 다시 기동함. DB 구조가 달라지는 버전은 [업그레이드 안내](docs/operations/UPGRADE.txt)를 확인함
+FULL과 Application을 자동으로 구분해 WAS와 운영 스크립트를 함께 갱신함. DB와 기존 설정은 유지함. 같은 WAS 이미지면 변경된 운영 파일만 반영함. 교체에 실패하면 이전 WAS와 운영 파일을 복구함. 자세한 절차는 [업그레이드 안내](docs/operations/UPGRADE.txt)를 확인함
 
 ## 관련 문서
 
@@ -133,7 +135,7 @@ FULL과 Application을 자동으로 구분해 WAS만 교체함. DB와 기존 설
 - [문서 목록과 설치 안내](docs/README.md) · [최초 기동](docs/installation/README.txt) · [설치 점검표](docs/installation/CHECKLIST.txt)
 - [DBA용 테이블 정의서](docs/database/DB-TABLES.md) · [DB 명명 규칙](docs/database/DB-NAMING.md)
 - [네이티브 DB 최초 설치](docs/installation/NATIVE-DB.txt) · [기존 DB 연결](docs/installation/EXTERNAL-DB.txt)
-- [운영](docs/operations/OPERATIONS.txt) · [WAS 업그레이드](docs/operations/UPGRADE.txt) · [DB 접속 정보 변경](docs/operations/DB-ACCOUNTS.txt) · [오류 확인](docs/operations/TROUBLESHOOTING.txt)
+- [운영](docs/operations/OPERATIONS.txt) · [WAS와 운영 스크립트 업그레이드](docs/operations/UPGRADE.txt) · [DB 접속 정보 변경](docs/operations/DB-ACCOUNTS.txt) · [오류 확인](docs/operations/TROUBLESHOOTING.txt)
 - [PostgreSQL 서버 이관](docs/migration/SERVER-MIGRATION.txt) · [MySQL 서버 이관](docs/migration/MYSQL-SERVER-MIGRATION.txt)
 - [시스템 구성과 데이터베이스 설계](docs/development/ARCHITECTURE.md) · [개발 환경 및 버전 선정](docs/development/DEVELOPMENT.md)
 - [빌드 및 반입 파일 생성](docs/build/BUILD.md) · [테스트 방법과 결과](docs/test/TEST.md)

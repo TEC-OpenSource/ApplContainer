@@ -33,6 +33,7 @@ class UpgradeTest(unittest.TestCase):
     def package_files(self, directory, version):
         tag = 'localhost/applcontainer:' + version + '-arm64'
         files = {
+            **{name: '# ' + version + '\n' for name in upgrade['HOST_TOOLS']},
             'archives/application.oci.tar': version,
             'scripts/start-service.sh': 'start',
             'db/migration/postgresql/V1.sql': 'schema',
@@ -50,11 +51,88 @@ class UpgradeTest(unittest.TestCase):
         (directory / 'compose.yaml').write_text(files['compose/postgres/full.yaml'])
         (directory / 'deployment-target').write_text('full\n')
         (directory / 'deployment-engine').write_text('postgres\n')
-        (directory / '.vault').mkdir()
+        (directory / '.vault').mkdir(exist_ok=True)
         (directory / '.vault/ready').write_text('application\npostgres\n')
 
     def record(self, directory):
         return upgrade['application'](directory, upgrade['checksums'](directory))
+
+    def update_file(self, directory, name, content):
+        path = directory / name
+        path.write_text(content)
+        sums = upgrade['checksums'](directory)
+        sums[name] = upgrade['digest'](path)
+        (directory / 'SHA256SUMS').write_text(''.join(f'{value}  {key}\n' for key, value in sums.items()))
+
+    def test_scripts_only_without_restarting_was(self):
+        self.package_files(self.package, '1.3.0')
+        for name in ('scripts/start.sh', 'scripts/full-service.py', 'scripts/upgrade.py'):
+            self.update_file(self.package, name, '# patched\n')
+        (self.root / 'scripts/start.sh').write_text('# patched\n')
+        (self.root / 'scripts/full-service.py').chmod(0o750)
+        (self.root / 'scripts/custom.sh').write_text('custom')
+        (self.root / 'db.properties').write_text('DB_PORT=3333')
+        with patch.dict(upgrade['upgrade'].__globals__, active_was=lambda *_: self.app,
+                        healthy=lambda _: True, podman=self.fail), patch('builtins.print'):
+            upgrade['upgrade'](self.root, self.package)
+            self.assertEqual((self.root / 'scripts/full-service.py').stat().st_mode & 0o777, 0o750)
+            self.assertEqual((self.root / 'scripts/custom.sh').read_text(), 'custom')
+            self.assertEqual((self.root / 'db.properties').read_text(), 'DB_PORT=3333')
+            self.assertEqual(upgrade['checksums'](self.root), upgrade['checksums'](self.package))
+            with patch('os.replace') as replace:
+                upgrade['upgrade'](self.root, self.package)
+                replace.assert_not_called()
+
+    def test_scripts_only_failure_reverts_files(self):
+        self.package_files(self.package, '1.3.0')
+        for name in ('scripts/start.sh', 'scripts/full-service.py', 'scripts/upgrade.py'):
+            self.update_file(self.package, name, '# patched\n')
+        (self.root / 'scripts/full-service.py').unlink()
+        before = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        checks = iter([True, False])
+        with patch.dict(upgrade['upgrade'].__globals__, active_was=lambda *_: self.app,
+                        healthy=lambda _: next(checks), podman=self.fail), patch('builtins.print'):
+            with self.assertRaisesRegex(ValueError, '운영 파일을 복구'):
+                upgrade['upgrade'](self.root, self.package)
+        self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
+
+    def test_modified_or_invalid_scripts_fail_before_stop(self):
+        with patch.dict(upgrade['upgrade'].__globals__, active_was=lambda *_: self.app,
+                        healthy=lambda _: True, podman=self.fail), patch('builtins.print'):
+            for name, invalid in [('scripts/start.sh', 'if then'), ('scripts/full-service.py', 'if :')]:
+                self.package_files(self.package, '1.4.0')
+                (self.package / name).write_text(invalid)
+                with self.assertRaisesRegex(ValueError, '무결성'):
+                    upgrade['upgrade'](self.root, self.package)
+                self.update_file(self.package, name, invalid)
+                with self.assertRaisesRegex(ValueError, '구문'):
+                    upgrade['upgrade'](self.root, self.package)
+            self.package_files(self.package, '1.4.0')
+            (self.root / 'scripts/start.sh').write_text('# local\n')
+            with self.assertRaisesRegex(ValueError, '직접 수정'):
+                upgrade['upgrade'](self.root, self.package)
+            self.assertFalse((self.root / '.was-upgrade').exists())
+
+    def test_shared_entrypoint_is_not_a_host_tool(self):
+        self.update_file(self.package, 'scripts/start-service.sh', 'changed')
+        with patch.dict(upgrade['upgrade'].__globals__, active_was=lambda *_: self.app, podman=self.fail):
+            with self.assertRaisesRegex(ValueError, '기동 방식'):
+                upgrade['upgrade'](self.root, self.package)
+
+    def test_symlink_in_scripts_rejected(self):
+        path = self.package / 'scripts/start.sh'
+        other = self.package / 'custom.sh'
+        path.rename(other)
+        path.symlink_to(other)
+        with patch.dict(upgrade['upgrade'].__globals__, active_was=lambda *_: self.app, podman=self.fail):
+            with self.assertRaisesRegex(ValueError, '무결성'):
+                upgrade['upgrade'](self.root, self.package)
+
+    def test_rollback_keeps_candidate_if_original_is_unavailable(self):
+        with patch.dict(upgrade['rollback'].__globals__, inspect=lambda *_: [], podman=self.fail,
+                        restore_files=self.fail):
+            with self.assertRaises(ValueError):
+                upgrade['rollback'](self.root, self.root / 'stage', 'old', 'was', 'candidate', [])
 
     def test_was_only_arguments(self):
         create = upgrade['creation_args'](self.app, self.old[0], self.new[0])
