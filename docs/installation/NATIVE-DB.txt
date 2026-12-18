@@ -3,6 +3,7 @@ Application | 외부 DB에 ApplContainer 처음 설치
 WAS 담당자가 db.properties 한 파일에서 DB 이름과 계정명, 스키마·테이블 이름을 관리합니다.
 DBA는 전달받은 SQL만 실행합니다. FULL은 이 절차가 필요 없습니다.
 이미 시스템 테이블과 메인 관리자가 있다면 EXTERNAL-DB.txt를 따릅니다.
+기존 MySQL 단일 스키마와 계정에 처음 설치하려면 MYSQL-DBA-OBJECTS.txt를 따릅니다.
 
 1. WAS에서 설치 방식 선택
 
@@ -39,7 +40,8 @@ DBA는 전달받은 SQL만 실행합니다. FULL은 이 절차가 필요 없습�
      DB_SCHEMA=TEST
      users=TABLE
 
-   신규 설치에서는 CRUD_ROLE과 QUERY_ROLE을 지정하지 않습니다.
+   DBA가 권한을 직접 부여하거나 로그인 시 활성화되는 ROLE을 지정합니다. WAS에는 로그인 계정과 비밀번호만 입력합니다.
+   MySQL 단일 구성은 시스템 테이블도 같은 스키마 권한을 받습니다. DBA-MYSQL.txt 4번을 먼저 확인합니다.
    나머지 이름과 제약은 docs/database/DB-NAMING.md와 docs/database/DB-TABLES.md를 참고합니다.
 
 3. DBA 전달용 SQL 생성
@@ -77,11 +79,11 @@ DBA는 전달받은 SQL만 실행합니다. FULL은 이 절차가 필요 없습�
    기존 메인 관리자가 있으면 비밀번호를 묻지 않습니다. 다른 사용자만 있으면 기동을 중단합니다.
    CHECKLIST.txt에 따라 로그인, 테이블 등록과 권한을 확인합니다.
 
-테스트 DB에서 계정을 하나만 사용할 때
+여러 항목에 같은 계정을 사용할 때
 
-   2단계에서 APP_USER, CRUD_USER, QUERY_USER, DDL_USER에 같은 계정명을 입력합니다.
+   예를 들어 한 계정으로 모두 접속하려면 2단계에서 APP_USER, CRUD_USER, QUERY_USER, DDL_USER에 같은 계정명을 입력합니다.
    4단계에서 APP_PASSWORD만 입력하고 나머지 세 비밀번호는 비워 둡니다.
    같은 계정에 서로 다른 비밀번호를 지정하면 저장되지 않습니다.
 
    중복 계정은 한 번만 생성하고 권한은 합쳐서 부여합니다. PostgreSQL의 소유자 역할은 별도로 유지합니다.
-   공유 계정으로 DB에 직접 접속하면 쓰기도 가능하므로 운영 환경에서는 용도별로 분리합니다.
+   공유 계정으로 DB에 직접 접속하면 쓰기도 가능하므로 운영 환경에서는 용도별 분리를 권장합니다.

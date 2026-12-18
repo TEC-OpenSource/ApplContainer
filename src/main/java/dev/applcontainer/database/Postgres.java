@@ -100,12 +100,9 @@ public class Postgres extends SqlDialect {
         }
     }
 
-    public void grant(Connection c, String name) throws SQLException {
-        try (var s = c.createStatement()) {
-            s.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON " + table(name) + " TO " + quote(names.physical("crud_user")));
-            s.execute("GRANT SELECT ON " + table(name) + " TO " + quote(names.physical("query_user")));
-        }
-        // PostgreSQL can report an ineffective GRANT as a warning.
+    public void verifyAccess(Connection c, String name, Stores.Store crud, Stores.Store reader)
+            throws SQLException {
+        // Default privileges apply only to new tables owned by the configured DDL role.
         try (var p =
                 c.prepareStatement(
                         """
@@ -114,7 +111,7 @@ public class Postgres extends SqlDialect {
                                has_table_privilege(?,?, 'UPDATE') AND has_table_privilege(?,?, 'DELETE')
                         """)) {
             for (int i = 0; i < 5; i++) {
-                p.setString(i*2+1, names.physical(i == 0 ? "query_user" : "crud_user"));
+                p.setString(i*2+1, (i == 0 ? reader : crud).pool().getUsername());
                 p.setString(i*2+2, table(name));
             }
             try (var r = p.executeQuery()) {

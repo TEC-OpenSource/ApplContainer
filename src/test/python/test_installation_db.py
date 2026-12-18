@@ -261,6 +261,69 @@ class WasAccountUpdateTest(unittest.TestCase):
 
 
 class ExistingDatabaseTest(unittest.TestCase):
+    def test_existing_mysql_logins_are_independent_of_role_and_ddl_policy(self):
+        import credentials
+        text = (ROOT / 'example/mysql-dba/db.properties.example').read_text()
+        text = text.replace('APP_PASSWORD=\n', 'APP_PASSWORD=one\n').replace('CRUD_PASSWORD=\n', 'CRUD_PASSWORD=two\n')
+        values, clean = credentials.native_values(text, 'mysql', {})
+        self.assertNotIn('objects-by-dba', values[credentials.NATIVE_SETTINGS])
+        self.assertNotIn('orchard_app', clean)
+        self.assertNotIn('orchard_owner', clean)
+        self.assertEqual(credentials.native_values(clean, 'mysql', values), (values, clean))
+        for field in ('APP', 'QUERY'):
+            self.assertEqual((values[field + '_USER'], values[field + '_PASSWORD']), ('orchard_app', 'one'))
+        for field in ('CRUD', 'DDL'):
+            self.assertEqual((values[field + '_USER'], values[field + '_PASSWORD']), ('orchard_owner', 'two'))
+        restricted = clean.replace('DB_OBJECTS_BY_DBA=false', 'DB_OBJECTS_BY_DBA=true')
+        locked, _ = credentials.native_values(restricted, 'mysql', values)
+        self.assertIn('appl.db.objects-by-dba=true\n', locked[credentials.NATIVE_SETTINGS])
+        self.assertEqual(locked['DDL_USER'], 'orchard_owner')
+        self.assertEqual(locked['QUERY_USER'], 'orchard_app')
+        other = text.replace('QUERY_USER=orchard_app', 'QUERY_USER=orchard_owner')
+        changed, _ = credentials.native_values(other, 'mysql', locked)
+        self.assertEqual(changed['QUERY_PASSWORD'], 'two')
+        self.assertEqual(changed['APP_PASSWORD'], 'one')
+        self.assertNotIn('objects-by-dba', changed[credentials.NATIVE_SETTINGS])
+
+    def test_dba_mode_keeps_only_the_service_login_and_rotates_all_pools(self):
+        import credentials
+        text = ('DB_OBJECTS_BY_DBA=true\nDB_HOST=mysql.orchard.invalid\nDB_NAME=orchard_lab\n'
+                'DB_SCHEMA=orchard_lab\nAPP_USER=orchard_app\nAPP_PASSWORD=\n')
+        text = text.replace('APP_PASSWORD=\n', 'APP_PASSWORD=test=<A>\n')
+        old = {'DDL_USER': 'old-owner', 'MIGRATION_PASSWORD': 'old-pass'}
+        values, clean = credentials.native_values(text, 'mysql', old)
+        self.assertIn('appl.db.objects-by-dba=true\n', values[credentials.NATIVE_SETTINGS])
+        self.assertNotIn('MIGRATION_PASSWORD', values)
+        self.assertNotIn('old-owner', values.values())
+        self.assertEqual(values['APP_USER'], 'orchard_app')
+        self.assertNotIn('orchard_app', clean)
+        self.assertNotIn('mysql.orchard.invalid', clean)
+        self.assertNotIn('test=<A>', clean)
+        self.assertEqual(credentials.native_values(clean, 'mysql', values), (values, clean))
+        enabled = clean.replace('DB_OBJECTS_BY_DBA=true', 'DB_OBJECTS_BY_DBA=false')
+        with self.assertRaises(ValueError):
+            credentials.native_values(enabled, 'mysql', values)
+        enabled += ('CRUD_USER=other\nCRUD_PASSWORD=newpass\nQUERY_USER=@vault\nQUERY_PASSWORD=\n'
+                    'DDL_USER=other\nDDL_PASSWORD=\n')
+        switched, masked = credentials.native_values(enabled, 'mysql', values)
+        self.assertEqual(switched['APP_USER'], switched['QUERY_USER'])
+        self.assertEqual(switched['APP_PASSWORD'], switched['QUERY_PASSWORD'])
+        self.assertEqual(switched['DDL_USER'], 'other')
+        self.assertEqual(switched['DDL_PASSWORD'], 'newpass')
+        self.assertNotIn('objects-by-dba', switched[credentials.NATIVE_SETTINGS])
+        self.assertEqual(credentials.native_values(masked, 'mysql', switched), (switched, masked))
+        edited = clean.replace('APP_USER=@vault', 'APP_USER=svc.beta').replace('APP_PASSWORD=@vault', 'APP_PASSWORD=test2')
+        changed, saved = credentials.native_values(edited, 'mysql', values)
+        self.assertEqual(saved, clean)
+        for key in credentials.RUNTIME_USERS:
+            self.assertEqual(changed[key], 'svc.beta')
+            self.assertEqual(changed[key.replace('_USER', '_PASSWORD')], 'test2')
+        for engine, wrong in [('postgres', text), ('mysql', text + 'DDL_USER=another\n'),
+                              ('mysql', text.replace('DB_SCHEMA=orchard_lab', 'DB_SCHEMA=')),
+                              ('mysql', text.replace('DB_NAME=orchard_lab', 'DB_NAME=Different'))]:
+            with self.assertRaises(ValueError):
+                credentials.native_values(wrong, engine, {})
+
     def setUp(self):
         import credentials
         self.config = ''.join(f'{key}={value}\n{key.replace("_USER", "_PASSWORD")}=p #$:=${{text}}\n'
@@ -534,6 +597,50 @@ class InitialAdminTest(unittest.TestCase):
 
 
 class NativeInstallationTest(unittest.TestCase):
+    def test_existing_mysql_accounts_skip_grants_without_disabling_web_ddl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'db.properties'
+            output = Path(tmp) / 'setup'
+            path.write_text((ROOT / 'example/mysql-dba/db.properties.example').read_text())
+            install['configure']('mysql', path, output, 'native', existing_accounts=True)
+            self.assertEqual(sorted(f.name for f in output.iterdir()),
+                             ['02-create.sql', '04-insert.sql', '05-check.sql', 'README.txt'])
+            self.assertIn('Table Management', (output / 'README.txt').read_text())
+            for file in output.glob('*.sql'):
+                self.assertNotRegex(file.read_text(), r'(?i)\b(GRANT|REVOKE|CREATE (DATABASE|ROLE|USER)|SET ROLE)\b|orchard_app|orchard_owner')
+            for engine, text in [('postgres', path.read_text()), ('mysql', path.read_text().replace('DB_SCHEMA=orchard_lab', 'DB_SCHEMA='))]:
+                path.write_text(text)
+                with self.assertRaisesRegex(ValueError, 'requires MySQL Application and DB_SCHEMA'):
+                    install['configure'](engine, path, output, 'native', existing_accounts=True)
+
+    def test_dba_scripts_use_existing_schema_and_no_account_or_grant_sql(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            config = base / 'settings'
+            config.write_text('DB_OBJECTS_BY_DBA=true\nAPP_USER=@vault\nAPP_PASSWORD=@vault\n'
+                              'DB_SCHEMA=Tenant_A\nusers=People\nrow_edit_grants=SpecificRows\n')
+            setup = base / 'setup'
+            install['configure']('mysql', config, setup, 'native')
+            self.assertEqual(sorted(f.name for f in setup.iterdir()),
+                             ['02-create.sql', '04-insert.sql', '05-check.sql', 'README.txt'])
+            ddl = (setup / '02-create.sql').read_text()
+            self.assertIn('CREATE TABLE `Tenant_A`.`People`', ddl)
+            self.assertIn('appl_managed_id', ddl)
+            self.assertEqual(ddl.count('CREATE TABLE '), 15)
+            for file in setup.glob('*.sql'):
+                self.assertNotRegex(file.read_text(), r'(?i)\b(GRANT|REVOKE|CREATE (DATABASE|ROLE|USER|PROCEDURE)|SET ROLE|innodb_tables)\b|@vault')
+            hooks = base / 'hooks'
+            install['configure']('mysql', config, hooks, 'native', 'Books', 'BookId')
+            sql = (hooks / 'triggers.sql').read_text()
+            self.assertIn('SpecificRows', sql)
+            self.assertEqual(sql.count('CREATE TRIGGER'), 2)
+            for table, key in [('people','id'), ('Other.Books','id'), ('Books','bad;sql'), ('appl_work_hidden',None)]:
+                with self.assertRaises(ValueError):
+                    install['configure']('mysql', config, base / 'bad', 'native', table, key)
+            self.assertFalse((base / 'bad').exists())
+            with self.assertRaises(ValueError):
+                install['configure']('mysql', config, base / 'bad', 'application')
+
     config = """APP_USER=Corp.App
 CRUD_USER=corp_writer
 QUERY_USER=corp_reader
@@ -564,10 +671,7 @@ update_undo=undo_log
             self.assertEqual(file.stat().st_mode & 0o777, 0o600)
             for secret in ('do-not-export', 'private.example', '${', '@vault'):
                 self.assertNotIn(secret, file.read_text())
-            for line in file.read_text().splitlines():
-                if 'flyway_schema_history' in line:
-                    # Single-schema MySQL lists reserved table names in the access procedure.
-                    self.assertTrue(engine == 'mysql' and 'OR LOWER(t) IN (' in line)
+            self.assertNotIn('flyway_schema_history', file.read_text())
         return [p.read_text() for p in files if p.suffix == '.sql']
 
     def test_dba_phases_separate_routines_privileges_and_initial_rows(self):
@@ -647,6 +751,33 @@ update_undo=undo_log
             self.assertNotIn('migration_user', sql)
             self.assertNotIn('GRANT ALL ON', grants)
             self.assertEqual(check.count('AS object_name'), 15)
+
+    def test_mysql_shared_schema_dba_grants_only_to_default_roles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = ('DB_SCHEMA=TEST_DB\nusers=CorpUsers\nAPP_USER=employee\nCRUD_USER=writer\n'
+                      'QUERY_USER=reader\nDDL_USER=builder\nAPP_PASSWORD=do-not-export\n')
+            files = self.generate('mysql', Path(tmp), config)
+            sql = '\n'.join(files)
+            for forbidden in ('appl_table_access', '@appl_access', 'WITH GRANT OPTION', 'PREPARE '):
+                self.assertNotIn(forbidden, sql)
+            grants = files[2]
+            for role, login in [('app', 'employee'), ('crud', 'writer'), ('query', 'reader'), ('ddl', 'builder')]:
+                self.assertIn(f"SET DEFAULT ROLE '{role}_role'@'%' TO '{login}'@'%';", grants)
+                self.assertNotIn(f".* TO '{login}'", grants)
+            self.assertIn("GRANT SELECT,EXECUTE ON `TEST_DB`.* TO 'query_role'@'%';", grants)
+            self.assertIn(r"GRANT SELECT,EXECUTE ON `TEST\_DB`.* TO 'query_role'@'%';", grants)
+            self.assertNotIn('CorpUsers', grants)
+            self.assertNotIn('table_registry', grants)
+
+    def test_business_accounts_cannot_delegate_access(self):
+        for engine in ('postgres', 'mysql'):
+            for config in ('', 'DB_SCHEMA=Shared\n'):
+                with self.subTest(engine=engine, config=config), tempfile.TemporaryDirectory() as tmp:
+                    _, _, grants, _, _ = self.generate(engine, Path(tmp), config)
+                    self.assertNotIn('WITH GRANT OPTION', grants)
+                    if engine == 'postgres':
+                        self.assertIn('GRANT SELECT ON TABLES TO "query_user";', grants)
+                        self.assertIn('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "crud_user";', grants)
 
     def test_mysql_account_tls_follows_settings_only_on_explicit_opt_out(self):
         for option, requirement in [('', 'SSL'), ('true', 'SSL'), ('false', 'NONE')]:

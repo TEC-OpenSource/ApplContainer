@@ -65,17 +65,6 @@ public class Stores {
                 .bind("appl.db.names", Bindable.mapOf(String.class, String.class))
                 .orElse(Map.of()));
         names.putIfAbsent("policy_data", env.getProperty("DB_POLICY_SCHEMA", "policy_data"));
-        boolean templates = env.getProperty("appl.db.use-login-roles", Boolean.class, false);
-        if (templates) {
-            names.put("app_user", env.getProperty("APP_ROLE", credential("APP_USER")));
-            names.put("ddl_user", env.getProperty("DDL_ROLE", credential("DDL_USER")));
-            names.put("migration_user", env.getProperty("MIGRATION_ROLE", credential("MIGRATION_USER")));
-        }
-        if (templates || env.getProperty("appl.db.existing", Boolean.class, false)) {
-            // The DBA can grant access through a role distinct from the JDBC login.
-            names.put("crud_user", env.getProperty("CRUD_ROLE", credential("CRUD_USER")));
-            names.put("query_user", env.getProperty("QUERY_ROLE", credential("QUERY_USER")));
-        }
         String url = env.getRequiredProperty("spring.flyway.url");
         boolean mysql = url.startsWith("jdbc:mysql:");
         if (!mysql && !url.startsWith("jdbc:postgresql:"))
@@ -104,8 +93,19 @@ public class Stores {
     }
 
     @Bean
-    Dialect dialect(SchemaNames names) {
-        return names.mysql() ? new Mysql(names) : new Postgres(names);
+    Dialect dialect(SchemaNames names, Store ddl) {
+        if (objectsByDba() && (!names.mysql() || !names.single()
+                || !env.getProperty("appl.db.existing", Boolean.class, false)
+                || env.getProperty("spring.flyway.enabled", Boolean.class, true)))
+            throw new IllegalArgumentException("DBA-managed objects require an existing single MySQL schema");
+        if (!names.mysql()) return new Postgres(names);
+        boolean external = env.getProperty("appl.db.existing", Boolean.class, false);
+        boolean managedIds = names.single() && external && Mysql.hasManagedIds(ddl);
+        return new Mysql(names, objectsByDba(), managedIds);
+    }
+
+    private boolean objectsByDba() {
+        return env.getProperty("appl.db.objects-by-dba", Boolean.class, false);
     }
 
     private Store store(String role, String password, boolean readOnly) {
@@ -114,7 +114,7 @@ public class Stores {
         String key = password.replace("PASSWORD", "USER");
         config.setUsername(env.getProperty("APPL_ENCRYPTED", Boolean.class, false)
                 ? credential(key)
-                : schemas().names().getOrDefault(role, env.getProperty(key, role)));
+                : env.getProperty(key, schemas().names().getOrDefault(role, role)));
         config.setPassword(credential(password));
         config.setPoolName(role);
         config.setMaximumPoolSize(env.getProperty("DB_POOL_SIZE", Integer.class, 8));

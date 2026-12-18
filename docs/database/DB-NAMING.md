@@ -23,7 +23,7 @@ PostgreSQL과 MySQL 모두 스키마는 `용도_data`, 계정은 `용도_user`�
 
 계정은 작업에 따라 선택합니다. 예를 들어 Table Management에서 테이블을 만들 때는 `ddl_user`, 사용자의 조회 권한을 변경할 때는 `app_user`를 사용합니다.
 
-Application 설치에서는 WAS에 `app_user`, `crud_user`, `query_user`, `ddl_user`에 해당하는 네 계정만 설정합니다. PostgreSQL 설치 SQL은 객체 소유자로 `migration_user` 역할을 추가로 만듭니다. 이 역할은 로그인할 수 없습니다. MySQL 설치 SQL은 설치 전용 계정을 만들지 않습니다.
+Application 설치에서는 WAS에 `app_user`, `crud_user`, `query_user`, `ddl_user`에 해당하는 네 항목에 로그인 계정을 지정합니다. 같은 계정을 여러 항목에 지정할 수 있습니다. PostgreSQL 설치 SQL은 객체 소유자로 `migration_user` 역할을 추가로 만듭니다. 이 역할은 로그인할 수 없습니다. MySQL 설치 SQL은 설치 전용 계정을 만들지 않습니다.
 
 ## 설정 파일
 

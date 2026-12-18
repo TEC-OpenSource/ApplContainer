@@ -72,7 +72,8 @@
                 <footer class="dialog-actions" id="history-related-actions" hidden><button type="button" id="history-related">연결된 이력 보기</button></footer>
             </dialog>
         </th:block>
-        <div class="tabs" th:if="${page == 'tables'}">
+        <p class="context-note" th:if="${page == 'tables' && objectsByDba}">테이블 생성과 구조 변경은 DBA에게 요청하세요. 트리거 설정이 끝난 테이블만 목록에 표시됩니다.</p>
+        <div class="tabs" th:if="${page == 'tables' && !objectsByDba}">
             <button type="button" id="inventory-tab" aria-controls="inventory metadata-panel permission-panel edit-permission-panel" aria-pressed="true">테이블 목록</button>
             <button type="button" id="alter-tab" aria-controls="alter-panel" aria-pressed="false">테이블 구조 변경</button>
             <button type="button" id="ddl-tab" aria-controls="ddl-panel" aria-pressed="false">테이블 생성</button>
@@ -240,12 +241,12 @@
         </th:block>
 
         <th:block th:if="${page == 'tables'}">
-            <section id="ddl-panel" class="card" hidden>
+            <section th:unless="${objectsByDba}" id="ddl-panel" class="card" hidden>
                 <div class="panel-bar"><h2>CREATE TABLE</h2><button type="button" id="create-table" class="primary">테이블 생성</button></div>
                 <p class="context-note">CREATE TABLE 문을 하나만 입력하세요. 생성한 테이블은 관리 대상으로 등록됩니다.</p>
                 <div class="editor tall" id="sql-editor" aria-label="테이블 생성 SQL 입력" data-placeholder="CREATE TABLE"></div>
             </section>
-            <section class="card" id="alter-panel" hidden>
+            <section th:unless="${objectsByDba}" class="card" id="alter-panel" hidden>
                 <div class="panel-bar"><h2>테이블 구조 변경</h2></div>
                 <div class="column-guide">
                     <strong id="alter-columns-label">현재 컬럼</strong>

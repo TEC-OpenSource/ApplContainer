@@ -19,17 +19,8 @@ public class MetadataRepository {
         this.ddl = ddl;
     }
 
-    private boolean business(String name) {
-        if (name == null || ddl.names().systemTable(name)) return false;
-        if (!dialect.mysql()) return true;
-        String lower = name.toLowerCase(Locale.ROOT);
-        return name.matches("[A-Za-z_][A-Za-z_0-9]*")
-                && !lower.startsWith("appl_work_")
-                && !lower.startsWith("appl_saved_");
-    }
-
     public void businessName(String name) {
-        if (!business(name)) throw Problem.denied();
+        if (!ddl.names().businessTable(name)) throw Problem.denied();
     }
 
     public List<String> names() {
@@ -51,8 +42,14 @@ public class MetadataRepository {
                                                             dialect.mysql()
                                                                     ? "TABLE_CAT"
                                                                     : "TABLE_SCHEM"))
-                                    && business(rows.getString("TABLE_NAME")))
+                                    && ddl.names().businessTable(rows.getString("TABLE_NAME")))
                                 result.add(rows.getString("TABLE_NAME"));
+                    }
+                    if (dialect instanceof Mysql mysql && mysql.managedIds()) {
+                        var prepared = new ArrayList<String>();
+                        for (String name : result)
+                            if (dialect.relation(c, name) >= 0) prepared.add(name);
+                        return prepared;
                     }
                     return result;
                 });

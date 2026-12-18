@@ -10,6 +10,15 @@ WAS 버전과 이미지 ID가 모두 같으면 WAS를 중지하지 않고 변경
    작업 중 다른 설치, 재기동, 초기화, DB 계정 변경을 실행하지 않습니다.
    설치 경로에 새 WAS 이미지 파일을 복사할 여유 공간과 Podman 이미지 저장 공간을 확보합니다.
 
+   v1.6 이하에서 v1.7로 변경할 때는 FULL과 Application 모두 업무 테이블 권한을 먼저 확인합니다.
+   v1.7부터 WAS가 새 테이블의 접근 권한을 직접 부여하지 않습니다. upgrade.sh는 DB 권한을 변경하지
+   않습니다. 기존 DB에 최초 설치 SQL을 다시 실행하지 않습니다.
+
+   PostgreSQL    DDL 계정이 생성하는 새 테이블의 기본 권한을 확인합니다.
+                 docs/installation/DBA-POSTGRES.txt 4번을 참고합니다.
+   MySQL         업무 스키마의 CRUD와 QUERY 권한을 확인합니다. 단일 스키마에서 기존 권한 변경
+                 프로시저를 사용했다면 docs/installation/DBA-MYSQL.txt 4번과 8번을 확인합니다.
+
    예시 디렉터리
 
      applcontainer/       현재 서비스 중인 설치 폴더

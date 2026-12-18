@@ -16,6 +16,7 @@
 | DB 상태 | 진행 방법 |
 |---|---|
 | 시스템 테이블과 메인 관리자가 있음 | [기존 DB에 연결](installation/EXTERNAL-DB.txt) |
+| MySQL 단일 스키마와 계정이 준비돼 있음 | [기존 계정으로 처음 설치](installation/MYSQL-DBA-OBJECTS.txt) |
 | DB 서버만 있고 ApplContainer는 처음 설치함 | [DBA가 실행할 SQL 생성과 WAS 기동](installation/NATIVE-DB.txt) |
 
 ApplContainer를 처음 설치할 때는 WAS 담당자가 `db.properties`에서 계정명과 스키마·테이블 이름을 확인한 뒤 `python3 scripts/configure-db.py`를 실행합니다. 생성된 `db/dba/`와 대상 DB 이름을 DBA에게 전달합니다. DBA는 [PostgreSQL](installation/DBA-POSTGRES.txt) 또는 [MySQL](installation/DBA-MYSQL.txt) 안내에 따라 SQL을 실행합니다. ApplContainer가 이미 설치된 DB에 WAS만 연결할 때는 SQL 생성과 실행을 생략합니다.

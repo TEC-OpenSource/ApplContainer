@@ -121,7 +121,7 @@ public class Access {
                                         r.getLong(4),
                                         r.getBoolean(5),
                                         EditMode.valueOf(r.getString(6))))
-                .list().stream().filter(entry -> !app.names().systemTable(entry.name())).toList();
+                .list().stream().filter(entry -> app.names().businessTable(entry.name())).toList();
     }
 
     public List<Entry> entries(Actor actor) {

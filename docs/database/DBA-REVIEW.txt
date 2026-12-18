@@ -1,0 +1,256 @@
+ApplContainer | DB 권한 및 설치 객체 사전 검토 요청
+
+외부 DB에 ApplContainer를 신규 설치할 예정입니다. 아래 구성으로 WAS 접속 계정에
+필요한 권한을 직접 부여하거나 사내 ROLE을 사용할 수 있는지 검토 부탁드립니다. 이번 요청은 설치 전 검토용입니다.
+
+기준  2026-12-18 개발본, Application 설치, db.properties.example 기본 이름
+대상  MySQL 또는 PostgreSQL 중 한 가지를 사용합니다. 기본 구성은 스키마 4개입니다.
+범위  기존 v1.6 운영 DB에 적용할 변경 SQL은 포함하지 않습니다.
+      기존 MySQL 단일 스키마와 계정을 그대로 사용하는 구성은 별도입니다.
+      해당 구성은 docs/installation/MYSQL-DBA-OBJECTS.txt를 참고해 주세요.
+
+   최초 설치 기준       시스템 테이블   함수   시스템 트리거   초기 데이터
+   MySQL                   15개         2개         6개           6행
+   PostgreSQL              14개         5개         3개           5행
+
+   설치 중에만 쓰는 객체와 운영 중 업무 테이블에 추가하는 트리거는 집계에서 제외했습니다.
+
+1. 확인 요청 사항
+
+   ① 업무, 사용자, 권한, 이력 영역을 분리할 수 있는지 확인 부탁드립니다.
+      MySQL은 데이터베이스 4개, PostgreSQL은 데이터베이스 1개에 스키마 4개가 필요합니다.
+   ② 각 용도에 사용할 수 있는 접속 계정과 로그인 시 적용되는 권한을 알려 주실 수 있을까요?
+      WAS에서 ROLE을 전환하거나 운영 중 GRANT, REVOKE를 실행하지 않습니다.
+   ③ 신규 업무 테이블에 대한 권한은 한 번에 설정합니다. 시스템 테이블은 아래 4항과 같이
+      ROLE 안에서 테이블·컬럼별로 권한을 제한할 수 있는지 확인 부탁드립니다.
+      스키마 전체에만 부여할 수 있다면 사용자 정보와 감사 이력의 접근 범위가 달라집니다.
+   ④ 함수와 트리거의 소유자, 실행 권한 및 업무 테이블 생성 시 트리거 추가가 가능한지
+      검토 부탁드립니다. 설치 시 필요한 권한은 5항과 6항에 구분했습니다.
+
+   회신 시 DB 종류와 버전, 실제 DB·스키마명, 계정별 ROLE명, 접속 허용 대역,
+   TLS 적용 여부와 허용하기 어려운 권한을 알려주세요. 비밀번호는 회신에서 제외해 주세요.
+
+2. WAS 접속 계정과 권한 부여 방식
+
+   계정명       ROLE 예시      사용 목적
+   app_user     app_role       로그인, 사용자·권한 관리, 감사 이력 조회
+   crud_user    crud_role      업무 데이터 조회·변경, 파일 등록, 수정 되돌리기
+   query_user   query_role     SQL Query의 읽기 전용 조회
+   ddl_user     ddl_role       업무 테이블 생성·등록·구조 변경, 행 권한 관리
+
+   계정과 ROLE 이름은 예시입니다. 여러 용도에 같은 계정을 사용할 수 있습니다. WAS에는 접속 계정만 지정합니다.
+   네 계정에 서버 관리자 권한이나 GRANT OPTION을 요청하지 않습니다.
+   웹 화면의 ADMIN, USER는 애플리케이션 사용자 구분이며 DB ROLE과 별개입니다.
+
+   현재 생성 SQL과 협의할 내용
+   - 다중 스키마용 03-grant.sql은 두 DB 모두 접속 계정에 직접 권한을 부여합니다.
+     사내 ROLE을 사용할 때는 4항의 권한을 해당 ROLE에 부여하고 계정에 연결하는 방안을
+     검토해 주세요. 직접 권한까지 중복 부여할 필요는 없습니다.
+   - MySQL은 계정별 기본 ROLE, PostgreSQL은 로그인 시 상속되는 그룹 역할을 사용합니다.
+     PostgreSQL의 소유자 검사, 기본 권한의 생성 주체, 로그인별 설정은 실제 계정 기준입니다.
+     SQL의 계정명을 일괄적으로 ROLE명으로 치환하면 해당 조건이 달라집니다.
+   - MySQL 단일 스키마용 03만 예시 ROLE 생성과 SET DEFAULT ROLE을 포함합니다.
+     이미 지정된 사내 ROLE과 기본 ROLE 목록을 먼저 확인해 주세요.
+
+3. 최초 설치 후 남는 시스템 테이블
+
+   table_data   업무 테이블
+     최초 설치 시 비어 있습니다. 관리자가 화면에서 업무 테이블을 생성하거나 등록합니다.
+
+   hr_data      사용자 및 연동 설정  5개
+     users                    로그인 계정, 암호 해시, 관리자 구분, 활성 상태
+     user_attributes          사용자별 속성값
+     user_attribute_columns   사용자 목록에 표시할 공통 속성과 순서
+     eai_settings             EAI 로그인·로그아웃 설정
+     im_settings              IM 접속 설정, 암호화된 비밀번호, 동기화 상태
+
+   policy_data  테이블 및 권한 관리  PostgreSQL 6개, MySQL 7개
+     table_registry           관리 대상 테이블, 조회 정책, 수정 방식, 구조 버전
+     table_permissions        사용자별 조회 권한
+     row_permissions          이전 방식의 행 권한 보존
+     row_edit_grants          사용자가 수정·삭제할 수 있도록 지정한 행
+     attribute_mappings       사용자 속성과 업무 테이블 컬럼 간 매핑
+     import_requests          Excel·CSV 중복 등록 방지
+     policy_lock              권한 변경과 조회의 동시성 제어 (MySQL 전용)
+
+   log_data     이력 및 수정 관리  3개
+     audit_log                데이터, 테이블 구조 및 관리 설정 변경 이력
+     update_undo              단일·일괄 UPDATE 되돌리기 정보
+     bulk_update_previews     일괄 UPDATE 미리보기와 실행 대상 확인 정보
+
+   DBA 직접 설치 기준 PostgreSQL 14개, MySQL 15개입니다.
+   flyway_schema_history와 예제 업무 테이블은 생성하지 않습니다.
+   PK, UK, FK, CHECK, 인덱스와 자동 증가 설정은 02-create.sql에 포함합니다.
+   users, table_registry, audit_log의 id는 PostgreSQL IDENTITY, MySQL AUTO_INCREMENT입니다.
+   두 DB 모두 감사 작업 조회용 audit_log_operation_id_idx를 생성합니다.
+
+4. 다중 스키마의 계정별 권한
+
+   아래는 설치 SQL을 모두 실행한 뒤의 권한입니다. 별도 표시가 없으면 두 DB에 공통입니다.
+   '조회·등록·수정·삭제'는 각각 SELECT, INSERT, UPDATE, DELETE를 의미합니다.
+   괄호 안에 컬럼이 있으면 해당 작업에 한해 그 컬럼만 허용합니다.
+
+   app_user
+     hr_data.users                   조회·등록, 아래 컬럼만 수정
+       role, active, external_id, updated_at, im_employed, im_generation, im_keys
+     hr_data.user_attributes         조회·등록·수정·삭제
+     hr_data.user_attribute_columns  조회·등록·삭제
+     hr_data.eai_settings            조회·수정
+     hr_data.im_settings             조회·수정
+     policy_data.attribute_mappings  조회·등록·수정·삭제
+     policy_data.row_permissions     조회
+     policy_data.row_edit_grants     조회
+     log_data.audit_log              조회·등록
+
+     MySQL
+       policy_data.policy_lock        조회·수정
+       policy_data.table_registry     조회, 수정(public_read, edit_mode)
+       policy_data.table_permissions  조회·등록·삭제, 수정(user_id)
+     PostgreSQL
+       policy_data.table_registry     조회·등록·수정·삭제
+       policy_data.table_permissions  조회·등록·수정·삭제
+       hr_data, policy_data, log_data의 설치 시점 시퀀스에 USAGE
+
+   crud_user
+     table_data 업무 테이블          조회·등록·수정·삭제
+     policy_data.import_requests     조회·등록
+     log_data.audit_log              등록
+     log_data.update_undo            조회·등록·수정·삭제
+     log_data.bulk_update_previews   조회·등록·수정·삭제
+     MySQL         policy_data.physical_id 실행
+     PostgreSQL    ddl_user가 생성하는 업무 시퀀스에 USAGE
+
+   query_user
+     table_data 업무 테이블          조회
+     MySQL         policy_data.physical_id 실행
+     PostgreSQL    해당 DB에서 default_transaction_read_only=on, search_path=pg_catalog
+     사용자, 권한, 이력 테이블에 대한 조회 권한은 부여하지 않습니다.
+
+   ddl_user
+     log_data.audit_log              등록
+     MySQL
+       table_data 전체                 SELECT, INSERT, CREATE, ALTER, DROP, TRIGGER, LOCK TABLES
+       policy_data.table_registry      조회·등록·수정·삭제
+       policy_data.row_edit_grants     조회·등록·삭제, 수정(key_name)
+       policy_data.attribute_mappings  조회·수정
+       log_data.update_undo            조회(table_id, row_stamp), 삭제
+       policy_data.physical_id, policy_data.has_foreign_keys 실행
+     PostgreSQL
+       table_data 및 직접 생성한 업무 테이블 소유
+       policy_data.table_registry      조회, 수정(metadata_version)
+       policy_data.attribute_mappings  조회, 수정(active, updated_at)
+       policy_data.row_edit_grants     조회·등록·삭제
+       policy_data.register_table, clear_row_grants, attach_row_grant_triggers 실행
+
+   권한 검토 시 유의 사항
+   - 감사 이력은 위 네 계정에 UPDATE, DELETE를 부여하지 않습니다. log_data 전체에 수정·삭제
+     권한을 부여하면 되돌리기 정보 외에 audit_log도 직접 수정·삭제할 수 있습니다.
+   - MySQL에서 table_data의 DROP은 업무 DB 자체에도 적용됩니다. TRIGGER는 행 권한 및
+     되돌리기 정보 정리, LOCK TABLES와 INSERT는 구조 변경 중 데이터 복사에 사용합니다.
+   - PostgreSQL은 접속 계정에 CONNECT를 부여하고 app_user는 네 스키마 모두,
+     crud_user와 ddl_user는 table_data, policy_data, log_data, query_user는 table_data를
+     사용합니다. 스키마 USAGE만으로 테이블 조회가 허용되지는 않습니다.
+     ddl_user가 table_data에 만드는 테이블과 시퀀스에는 ALTER DEFAULT PRIVILEGES를
+     적용합니다. 기존 테이블 및 다른 계정이 만든 테이블은 소유자와 권한을 별도로 확인합니다.
+
+5. MySQL 설치 및 운영 객체
+
+   설치
+     기본 문자 집합은 utf8mb4, 정렬 규칙은 utf8mb4_0900_bin입니다.
+     계정 예시의 접속 호스트는 '%'입니다. 실제 WAS 접속 대역과 TLS 정책을 확인해 주세요.
+     02 실행 계정이 아래 두 함수와 시스템 트리거의 DEFINER로 남습니다.
+     DEFINER 계정의 유지 여부, 메타데이터 조회 권한과 바이너리 로그 정책을 확인해 주세요.
+
+   함수 2개 (SQL SECURITY DEFINER, 메타데이터 조회)
+     policy_data.physical_id       information_schema.innodb_tables에서 물리 테이블 ID 확인
+     policy_data.has_foreign_keys  information_schema.key_column_usage에서 외래 키 연결 확인
+
+   시스템 트리거 6개
+     hr_data.users                  users_insert, users_update, users_delete
+     hr_data.user_attributes        user_attributes_insert, user_attributes_update, user_attributes_delete
+     사용자와 속성이 바뀔 때 policy_lock 행을 잠급니다. 메인 관리자 보호에도 사용합니다.
+
+   설치 중에만 사용하는 프로시저
+     업무 DB 이름에 밑줄이 있으면 03에서 install_business_grants를 생성합니다.
+     partial_revokes 설정에 따라 밑줄을 처리하며 SQL SECURITY INVOKER로 DBA가 호출합니다.
+     03에서 호출 후 삭제합니다. 설치 후 권한을 부여하는 appl_table_access는 생성하지 않습니다.
+
+   운영 중 생성하는 객체
+     지원되는 단일 PK 업무 테이블에는 AFTER DELETE 2개, AFTER UPDATE 2개를 부착합니다.
+     appl_delete_*와 appl_update_*는 행 권한과 되돌리기 정보를 정리합니다.
+     구조 변경 시 appl_work_* 작업 테이블을 사용합니다. DBA가 미리 생성할 필요는 없습니다.
+
+6. PostgreSQL 설치 및 운영 객체
+
+   설치
+     WAS 접속 역할 4개 외에 시스템 객체 소유자 migration_user(NOLOGIN)가 필요합니다.
+     다중 스키마용 02는 전용 빈 DB를 전제로 대상 DB와 public 스키마의 PUBLIC 권한을
+     회수합니다. 다른 서비스와 공유하는 DB에서는 이 작업의 영향을 먼저 검토해 주세요.
+     migration_user에 대상 DB의 CREATE와 ddl_user 역할을 부여합니다.
+     설치 세션은 SET LOCAL ROLE migration_user를 사용합니다. WAS 접속에는 사용하지 않습니다.
+     init_table_data는 table_data로 바꾸고 비워진 init_system_data는 삭제합니다.
+
+   함수 5개
+     hr_data.lock_policy                       사용자·속성 변경 시 정책 잠금
+     hr_data.protect_main_admin                메인 관리자 삭제 및 보호 해제 방지
+     policy_data.register_table                업무 테이블 소유자와 물리 ID 확인 후 등록
+     policy_data.clear_row_grants              삭제·PK 변경·초기화 시 해당 행 권한 정리
+     policy_data.attach_row_grant_triggers     업무 테이블에 행 권한 정리 트리거 연결
+     register_table과 clear_row_grants는 SECURITY DEFINER입니다.
+     소유자 권한으로 수행하는 등록·정리 범위와 PUBLIC 실행 권한 회수를 확인해 주세요.
+
+   시스템 트리거 3개
+     hr_data.users             account_policy, protect_main_admin
+     hr_data.user_attributes   attribute_policy
+
+   운영 중 생성하는 객체
+     행별 권한 설정 시 appl_row_grants_change와 appl_row_grants_reset을 연결합니다.
+     구조 변경 미리보기에는 preview_* 작업 테이블을 사용합니다.
+
+7. 초기 설정 데이터와 확인 기준
+
+   04-insert.sql은 최초 설치 시 빈 테이블에 한 번만 적용합니다.
+
+   테이블                              건수   초기값
+   hr_data.user_attribute_columns       3     (position, attribute_key) = (1, 사번), (2, 이름), (3, 팀)
+   hr_data.eai_settings                 1     id=1, revision=0, enabled=false, 나머지 NULL
+   hr_data.im_settings                  1     id=1, revision=0, 나머지 NULL
+   policy_data.policy_lock              1     id=1 (MySQL만 해당)
+
+   WAS 최초 기동 전 MySQL은 총 6행, PostgreSQL은 총 5행입니다. 그 외 테이블은 비어 있습니다.
+   웹 메인 관리자는 WAS 최초 기동 시 생성합니다. DBA가 users에 계정이나 암호를 넣지 않습니다.
+   EAI·IM을 사용하지 않아도 설정 행은 필요합니다. MySQL의 policy_lock 행도 필수입니다.
+   05-check.sql로 건수와 required_id_1=OK를 확인하고 사용자 속성의 순서와 값을 대조합니다.
+   05는 계정별 권한, 함수·트리거 동작과 실제 WAS 접속 여부까지 검사하지 않습니다.
+
+8. 스키마 한 개를 사용하는 경우
+
+   DB_SCHEMA에 지정한 전용 스키마 하나에 3항의 모든 테이블을 만듭니다.
+   PostgreSQL은 시스템 객체와 업무 테이블의 소유자를 분리합니다. 단일 구성에서는
+   DB와 public 스키마의 PUBLIC 권한을 일괄 회수하지 않습니다.
+
+   MySQL 단일 구성의 기본 ROLE 권한은 아래와 같습니다. 적용 범위는 스키마 전체입니다.
+     app_role     SELECT, INSERT, UPDATE, DELETE
+     crud_role    SELECT, INSERT, UPDATE, DELETE, EXECUTE
+     query_role   SELECT, EXECUTE
+     ddl_role     SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, TRIGGER, LOCK TABLES, EXECUTE
+
+   WAS는 업무 화면에서 시스템 테이블 접근을 차단합니다. DB에 직접 접속하면 query_role로
+   사용자와 감사 데이터를 읽을 수 있고 쓰기 권한이 있는 ROLE로 변경할 수 있습니다.
+   EXECUTE는 해당 스키마에 추가되는 다른 루틴에도 적용됩니다. 이 범위를 허용할 수 있는지
+   확인 부탁드립니다. DB에서도 접근을 분리해야 한다면 4개 스키마 구성을 권장합니다.
+
+9. 검토 자료 읽는 순서
+
+   01-accounts   신규 접속 계정과 설치 소유자
+   02-create     스키마, 테이블, 제약조건, 인덱스, 함수, 트리거와 설치 권한
+   03-grant      계정별 접근 권한, 기본 권한과 ROLE 설정
+   04-insert     최초 설정값 적재
+   05-check      테이블별 행 수와 필수 설정 행 조회
+
+   실제 설치에 사용할 DB와 스키마 구성으로 생성한 파일을 검토해 주세요.
+   기존 MySQL 계정을 사용하는 --existing-accounts 구성에서는 01과 03을 생성하지 않습니다.
+   02에는 최초 설치 과정에서 객체를 변경·이동하는
+   구문도 포함합니다. 함수와 트리거 본문의 INSERT는 초기 설정 데이터에 포함되지 않습니다.
+   검토 후 확정된 계정명, 스키마명, 테이블명과 접속 정책으로 설치 SQL을 다시 준비합니다.
+   실제 비밀번호, WAS 설정 파일, 암호화 키는 검토 자료에 포함하지 않습니다.

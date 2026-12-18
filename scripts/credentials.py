@@ -421,7 +421,22 @@ def default_names():
     return defaults
 
 
-def native_mapping(engine, mapping):
+def objects_by_dba(engine, mapping, seen):
+    value = mapping.pop('DB_OBJECTS_BY_DBA', 'false').lower()
+    if value not in ('true', 'false'):
+        raise ValueError('DB_OBJECTS_BY_DBA must be true or false')
+    if value == 'false':
+        return False
+    if engine != 'mysql' or not mapping.get('DB_SCHEMA'):
+        raise ValueError('DB_OBJECTS_BY_DBA requires MySQL Application and DB_SCHEMA')
+    if set(RUNTIME_USERS) <= seen and not seen & {'MIGRATION_USER', 'MIGRATION_PASSWORD', *ROLE_FIELDS}:
+        return True
+    if 'APP_USER' not in seen or seen & ({*LOGINS, *APPLICATION, *ROLE_FIELDS} - {'APP_USER', 'APP_PASSWORD'}):
+        raise ValueError('Specify all four WAS logins or only APP_USER for the original DBA configuration.')
+    return True
+
+
+def native_mapping(engine, mapping, dba=False):
     mapping = schema_mapping(engine, mapping)
     defaults = {k: v for k, v in default_names().items() if k not in LOGINS.values()}
     if mapping.keys() - defaults.keys():
@@ -437,6 +452,8 @@ def native_mapping(engine, mapping):
     if len({names[key].lower() for key in tables}) != len(tables):
         raise ValueError('Duplicate DB table mapping')
     settings = {'appl.db.existing': 'true', 'spring.flyway.enabled': 'false', 'appl.db.engine': engine}
+    if dba:
+        settings['appl.db.objects-by-dba'] = 'true'
     for key, value in sorted(mapping.items()):
         settings[f'appl.db.names[{key}]'] = value
     return ''.join(f'{key}={value}\n' for key, value in settings.items())
@@ -478,6 +495,19 @@ def native_values(text, engine, previous):
         else:
             mapping[key] = value.strip()
             sanitized.append(line)
+    dba = objects_by_dba(engine, mapping, seen)
+    if dba and not set(RUNTIME_USERS) <= seen:
+        if 'APP_PASSWORD' not in seen or not values.get('APP_PASSWORD'):
+            raise ValueError('Missing DB password for APP_USER')
+        # Keep the encrypted runtime format. Never carry a previous DDL or migration login over.
+        values = {key: val for key, val in values.items() if key in ('APP_USER', 'APP_PASSWORD', ENDPOINT)}
+        for key in RUNTIME_USERS:
+            values[key] = values['APP_USER']
+            values[key.replace('_USER', '_PASSWORD')] = values['APP_PASSWORD']
+    elif 'appl.db.objects-by-dba=true\n' in previous.get(NATIVE_SETTINGS, '') and not set(RUNTIME_USERS) <= seen:
+        raise ValueError('Check DB_OBJECTS_BY_DBA or specify all four WAS login names')
+    if dba and address.get('DB_NAME') not in ('', None, mapping['DB_SCHEMA']):
+        raise ValueError('Set DB_NAME to DB_SCHEMA or leave it empty')
     if not set(RUNTIME_USERS).issubset(values):
         raise ValueError('Missing DB account in db.properties')
     for group in runtime_groups(values).values():
@@ -494,7 +524,7 @@ def native_values(text, engine, previous):
         port = address.get('DB_PORT') or ('5432' if engine == 'postgres' else '3306')
         values[ENDPOINT] = jdbc_url(engine, address['DB_HOST'], port, address.get('DB_NAME', ''),
                                     options.get('DB_SSL_ENABLED', 'true') == 'true')
-    values[NATIVE_SETTINGS] = native_mapping(engine, mapping)
+    values[NATIVE_SETTINGS] = native_mapping(engine, mapping, dba)
     for key in POOL_FIELDS:
         if key in options:
             values[NATIVE_SETTINGS] += f'{key}={options[key]}\n'
@@ -661,6 +691,8 @@ def test_was_login(image, engine, project, username, password, endpoint=b''):
 
 
 def update_was_account(image, engine, account, current, project, test_only=False):
+    if 'appl.db.objects-by-dba=true\n' in current.get(NATIVE_SETTINGS, ''):
+        raise ValueError('DB_OBJECTS_BY_DBA 환경에서는 db.properties에서 접속 계정을 변경하세요.')
     if not sys.stdin.isatty():
         raise ValueError('Run update-was-account in an interactive terminal')
     user = account.upper() + '_USER'

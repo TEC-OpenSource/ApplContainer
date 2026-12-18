@@ -24,7 +24,7 @@ services:
       start_period: 10s
 
   application:
-    image: localhost/applcontainer:1.6.0
+    image: localhost/applcontainer:1.7.0
     build:
       context: .
       dockerfile: Containerfile

@@ -54,6 +54,8 @@
 
 스키마는 `용도_data`, DB 접속 계정은 `용도_user`로 구분함. 외부 DB에 설치할 때는 [DB 명명 규칙](docs/database/DB-NAMING.md)에 따라 회사에서 사용하는 이름을 지정할 수 있음
 
+Application 설치에서는 로그인·권한 관리, 업무 데이터 편집, SQL 조회, 테이블 관리에 사용할 DB 계정을 각각 지정함. 여러 용도에 같은 계정을 사용할 수 있음. [MySQL 기존 스키마와 계정 사용](docs/installation/MYSQL-DBA-OBJECTS.txt)
+
 ## 개발 환경
 
 * **Java** · Eclipse Temurin JDK 25.0.5.1+2 LTS

@@ -7,7 +7,7 @@ ApplContainer 최초 기동
    빈 디렉터리에 tar와 .tar.sha256을 두고 실제 파일명으로 아래 명령을 실행합니다.
    두 번의 체크섬 검사가 모두 성공한 뒤 설정을 수정합니다.
 
-   archive=applcontainer-1.6.0-linux-amd64.tar
+   archive=applcontainer-1.7.0-linux-amd64.tar
    sha256sum -c "$archive.sha256"
    tar -xf "$archive"
    cd applcontainer
@@ -42,6 +42,9 @@ ApplContainer 최초 기동
 
      PostgreSQL    python3 scripts/select-install.py postgres application
      MySQL         python3 scripts/select-install.py mysql application
+
+     MySQL에서 DBA가 준비한 단일 스키마와 계정을 그대로 사용해 처음 설치하는 경우에는
+     아래 A 대신 docs/installation/MYSQL-DBA-OBJECTS.txt를 따릅니다.
 
      Application은 WAS만 설치합니다. DB 서버가 이미 있어도 ApplContainer를 처음 설치한다면
      아래 A부터 진행합니다. 설치 방식을 선택하면 인증서 폴더 db/tls/가 생성됩니다.

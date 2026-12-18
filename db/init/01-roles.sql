@@ -64,6 +64,10 @@ GRANT USAGE ON SCHEMA init_table_data TO crud_user, query_user;
 ALTER DEFAULT PRIVILEGES FOR ROLE ddl_user IN SCHEMA init_table_data
     GRANT USAGE ON SEQUENCES TO crud_user;
 
+ALTER DEFAULT PRIVILEGES FOR ROLE ddl_user IN SCHEMA init_table_data
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO crud_user;
+ALTER DEFAULT PRIVILEGES FOR ROLE ddl_user IN SCHEMA init_table_data
+    GRANT SELECT ON TABLES TO query_user;
 ALTER ROLE query_user SET default_transaction_read_only = on;
 ALTER ROLE query_user SET search_path = pg_catalog;
 GRANT CREATE ON DATABASE :"db" TO migration_user;

@@ -9,8 +9,38 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 public final class Mysql extends SqlDialect {
+    private final boolean objectsByDba;
+    private final boolean managedIds;
+
     public Mysql(SchemaNames names) {
+        this(names, false, false);
+    }
+
+    Mysql(SchemaNames names, boolean objectsByDba, boolean managedIds) {
         super(names);
+        this.objectsByDba = objectsByDba;
+        this.managedIds = managedIds;
+    }
+
+    // The installed identifier function determines how registry IDs are verified.
+    // Never change an existing registry's ID scheme based on the selected logins.
+    static boolean hasManagedIds(Stores.Store ddl) {
+        var functions = ddl.sql().sql("""
+                        SELECT LOWER(routine_name) FROM information_schema.routines
+                        WHERE routine_schema=? AND routine_type='FUNCTION'
+                          AND routine_name IN ('physical_id','appl_managed_id')
+                        """).param(ddl.names().tables()).query(String.class).list();
+        if (functions.size() != 1)
+            throw new IllegalStateException("Check MySQL table identity function and DDL login EXECUTE privilege");
+        return functions.getFirst().equals("appl_managed_id");
+    }
+
+    public boolean managedIds() {
+        return managedIds;
+    }
+
+    public boolean objectsByDba() {
+        return objectsByDba;
     }
 
     public boolean mysql() {
@@ -87,7 +117,8 @@ public final class Mysql extends SqlDialect {
     }
 
     public long relation(Connection c, String name) throws SQLException {
-        try (var p = c.prepareStatement("SELECT COALESCE(" + names.qualified("policy_data","physical_id") + "(?),-1)")) {
+        String function = managedIds ? "appl_managed_id" : "physical_id";
+        try (var p = c.prepareStatement("SELECT COALESCE(" + names.qualified("policy_data", function) + "(?),-1)")) {
             p.setString(1, name);
             try (var r = p.executeQuery()) {
                 return r.next() ? r.getLong(1) : -1;
@@ -119,31 +150,18 @@ public final class Mysql extends SqlDialect {
         }
     }
 
-    // In a shared catalog the DDL login can manage only explicitly authorized business tables.
-    public void tableAccess(Connection c, String name, boolean release) throws SQLException {
-        if (!names.single()) return;
-        if (names.systemTable(name)) throw Problem.denied();
-        try (var p = c.prepareStatement("CALL " + table("appl_table_access") + "(?,?)")) {
-            p.setString(1, name);
-            p.setBoolean(2, release);
-            p.execute();
-        }
-    }
-
-    public void grant(Connection c, String name) throws SQLException {
-        try (var s = c.createStatement()) {
-            s.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON " + table(name) + " TO " + quote(names.physical("crud_user")));
-            s.execute("GRANT SELECT ON " + table(name) + " TO " + quote(names.physical("query_user")));
-        }
-    }
-
-    public void revoke(Connection c, String name) throws SQLException {
-        try (var statement = c.createStatement()) {
-            statement.execute(
-                    "REVOKE IF EXISTS SELECT, INSERT, UPDATE, DELETE ON "
-                            + table(name)
-                            + " FROM " + quote(names.physical("crud_user")));
-            statement.execute("REVOKE IF EXISTS SELECT ON " + table(name) + " FROM " + quote(names.physical("query_user")));
+    public void verifyAccess(Connection c, String name, Stores.Store crud, Stores.Store reader)
+            throws SQLException {
+        if (!names.businessTable(name)) throw Problem.denied();
+        // Probe the effective privileges of each login, including its default roles.
+        // Do not change active roles or evaluate grants using the DDL account.
+        for (var store : java.util.List.of(crud, reader)) {
+            Jdbc.connection(store.pool(), connection -> {
+                try (var statement = connection.createStatement()) {
+                    statement.executeQuery("SELECT * FROM " + table(name) + " LIMIT 0").close();
+                }
+                return null;
+            });
         }
     }
 
@@ -189,9 +207,69 @@ public final class Mysql extends SqlDialect {
         }
     }
 
+    public void createBusinessTable(Connection c, TableDefinition definition) throws SQLException {
+        if (objectsByDba) throw Problem.denied();
+        try (var s = c.createStatement()) {
+            if (!managedIds) {
+                s.execute(create(definition));
+                return;
+            }
+            // Publish the table only after its identity and cleanup hooks are complete.
+            String work = "appl_work_" + java.util.UUID.randomUUID().toString().replace("-", "");
+            s.execute(create(new TableDefinition(work, definition.columns(), definition.constraints())));
+            try {
+                prepareWorkTable(c, work, definition.name());
+                if (relation(c, work) < 0) throw Problem.conflict();
+                s.execute("RENAME TABLE " + table(work) + " TO " + table(definition.name()));
+            } catch (RuntimeException | SQLException failure) {
+                try {
+                    s.execute("DROP TABLE IF EXISTS " + table(work));
+                } catch (SQLException cleanup) {
+                    failure.addSuppressed(cleanup);
+                }
+                throw failure;
+            }
+        }
+    }
+
+    public void prepareWorkTable(Connection c, String physical, String registered) throws SQLException {
+        if (!managedIds || objectsByDba || !physical.startsWith("appl_work_")
+                || !names.businessTable(registered)) throw Problem.denied();
+        // Match appl_managed_id and the DBA installer, including for a changed primary key.
+        String token = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 13);
+        try (var p = c.prepareStatement("""
+                SELECT k.column_name, c.data_type, LEFT(SHA2(k.column_name,256),16)
+                FROM information_schema.key_column_usage k JOIN information_schema.columns c
+                  USING (table_schema,table_name,column_name)
+                WHERE k.table_schema=? AND BINARY k.table_name=BINARY ? AND k.constraint_name='PRIMARY'
+                """)) {
+            p.setString(1, schema());
+            p.setString(2, physical);
+            try (var rows = p.executeQuery()) {
+                if (rows.next()) {
+                    String key = rows.getString(1), type = rows.getString(2), hash = rows.getString(3);
+                    if (!rows.next()) {
+                        rowTriggers(c, physical, registered, key, type, hash + "_" + token);
+                        return;
+                    }
+                }
+            }
+        }
+        try (var s = c.createStatement()) {
+            s.execute("CREATE TRIGGER " + table("appl_read_" + token)
+                    + " AFTER UPDATE ON " + table(physical) + " FOR EACH ROW BEGIN END");
+        }
+    }
+
     public void rowTriggers(Connection c, String physical, String registered, TableInfo.Column pk)
             throws SQLException {
-        String key = quote(pk.name());
+        if (objectsByDba || managedIds) throw Problem.denied();
+        rowTriggers(c, physical, registered, pk.name(), pk.nativeType(), null);
+    }
+
+    private void rowTriggers(Connection c, String physical, String registered, String column,
+            String nativeType, String tag) throws SQLException {
+        String key = quote(column);
         String clear =
                 "DELETE FROM " + names.qualified("policy_data","row_edit_grants") + " WHERE table_id IN (SELECT id FROM"
                         + " " + names.qualified("policy_data","table_registry") + " WHERE table_name="
@@ -212,11 +290,16 @@ public final class Mysql extends SqlDialect {
                                         + clear
                                         + "; END IF; END"
                                 : clear;
-                attachTrigger(c, s, physical, event, prefix, body);
                 String invalidate = "DELETE FROM " + names.qualified("log_data","update_undo") + " WHERE table_id IN"
                         + " (SELECT id FROM " + names.qualified("policy_data","table_registry") + " WHERE table_name=" + literal(registered)
-                        + ") AND row_stamp=" + keyHash("OLD." + key, pk.nativeType());
-                attachTrigger(c, s, physical, event, prefix, invalidate);
+                        + ") AND row_stamp=" + keyHash("OLD." + key, nativeType);
+                if (tag == null) {
+                    attachTrigger(c, s, physical, event, prefix, body);
+                    attachTrigger(c, s, physical, event, prefix, invalidate);
+                } else {
+                    s.execute("CREATE TRIGGER " + table(prefix + tag) + " AFTER " + event + " ON "
+                            + table(physical) + " FOR EACH ROW BEGIN " + body + "; " + invalidate + "; END");
+                }
             }
         }
     }

@@ -34,6 +34,7 @@ ApplContainer 설치·인수 점검표
    [ ] WAS 접속 계정 네 개의 용도와 권한을 확인했습니다. 기본값은 app_user, crud_user, query_user, ddl_user입니다.
        FULL에서는 migration_user로 시스템 테이블을 설치합니다. Application에서는 WAS가 이 계정으로 접속하지 않습니다.
    [ ] 변경한 스키마·테이블 이름과 계정별 권한을 DBA와 대조했습니다.
+   [ ] MySQL 단일 구성은 계정에 직접 부여한 권한과 로그인 시 활성화되는 ROLE을 확인했습니다. DB 직접 접속은 WAS로 제한했습니다.
    [ ] 계정별 비밀 저장소 위치를 전달했습니다. 점검표에 비밀번호나 개인 키를 기록하지 않습니다.
    [ ] IM을 사용한다면 WAS에 IM_SETTINGS_KEY가 연결되어 있습니다.
 

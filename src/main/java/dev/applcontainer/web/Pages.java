@@ -1,6 +1,7 @@
 package dev.applcontainer.web;
 
 import dev.applcontainer.authorization.Access;
+import dev.applcontainer.database.Dialect;
 
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -11,9 +12,11 @@ import org.springframework.web.bind.annotation.GetMapping;
 @Controller
 public class Pages {
     private final Access access;
+    private final Dialect dialect;
 
-    public Pages(Access access) {
+    public Pages(Access access, Dialect dialect) {
         this.access = access;
+        this.dialect = dialect;
     }
 
     private void flash(HttpServletRequest request, Model model, String key) {
@@ -39,6 +42,7 @@ public class Pages {
         model.addAttribute("username", actor.name());
         model.addAttribute("admin", actor.admin());
         model.addAttribute("mainAdmin", actor.mainAdmin());
+        model.addAttribute("objectsByDba", dialect.objectsByDba());
         model.addAttribute(
                 "page",
                 switch (request.getServletPath()) {

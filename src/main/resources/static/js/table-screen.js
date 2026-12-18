@@ -174,7 +174,7 @@ async function selectTable(name) {
     selected = inventory.find(t => t.metadata.name === name);
     permissions = null;
     const listing = activeTab === 'inventory', altering = activeTab === 'alter';
-    byId('alter-panel').hidden = !altering || selected?.id == null;
+    if (byId('alter-panel')) byId('alter-panel').hidden = !altering || selected?.id == null;
     byId('permission-panel').hidden = byId('edit-permission-panel').hidden = true;
     byId('metadata-panel').hidden = !selected || !listing;
     byId('inventory').hidden = !inventory.length || !listing;
@@ -182,7 +182,9 @@ async function selectTable(name) {
     if (listing) renderInventory();
     if (!selected) {
         byId('table-summary').textContent = '';
-        if (activeTab !== 'ddl') showEmpty('업무 테이블이 없습니다.', '테이블 생성에서 CREATE TABLE 문을 실행하거나 외부에서 생성한 뒤 새로고침하세요.');
+        if (activeTab !== 'ddl') showEmpty('업무 테이블이 없습니다.', byId('ddl-panel')
+            ? '테이블 생성에서 CREATE TABLE 문을 실행하거나 외부에서 생성한 뒤 새로고침하세요.'
+            : 'DBA가 테이블과 트리거를 생성한 뒤 새로고침하세요.');
         return;
     }
     const meta = selected.metadata;

@@ -15,7 +15,7 @@ const operations = {
     REVOKE_ADMIN: '관리자 권한 해제', ACTIVATE_ACCOUNT: '계정 활성화', DEACTIVATE_ACCOUNT: '계정 비활성화'
 };
 const stages = {
-    ROW_LOCK: '행 잠금 획득', SQL_VALIDATION: 'SQL 문법 검사', METADATA: '테이블 구조 조회', TABLE_ACCESS: '테이블 접근 설정',
+    ROW_LOCK: '행 잠금 획득', SQL_VALIDATION: 'SQL 문법 검사', METADATA: '테이블 구조 조회', TABLE_ACCESS: 'DB 계정 권한 확인',
     REGISTRATION_LOCK: '등록 잠금 획득', REFERENCE_CHECK: '참조 관계 확인', ROW_TRIGGERS: '행 변경 추적 트리거 생성',
     GRANT: 'DB 권한 부여', REGISTRY_INSERT: '관리 대상 등록', AUDIT_INSERT: '감사 이력 저장',
     REGISTRATION_COMMIT: '등록 트랜잭션 확정', IM_CONNECT: '인사 DB 연결', IM_QUERY: '인사 DB 조회'

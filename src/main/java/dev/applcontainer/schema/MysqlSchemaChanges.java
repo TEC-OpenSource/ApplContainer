@@ -49,18 +49,13 @@ final class MysqlSchemaChanges {
                 var s = c.createStatement()) {
             var before = metadata.inspect(c, name);
             if (before.relation() != entry.relation()) throw Problem.conflict();
-            checkDependencies(c, name);
+            checkDependencies(c, before);
             s.execute("CREATE TABLE " + db.table(work) + " LIKE " + real);
             boolean swapped = false;
-            boolean originalAccess = false;
             boolean committed = false;
             try {
-                db.tableAccess(c, work, false);
-                if (apply) {
-                    db.tableAccess(c, original, false);
-                    originalAccess = true;
-                }
                 s.execute("ALTER TABLE " + db.table(work) + " " + clause(c, before, change));
+                if (db.managedIds()) db.prepareWorkTable(c, work, name);
                 var shape = metadata.inspect(c, work);
                 var after =
                         new TableInfo(
@@ -85,7 +80,7 @@ final class MysqlSchemaChanges {
                                 .param(entry.id())
                                 .query()
                                 .listOfRows();
-                if (apply && shape.primary().size() == 1)
+                if (apply && !db.managedIds() && shape.primary().size() == 1)
                     db.rowTriggers(c, work, name, shape.primary().getFirst());
                 long next = nextIdentity(c, name);
                 if (next > 0 && after.columns().stream().anyMatch(TableInfo.Column::autoIncrement))
@@ -215,8 +210,6 @@ final class MysqlSchemaChanges {
                                     + real);
                 }
                 if (!committed) s.execute("DROP TABLE IF EXISTS " + db.table(work));
-                db.tableAccess(c, work, true);
-                if (originalAccess) db.tableAccess(c, original, true);
             }
         } catch (SQLException ex) {
             throw new org.springframework.jdbc.UncategorizedSQLException(
@@ -270,8 +263,23 @@ final class MysqlSchemaChanges {
                 != count) throw Problem.conflict();
     }
 
-    private void checkDependencies(Connection c, String name) throws SQLException {
+    private void checkDependencies(Connection c, TableInfo before) throws SQLException {
+        String name = before.name();
         db.checkRowReferences(c, name);
+        if (db.managedIds()) {
+            // The checked relation already proves the exact PK-tagged trigger pair (or read marker).
+            // Refuse to swap a table with any additional triggers, regardless of their definer.
+            try (var p = c.prepareStatement("SELECT COUNT(*) FROM information_schema.triggers"
+                    + " WHERE event_object_schema=? AND BINARY event_object_table=BINARY ?")) {
+                p.setString(1, db.schema());
+                p.setString(2, name);
+                try (var r = p.executeQuery()) {
+                    if (!r.next() || r.getInt(1) != (before.primary().size() == 1 ? 2 : 1))
+                        throw Problem.invalid("외부 트리거가 있는 테이블은 DBA가 구조를 변경해야 합니다.");
+                }
+            }
+            return;
+        }
         try (var p =
                 c.prepareStatement(
                         """

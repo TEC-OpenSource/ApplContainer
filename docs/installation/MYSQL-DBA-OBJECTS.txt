@@ -1,0 +1,142 @@
+Application | MySQL 기존 스키마와 접속 계정 사용
+
+DBA가 단일 스키마와 접속 계정을 준비한 경우의 설치 방법입니다.
+이미 ApplContainer를 설치했다면 1번과 5번만 확인합니다. 최초 설치 SQL은 다시 실행하지 않습니다.
+
+1. db.properties의 계정 설정
+
+   네 항목은 WAS의 연결 용도입니다. 등호 오른쪽에는 실제 로그인 계정명을 입력합니다.
+   아래는 두 계정을 사용하는 예시입니다. 실제 파일은 example/mysql-dba/db.properties.example에 있습니다.
+
+     APP_USER=orchard_app
+     CRUD_USER=orchard_owner
+     QUERY_USER=orchard_app
+     DDL_USER=orchard_owner
+
+   APP은 로그인과 사용자·권한 관리, CRUD는 업무 데이터 조회와 변경에 사용합니다.
+   QUERY는 SQL Query에서, DDL은 업무 테이블을 생성·등록하거나 구조를 변경할 때 사용합니다.
+
+   항목별로 다른 계정을 지정하거나 여러 항목에 같은 계정을 쓸 수 있습니다.
+   예를 들어 APP_USER와 QUERY_USER에도 orchard_owner를 지정할 수 있습니다.
+   소유자 계정으로 WAS에서 접속해도 되는지는 먼저 DBA와 확인합니다.
+
+   권한은 계정에 직접 부여하거나 로그인할 때 활성화되는 ROLE로 부여합니다.
+   db.properties에는 ROLE 이름을 입력하지 않습니다. WAS는 SET ROLE이나 GRANT를 실행하지 않습니다.
+   각 계정으로 새로 접속해 확인합니다.
+
+     SELECT CURRENT_USER(), CURRENT_ROLE();
+     SHOW GRANTS;
+
+   CURRENT_ROLE()이 NONE이어도 계정이 필요한 권한을 직접 가지고 있으면 사용할 수 있습니다.
+   다음은 단일 스키마에서 용도별로 사용할 수 있는 권한 구성 예시입니다.
+
+     APP      SELECT, INSERT, UPDATE, DELETE
+     CRUD     SELECT, INSERT, UPDATE, DELETE, EXECUTE
+     QUERY    SELECT, EXECUTE
+     DDL      SELECT, INSERT, UPDATE, DELETE, EXECUTE, CREATE, ALTER, DROP, TRIGGER, LOCK TABLES
+
+   같은 계정에 여러 용도를 지정하면 해당 작업에 필요한 권한을 모두 확인합니다.
+   구조 변경 시 임시 작업 테이블을 만들고 데이터를 복사한 뒤 이름을 바꿔 교체합니다.
+   DDL 계정은 작업 테이블과 트리거를 만들고 정리할 수 있어야 합니다.
+   SQL Query는 계정에 쓰기 권한이 있어도 읽기 전용 연결과 트랜잭션으로 SELECT만 실행합니다.
+   DB에 직접 접속하면 WAS의 접근 검사가 적용되지 않습니다. 특히 단일 스키마 권한은 사용자와 감사
+   데이터에도 적용되므로 접속 경로를 제한하고 가능하면 용도별로 권한을 분리합니다.
+
+2. WAS 담당자 | 최초 설치 파일 준비
+
+   Application 설치 방식을 선택하고 새로 생성한 db.properties에만 예시를 적용합니다.
+   이미 입력한 연결 정보와 @vault 참조가 있는 파일은 덮어쓰지 않습니다.
+
+     python3 scripts/select-install.py mysql application
+     cp example/mysql-dba/db.properties.example db.properties
+
+   DB_HOST, DB_PORT, DB_SCHEMA, 네 로그인 계정과 시스템 테이블 이름을 실제 값으로 변경합니다.
+   DB_NAME은 DB_SCHEMA와 같은 값으로 설정하거나 비워 둡니다. 기본 TLS 설정은 서버 인증서를
+   검증합니다. 인증서 준비는 docs/database/DB-TLS.txt를 참고하세요.
+   비밀번호는 기동 전에 입력합니다. 아래 명령으로 DBA 전달 파일을 만듭니다.
+
+     python3 scripts/configure-db.py --existing-accounts
+
+   --existing-accounts는 최초 설치 SQL에서 스키마·계정 생성과 권한 설정을 생략합니다.
+   웹에서 테이블을 생성하고 변경하는 기능은 그대로 사용할 수 있습니다.
+   db/dba/ 폴더만 DBA에게 전달합니다. db.properties와 암호화 키는 전달하지 않습니다.
+
+3. DBA | 최초 시스템 객체 및 데이터
+
+   이미 준비된 스키마에서 작업합니다. 계정, ROLE, 권한과 스키마를 변경하는 SQL은 없습니다.
+   DELIMITER를 처리하는 클라이언트를 사용합니다. 오류가 발생하면 중단하고 적용 범위를 확인합니다.
+
+   02-create.sql   객체 소유자로 시스템 테이블 15개, 관리 함수 2개, 사용자·속성 보호 트리거
+                   6개와 제약조건, 인덱스를 만듭니다.
+   04-insert.sql   객체 소유자로 사번·이름·팀 3행과 eai_settings, im_settings, policy_lock의
+                   id=1을 각각 1행씩 넣습니다. users는 비워 둡니다.
+   05-check.sql    EXECUTE 권한이 있는 계정으로 필수 행이 OK인지 확인합니다.
+                   active_roles는 참고용입니다. routine_check는 없는 테이블로 호출하므로 NULL이 정상입니다.
+
+   appl_managed_id는 대상 스키마의 PK와 등록용 트리거를 확인합니다.
+   has_foreign_keys는 해당 테이블의 외래 키 연결을 확인합니다.
+   두 함수는 SQL SECURITY DEFINER로 메타데이터만 조회합니다. 권한을 변경하는 프로시저와
+   서버 전체 PROCESS 권한은 사용하지 않습니다. 소유자 계정은 설치 후에도 유지합니다.
+   바이너리 로그를 사용하는 서버라면 DBA가 함수·트리거 생성 정책을 먼저 확인합니다.
+   테스트 서버는 log_bin_trust_function_creators=ON이었습니다. 설치 SQL은 서버 설정을 바꾸지 않습니다.
+
+4. 업무 테이블 추가와 구조 변경
+
+   웹에서 생성하는 경우
+
+   DB_OBJECTS_BY_DBA=false 또는 항목 생략 시 웹 관리자가 Table Management에서 테이블을
+   생성하고 구조를 변경할 수 있습니다. 등록용 트리거는 자동으로 생성합니다.
+   테이블 구조 변경에서 ALTER TABLE을 입력한 뒤 미리보기에서 변경 내용과 초기화 여부를 확인합니다.
+   외래 키나 별도의 업무 트리거가 있는 테이블은 웹에서 교체할 수 없습니다.
+
+   DB에서 직접 생성하는 경우
+
+   아래 트리거 설치 절차는 3번의 appl_managed_id를 사용하는 DB에만 적용합니다.
+   기존 physical_id 설치는 원래 등록 절차를 사용합니다. 식별 함수를 바꾸거나 추가하지 않습니다.
+
+   ① DBA가 같은 스키마에 업무 테이블을 생성합니다. 외래 키가 연결된 업무 테이블은 제외합니다.
+   ② WAS 담당자가 실제 테이블명과 단일 PK 컬럼명의 대소문자를 맞춰 트리거 SQL을 만듭니다.
+      예를 들어 test_groups의 기본 키가 group_code라면 아래와 같습니다.
+
+        python3 scripts/configure-db.py --existing-accounts --business-table test_groups --primary-key group_code
+
+      db/dba-test_groups/triggers.sql만 DBA에게 전달합니다. PK가 없거나 복합 PK라면
+      --primary-key를 생략합니다. 이 경우 조회 전용입니다.
+   ③ DBA가 객체 소유자로 triggers.sql을 한 번 실행합니다. 마지막 조회 결과에서 relation_id가
+      NULL이면 PK 이름, 단일 PK 여부와 트리거 구성을 확인합니다.
+      단일 PK는 AFTER UPDATE, AFTER DELETE 두 개가 행 권한과 되돌리기 정보를 정리합니다.
+      조회 전용은 테이블 교체를 구분하는 AFTER UPDATE 트리거 한 개를 사용합니다.
+   ④ 웹 관리자가 Table Management에서 새로고침하고 테이블을 선택한 뒤 관리 대상 등록을 누릅니다.
+      이후 조회·수정 권한을 설정합니다. 필요한 트리거가 없으면 목록에 표시되지 않습니다.
+
+   DBA가 DB에서 직접 테이블을 교체하거나 구조를 바꿀 때는 WAS를 중지합니다.
+   기존 업무 테이블에 연결된 appl_update_*, appl_delete_* 또는 appl_read_* 트리거를 확인하고
+   해당 테이블의 기존 등록용 트리거만 정리합니다. 기존 파일을 재사용하지 않고 새 경로로 발급합니다.
+
+     python3 scripts/configure-db.py --existing-accounts --business-table test_groups --primary-key group_code --output db/dba-test_groups-v2
+
+   DBA가 새 SQL을 적용하고 WAS를 기동합니다. 식별자가 바뀐 테이블을 다시 등록하면
+   기존 등록에 연결된 권한과 되돌리기 정보가 삭제될 수 있습니다. 변경 전에 권한을 확인하고
+   재등록 후 다시 설정합니다. TRUNCATE나 트리거를 우회하는 데이터 교체에도 같은 절차를 적용합니다.
+
+5. WAS 담당자 | 기동 및 기존 설정 변경
+
+   기존 설치는 변경한 WAS와 운영 스크립트를 적용한 뒤 기존 db.properties를 편집합니다.
+   계정만 변경할 때는 접속 주소, 스키마, 테이블 이름과 변경하지 않을 항목의 @vault를 유지합니다.
+   APP_USER만 있던 설정에서 웹으로 테이블을 관리하려면 DB_OBJECTS_BY_DBA=false로 바꾸고
+   CRUD_USER, QUERY_USER, DDL_USER와 각 비밀번호 항목을 추가합니다.
+
+   각 계정의 비밀번호를 해당 용도의 *_PASSWORD에 입력합니다. 같은 계정을 여러 곳에 지정하면
+   한 곳만 입력하고 같은 계정의 다른 비밀번호는 비워도 됩니다. 예시에서는 APP_PASSWORD와
+   CRUD_PASSWORD를 입력하고 QUERY_PASSWORD와 DDL_PASSWORD는 비워 둡니다.
+
+   기존 WAS가 실행 중이면 먼저 sh scripts/stop.sh로 중지합니다.
+
+     sh scripts/start.sh
+
+   users가 비어 있으면 웹 메인 관리자 비밀번호를 입력합니다. 저장한 접속 정보는 @vault로 표시됩니다.
+   Table Management에서 테이블 생성과 구조 변경 메뉴를 확인합니다.
+
+   DBA만 업무 테이블을 생성하고 변경하려면 DB_OBJECTS_BY_DBA=true를 지정합니다.
+   이 경우 웹에서는 등록, 권한 설정과 데이터 작업을 할 수 있습니다. 기존 APP_USER 단독 설정도
+   이 경우에만 유지됩니다. 계정명이나 ROLE 유무로 메뉴가 바뀌지 않습니다.

@@ -13,6 +13,10 @@ public interface Dialect {
         return false;
     }
 
+    default boolean objectsByDba() {
+        return false;
+    }
+
     default String exact(String column) {
         return column + " COLLATE \"C\" = ?";
     }
@@ -54,5 +58,5 @@ public interface Dialect {
 
     long register(Connection connection, String name, long relation) throws SQLException;
 
-    void grant(Connection connection, String name) throws SQLException;
+    void verifyAccess(Connection connection, String name, Stores.Store crud, Stores.Store reader) throws SQLException;
 }

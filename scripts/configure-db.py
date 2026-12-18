@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Prepare application configuration, DBA bootstrap and Flyway SQL for a fresh installation."""
 import argparse
+import hashlib
 import re
+import secrets
 import tempfile
 from pathlib import Path
 
 from credentials import (ACCOUNT_USES, APPLICATION, CONNECTION_OPTIONS, ENDPOINT_FIELDS, LOGINS, RUNTIME_USERS,
-                         SCHEMAS, connection_option, default_names, images, native_mapping, read_vault, schema_mapping)
+                         SCHEMAS, connection_option, default_names, images, native_mapping, objects_by_dba,
+                         read_vault, schema_mapping)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,10 +23,10 @@ RESERVED = {'public', 'init_system_data', 'init_table_data', 'mysql', 'sys', 'in
             'performance_schema', 'table_backups', 'table_backup_rows', 'root', 'postgres', 'app_backup', 'pg_catalog'}
 
 
-def native_names(engine, path):
+def native_names(engine, path, existing_accounts=False):
     # Read only names and connection options. Passwords never enter the SQL generator.
     supplied, seen, options = {}, set(), {}
-    vault = None
+    encrypted = {}
     for number, line in enumerate(path.read_text(encoding='utf8').splitlines(), 1):
         if not line.strip() or line.lstrip().startswith('#'):
             continue
@@ -39,24 +42,36 @@ def native_names(engine, path):
             continue
         if key in LOGINS or key in ('CRUD_ROLE', 'QUERY_ROLE'):
             if value == '@vault':
-                if path.resolve() != (ROOT / 'db.properties').resolve():
-                    raise ValueError('Use the original WAS directory for @vault references')
-                if vault is None:
-                    vault = read_vault(images(['application'], engine), 'application')
-                value = vault.get(key, '')
+                encrypted[LOGINS.get(key, key)] = key
             key = LOGINS.get(key, key)
         else:
             value = value.strip()
         if key in supplied:
             raise ValueError('Duplicate DB name at line ' + str(number))
         supplied[key] = value
+    dba = objects_by_dba(engine, supplied, seen)
+    if existing_accounts:
+        if engine != 'mysql' or not supplied.get('DB_SCHEMA'):
+            raise ValueError('--existing-accounts requires MySQL Application and DB_SCHEMA')
+        if not dba and not set(RUNTIME_USERS) <= seen:
+            raise ValueError('Specify all four WAS login names')
+    if dba or existing_accounts:
+        # Owner SQL contains no accounts. Preparing triggers must not require the WAS key.
+        for key in RUNTIME_USERS:
+            supplied.pop(LOGINS[key], None)
+    elif encrypted:
+        if path.resolve() != (ROOT / 'db.properties').resolve():
+            raise ValueError('Use the original WAS directory for @vault references')
+        vault = read_vault(images(['application'], engine), 'application')
+        for key, login in encrypted.items():
+            supplied[key] = vault.get(login, '')
     for login in ('CRUD_USER', 'QUERY_USER'):
         role = supplied.pop(login.replace('_USER', '_ROLE'), None)
         if role is not None and role != supplied.get(LOGINS[login], LOGINS[login]):
             raise ValueError('Use matching login and grant targets for a new native installation')
-    if seen.intersection(RUNTIME_USERS) and set(RUNTIME_USERS) - seen:
+    if not dba and seen.intersection(RUNTIME_USERS) and set(RUNTIME_USERS) - seen:
         raise ValueError('Specify all four WAS login names')
-    return supplied, options.get('DB_SSL_ENABLED', 'true') == 'true'
+    return supplied, options.get('DB_SSL_ENABLED', 'true') == 'true', dba
 
 
 def single_schema(names):
@@ -78,56 +93,62 @@ GRANT USAGE, CREATE ON SCHEMA "@schema@" TO migration_user, ddl_user;
 GRANT USAGE ON SCHEMA "@schema@" TO app_user, crud_user, query_user;
 ALTER DEFAULT PRIVILEGES FOR ROLE ddl_user IN SCHEMA "@schema@"
     GRANT USAGE ON SEQUENCES TO crud_user;
+ALTER DEFAULT PRIVILEGES FOR ROLE ddl_user IN SCHEMA "@schema@"
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO crud_user;
+ALTER DEFAULT PRIVILEGES FOR ROLE ddl_user IN SCHEMA "@schema@"
+    GRANT SELECT ON TABLES TO query_user;
 ALTER ROLE query_user SET default_transaction_read_only = on;
 ALTER ROLE query_user SET search_path = pg_catalog;""").replace('@schema@', schema)
 
 
-def mysql_shared_parts(names, render, flyway=False):
-    # Never give the DDL login schema-wide access to user or audit data.
+# MySQL roles are set by the DBA at install time. The four WAS logins do not
+# create or switch roles, and never receive GRANT OPTION.
+MYSQL_ROLES = {
+    'app_user': ('app_role', 'SELECT,INSERT,UPDATE,DELETE'),
+    'crud_user': ('crud_role', 'SELECT,INSERT,UPDATE,DELETE,EXECUTE'),
+    'query_user': ('query_role', 'SELECT,EXECUTE'),
+    'ddl_user': ('ddl_role', 'SELECT,INSERT,UPDATE,DELETE,CREATE,ALTER,DROP,TRIGGER,LOCK TABLES,EXECUTE'),
+}
+
+
+def mysql_shared_grants(names, render, flyway=False):
     schema = names['table_data']
-    ddl = render('ddl_user')
-    blocked = ', '.join("'" + value.lower() + "'" for key, value in sorted(names.items())
-                        if key not in ROLES and key not in SCHEMAS)
-    permissions = 'CREATE,ALTER,DROP,INDEX,TRIGGER,SELECT,INSERT,UPDATE,DELETE'
-    target = ddl.replace("'", "''")
-    grant = f'GRANT LOCK TABLES,CREATE ON `{schema}`.* TO {ddl};'
+    if {names[key].lower() for key in ROLES} & {role for role, _ in MYSQL_ROLES.values()}:
+        raise ValueError('MySQL login and ROLE names must be distinct')
+    memberships = {}
+    grants = []
+    for account, (role, privileges) in MYSQL_ROLES.items():
+        principal = f"'{role}'@'%'"
+        memberships.setdefault(render(account), []).append(principal)
+        grants.append(f'GRANT {privileges} ON `{schema}`.* TO {principal};')
     if flyway:
-        grant += f" GRANT ALL ON `{schema}`.* TO {render('migration_user')} WITH GRANT OPTION;"
+        grants.append(f"GRANT SELECT,INSERT,UPDATE,DELETE,CREATE,ALTER,DROP,INDEX,TRIGGER,REFERENCES "
+                      f"ON `{schema}`.* TO {render('migration_user')};")
     if '_' in schema:
-        escaped = grant.replace(schema + '`.*', schema.replace('_', r'\_') + '`.*')
-        grant = f"""DELIMITER //
-CREATE PROCEDURE `{schema}`.install_business_grants() SQL SECURITY INVOKER
-BEGIN
-    IF @@GLOBAL.partial_revokes THEN {grant}
-    ELSE {escaped}
-    END IF;
-END//
-DELIMITER ;
-CALL `{schema}`.install_business_grants();
-DROP PROCEDURE `{schema}`.install_business_grants;"""
-    procedure = f"""DELIMITER //
-CREATE PROCEDURE `{schema}`.appl_table_access(IN t varchar(64), IN remove_grant boolean)
-SQL SECURITY DEFINER
-BEGIN
-    IF t IS NULL OR NOT REGEXP_LIKE(t, '^[A-Za-z_][A-Za-z0-9_]*$', 'c')
-        OR LOWER(t) IN ({blocked}) THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid business table';
-    END IF;
-    IF remove_grant THEN
-        SET @appl_access = CONCAT('REVOKE {permissions},GRANT OPTION ON `{schema}`.`', t, '` FROM {target}');
-    ELSE
-        SET @appl_access = CONCAT('GRANT {permissions} ON `{schema}`.`', t, '` TO {target} WITH GRANT OPTION');
-    END IF;
-    PREPARE appl_grant FROM @appl_access;
-    EXECUTE appl_grant;
-    DEALLOCATE PREPARE appl_grant;
-END//
-DELIMITER ;"""
-    return grant, procedure, f"GRANT EXECUTE ON PROCEDURE `{schema}`.appl_table_access TO {ddl};"
+        escaped = schema.replace('_', r'\_')
+        lines = ['DELIMITER //', f'CREATE PROCEDURE `{schema}`.install_business_grants() SQL SECURITY INVOKER',
+                 'BEGIN', '  IF @@GLOBAL.partial_revokes THEN']
+        lines.extend('    ' + line for line in grants)
+        lines.append('  ELSE')
+        lines.extend('    ' + line.replace(f'`{schema}`.*', f'`{escaped}`.*') for line in grants)
+        lines.extend(['  END IF;', 'END//', 'DELIMITER ;', f'CALL `{schema}`.install_business_grants();',
+                      f'DROP PROCEDURE `{schema}`.install_business_grants;'])
+    else:
+        lines = grants
+    # Never reuse a server-wide role silently. Existing sites review the names with their DBA.
+    lines.insert(0, 'CREATE ROLE ' + ', '.join(f"'{r}'@'%'" for r, _ in MYSQL_ROLES.values()) + ';')
+    lines.insert(0, '-- 기존 ROLE을 사용하는 경우 아래 이름과 기본 ROLE 목록을 DBA가 먼저 확인하세요.')
+    for account, roles in memberships.items():
+        group = ', '.join(roles)
+        lines.extend([f'GRANT {group} TO {account};', f'SET DEFAULT ROLE {group} TO {account};'])
+    return '\n'.join(lines)
 
 
 def migration_sql(src, engine, names, render):
     text = src.read_text(encoding='utf8')
+    if engine == 'mysql' and single_schema(names):
+        # The DBA has already installed the schema roles, including for future tables.
+        text = re.sub(r'^GRANT [^;]+;[ \t]*$', '', text, flags=re.MULTILINE)
     if engine == 'postgres' and single_schema(names):
         if src.name.startswith('V3__'):
             # Install directly into the final namespace instead of moving the V1 objects.
@@ -190,6 +211,10 @@ def native_guide(engine, names):
     lines.append('')
     for key in RUNTIME_USERS:
         lines.append(f'   {key}={names[LOGINS[key]]}    {ACCOUNT_USES[key]}')
+    if engine == 'mysql' and single_schema(names):
+        lines.extend(['', '   단일 스키마 | 기본 ROLE 예시 (DBA가 실제 ROLE 이름과 호스트를 확인합니다.)'])
+        for account, (role, privileges) in MYSQL_ROLES.items():
+            lines.append(f'   {names[account]} ← {role}    {privileges}')
     if engine == 'postgres':
         lines.append(f"   설치 객체 소유자    {names['migration_user']} (NOLOGIN)")
     lines.extend(['', '   필수 초기 행 확인 대상 (id=1)'])
@@ -255,7 +280,87 @@ def native_parts(src, engine, names, render):
     return resolve(objects), resolve('\n'.join(grants)), resolve('\n'.join(seeds))
 
 
-def native_sql(engine, names, inputs, render, bootstrap, ssl_enabled):
+def managed_id_function(schema):
+    # The schema owner can see its triggers without the global PROCESS privilege.
+    # The pair must match the table's current single PK and installation token.
+    return f"""DELIMITER //
+CREATE FUNCTION `{schema}`.appl_managed_id(t varchar(64)) RETURNS bigint
+ READS SQL DATA SQL SECURITY DEFINER
+BEGIN
+    DECLARE keys_found int;
+    DECLARE key_tag varchar(16);
+    DECLARE token varchar(13);
+    DECLARE installed decimal(20,2);
+    SELECT COUNT(*), LEFT(SHA2(MAX(column_name),256),16) INTO keys_found, key_tag
+      FROM information_schema.key_column_usage
+     WHERE table_schema='{schema}' AND BINARY table_name=BINARY t AND constraint_name='PRIMARY';
+    IF keys_found=1 THEN
+        SELECT IF(COUNT(*)=2 AND COUNT(DISTINCT event_manipulation)=2
+                  AND COUNT(DISTINCT RIGHT(trigger_name,13))=1, MAX(RIGHT(trigger_name,13)), NULL),
+               MAX(UNIX_TIMESTAMP(created))
+          INTO token, installed FROM information_schema.triggers
+         WHERE trigger_schema='{schema}' AND BINARY event_object_table=BINARY t AND action_timing='AFTER'
+           AND event_manipulation IN ('DELETE','UPDATE')
+           AND REGEXP_LIKE(trigger_name, CONCAT('^appl_',LOWER(event_manipulation),'_',key_tag,'_[0-9a-f]{{13}}$'),'c');
+    ELSE
+        SELECT IF(COUNT(*)=1, MAX(RIGHT(trigger_name,13)), NULL), MAX(UNIX_TIMESTAMP(created))
+          INTO token, installed FROM information_schema.triggers
+         WHERE trigger_schema='{schema}' AND BINARY event_object_table=BINARY t
+           AND event_manipulation='UPDATE' AND action_timing='AFTER'
+           AND REGEXP_LIKE(trigger_name,'^appl_read_[0-9a-f]{{13}}$','c');
+    END IF;
+    RETURN CAST(CONV(LEFT(SHA2(CONCAT(token,':',installed),256),13),16,10) AS UNSIGNED);
+END//
+DELIMITER ;"""
+
+
+def business_sql(names, table, key):
+    reserved = {v.lower() for k, v in names.items() if k not in ROLES and k not in SCHEMAS}
+    if any(not re.fullmatch('[A-Za-z_][A-Za-z_0-9]{0,63}', v) for v in (table, key) if v is not None):
+        raise ValueError('Check table and primary key identifiers')
+    if table.lower() in reserved or table.lower().startswith(('appl_work_', 'appl_saved_')):
+        raise ValueError('Expected a business table')
+    schema = names['table_data']
+    target = f'`{schema}`.`{table}`'
+    # Never reuse a token after dropping or replacing a table.
+    token = secrets.token_hex(7)[:13]
+    start = f"""-- 객체 소유자가 {target} 생성 후 한 번 실행합니다. 재생성한 테이블에는 새 SQL을 발급합니다.
+-- 마지막 결과의 relation_id가 NULL이면 등록하지 말고 PK와 트리거를 확인하세요.
+DELIMITER //
+"""
+    end = f"""DELIMITER ;
+SELECT `{schema}`.appl_managed_id('{table}') AS relation_id;
+"""
+    if key is None:
+        # A marker tied to the table lifetime for tables without a single PK.
+        return start + f"""CREATE TRIGGER `{schema}`.appl_read_{token} AFTER UPDATE ON {target}
+FOR EACH ROW BEGIN END//
+""" + end
+    tag = hashlib.sha256(key.encode()).hexdigest()[:16] + '_' + token
+    lookup = f"SELECT id FROM `{schema}`.`{names['table_registry']}` WHERE table_name='{table}'"
+    clear = f"""DELETE FROM `{schema}`.`{names['row_edit_grants']}`
+        WHERE table_id IN ({lookup}) AND db_key=CAST(OLD.`{key}` AS BINARY);"""
+    for event in ('DELETE', 'UPDATE'):
+        cleanup = clear if event == 'DELETE' else f"""IF NOT (BINARY OLD.`{key}` <=> BINARY NEW.`{key}`) THEN
+        {clear}
+    END IF;"""
+        start += f"""CREATE TRIGGER `{schema}`.appl_{event.lower()}_{tag} AFTER {event} ON {target}
+FOR EACH ROW
+BEGIN
+    {cleanup}
+    DELETE FROM `{schema}`.`{names['update_undo']}`
+     WHERE table_id IN ({lookup})
+       AND row_stamp=IF((SELECT data_type FROM information_schema.columns
+                          WHERE table_schema='{schema}' AND BINARY table_name=BINARY '{table}'
+                            AND column_name='{key}')='timestamp',
+                        SHA2(CAST(UNIX_TIMESTAMP(OLD.`{key}`) AS BINARY),256),
+                        SHA2(CAST(OLD.`{key}` AS BINARY),256));
+END//
+"""
+    return start + end
+
+
+def native_sql(engine, names, inputs, render, bootstrap, ssl_enabled, dba=False):
     # The selected DBA runs the migrations directly. No Flyway login or history is required.
     pg = engine == 'postgres'
     logins = [render(LOGINS[key]) for key in RUNTIME_USERS]
@@ -336,28 +441,31 @@ def native_sql(engine, names, inputs, render, bootstrap, ssl_enabled):
             phase.append('SET NAMES utf8mb4;')
         seed.extend(['-- policy_lock의 id=1은 로그인 직후 권한 검증에도 필요합니다.', 'START TRANSACTION;'])
         install.append('-- 설치 계정이 관리 함수와 트리거의 DEFINER가 됩니다.')
-        if single_schema(names):
+        schema = names['table_data']
+        if dba:
+            install.append(managed_id_function(schema))
+        elif single_schema(names):
             install.append(f'CREATE DATABASE IF NOT EXISTS `{names["table_data"]}` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;')
         else:
             for key in ('policy_data', 'table_data', 'hr_data', 'log_data'):
                 install.append(f'CREATE DATABASE `{names[key]}` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;')
         grants = bootstrap.split("docker_process_sql <<'SQL'\n", 1)[1].split('\nSQL\n', 1)[0]
         # Database-level GRANT treats underscores as wildcards unless partial_revokes is enabled.
-        schema = names['table_data']
         # Do not inherit grants for the migration account in a direct DBA installation.
         grants = '\n'.join(line for line in grants.splitlines() if not line.startswith('GRANT ALL ON '))
         if render('migration_user') in grants:
             raise ValueError('Unexpected grant to migration account')
         business, routines = grants.split('CREATE FUNCTION ', 1)
         functions, execute = routines.split('GRANT EXECUTE ON FUNCTION ', 1)
-        if single_schema(names):
-            business, procedure, permission = mysql_shared_parts(names, render)
-            install.append(procedure)
-            access.extend([business, permission])
+        if dba:
+            # Only retain the schema-local FK check. The InnoDB ID function needs PROCESS.
+            _, functions = functions.split('CREATE FUNCTION ', 1)
+        elif single_schema(names):
+            access.append(mysql_shared_grants(names, render))
         elif '_' in schema:
             scope = ' ON ' + render('table_data.*') + ' '
             scoped = business.strip().splitlines()
-            if len(scoped) != 2 or not all(scope in line for line in scoped):
+            if len(scoped) != 3 or not all(scope in line for line in scoped):
                 raise ValueError('Check MySQL database grant templates')
             routine = f"`{names['policy_data']}`.install_business_grants"
             access.extend(['-- DB 이름의 밑줄이 다른 DB까지 매칭되지 않도록 서버 설정에 맞춰 권한을 부여합니다.',
@@ -371,7 +479,8 @@ def native_sql(engine, names, inputs, render, bootstrap, ssl_enabled):
         else:
             access.append(business.strip())
         install.append('CREATE FUNCTION ' + functions.rstrip())
-        access.append('GRANT EXECUTE ON FUNCTION ' + execute.rstrip())
+        if not single_schema(names):
+            access.append('GRANT EXECUTE ON FUNCTION ' + execute.rstrip())
     for src in inputs:
         if pg and src.name == 'V7__retire_obsolete_objects.sql':
             continue
@@ -379,7 +488,7 @@ def native_sql(engine, names, inputs, render, bootstrap, ssl_enabled):
         section = src.stem.split('__', 1)[1]
         if objects:
             install.extend(['', '-- ' + src.name, '-- ' + INSTALL_NOTES[section], objects])
-        if privileges:
+        if privileges and (pg or not single_schema(names)):
             access.extend(['', '-- ' + src.name, privileges])
         if rows:
             seed.extend(['', '-- ' + src.name, rows])
@@ -412,17 +521,27 @@ def native_sql(engine, names, inputs, render, bootstrap, ssl_enabled):
             if table in ('eai_settings', 'im_settings', 'policy_lock'):
                 status = ", CASE WHEN COUNT(CASE WHEN id=1 THEN 1 END)=1 THEN 'OK' ELSE 'MISSING' END AS required_id_1"
             checks.append(f"SELECT '{names[table]}' AS object_name, count(*) AS row_count{status} FROM {name};")
-    return {file: '\n'.join(lines) + '\n' for file, lines in [
-        ('01-accounts.sql', roles), ('02-create.sql', install), ('03-grant.sql', access),
-        ('04-insert.sql', seed), ('05-check.sql', checks)]}
+    if dba:
+        install[0:2] = ['-- 기존 MySQL 스키마에 객체 소유자로 한 번만 실행합니다. 기존 객체와의 충돌을 먼저 확인하세요.']
+        checks.append(f"SELECT CURRENT_ROLE() AS active_roles, `{names['table_data']}`.appl_managed_id('') AS routine_check;")
+    phases = {'02-create.sql': install, '04-insert.sql': seed, '05-check.sql': checks}
+    if not dba:
+        phases.update({'01-accounts.sql': roles, '03-grant.sql': access})
+    return {file: '\n'.join(lines) + '\n' for file, lines in phases.items()}
 
 
-def configure(engine, path, output, target):
+def configure(engine, path, output, target, business_table=None, primary_key=None, existing_accounts=False):
     if target not in ('native', 'application', 'dba'):
         raise ValueError('Choose the DBA SQL or WAS configuration to generate')
     native = target == 'native'
     defaults = default_names()
-    supplied, ssl_enabled = native_names(engine, path)
+    supplied, ssl_enabled, dba = native_names(engine, path, existing_accounts)
+    if (dba or existing_accounts) and not native:
+        raise ValueError('Preconfigured accounts require MySQL Application')
+    if business_table is not None and not (dba or existing_accounts):
+        raise ValueError('--business-table requires --existing-accounts or DB_OBJECTS_BY_DBA=true')
+    if primary_key is not None and business_table is None:
+        raise ValueError('--primary-key requires --business-table')
     supplied = schema_mapping(engine, supplied)
     native_mapping(engine, {k: v for k, v in supplied.items() if k not in ROLES})
     if supplied.keys() - defaults.keys():
@@ -509,7 +628,6 @@ def configure(engine, path, output, target):
                 continue
             files[f'templates/{src.name}'] = migration_sql(src, engine, names, render)
         settings = {f'appl.db.names[{k}]': v for k, v in names.items() if k not in ROLES}
-        settings['appl.db.use-login-roles'] = 'true'
         settings['appl.db.engine'] = engine
         settings['appl.db.migrations'] = 'filesystem:/run/appl-private/migration'
         files['application.properties'] = ''.join(f'{key}={value}\n' for key, value in settings.items())
@@ -521,9 +639,28 @@ def configure(engine, path, output, target):
                 bootstrap = bootstrap.split('REVOKE ALL ON DATABASE')[0] + postgres_shared_grants(names, render) + '\nCOMMIT;\n'
             else:
                 bootstrap = (bootstrap[:bootstrap.index('GRANT ALL ON ')] +
-                             '\n'.join(mysql_shared_parts(names, render, flyway=True)) + '\n' +
-                             bootstrap[bootstrap.index('CREATE FUNCTION '):])
-        if native:
+                             mysql_shared_grants(names, render, flyway=True) + '\n' +
+                             bootstrap[bootstrap.index('CREATE FUNCTION '):bootstrap.index('GRANT EXECUTE ON FUNCTION ')] +
+                             '\nSQL\n)\n')
+        if business_table is not None:
+            files = {'triggers.sql': business_sql(names, business_table, primary_key)}
+        elif dba or existing_accounts:
+            files = native_sql(engine, names, inputs, render, bootstrap, ssl_enabled, dba=True)
+            files['README.txt'] = f"""ApplContainer | MySQL 객체 소유자 작업
+
+대상 스키마  {names['table_data']}
+
+기존 스키마와 계정 권한은 DBA가 관리합니다. 01과 03은 실행하지 않습니다.
+권한은 직접 부여하거나 로그인 시 활성화되는 ROLE을 사용할 수 있습니다.
+설치 전 동일 이름의 테이블·함수·트리거가 없는지 확인합니다.
+객체 소유자로 02-create.sql, 04-insert.sql을 순서대로 한 번만 실행합니다.
+05-check.sql로 id=1인 필수 행과 함수 실행 권한을 확인합니다.
+routine_check는 존재하지 않는 테이블을 확인하므로 NULL이 정상입니다.
+"""
+            if not dba:
+                files['README.txt'] += '웹 관리자는 Table Management에서 업무 테이블을 생성하고 구조를 변경할 수 있습니다.\n'
+            files['README.txt'] += 'DB에서 직접 생성한 업무 테이블에는 해당 테이블용 triggers.sql을 적용합니다.\n'
+        elif native:
             files = native_sql(engine, names, inputs, render, bootstrap, ssl_enabled)
             files['README.txt'] = native_guide(engine, names)
         elif engine == 'postgres':
@@ -559,6 +696,9 @@ if __name__ == '__main__':
     parser.add_argument('--target', choices=['dba', 'application', 'native'], default='native')
     parser.add_argument('--names', type=Path)
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--existing-accounts', action='store_true', help='기존 MySQL 단일 스키마에서 계정과 권한 설정 SQL 생략')
+    parser.add_argument('--business-table', help='MySQL DBA가 생성한 업무 테이블의 트리거 SQL 생성')
+    parser.add_argument('--primary-key', help='단일 PK 컬럼명. PK가 없거나 복합 PK면 생략')
     args = parser.parse_args()
     try:
         if (ROOT / 'deployment-target').exists():
@@ -573,9 +713,13 @@ if __name__ == '__main__':
         if args.target != 'native' and not (ROOT / 'pom.xml').is_file():
             raise ValueError('Application 설치에서는 python3 scripts/configure-db.py를 실행하세요.')
         output = args.output or ROOT / ('db-site' if args.target == 'application' else 'db/dba')
+        if args.business_table is not None and not args.output:
+            output = ROOT / 'db' / ('dba-' + args.business_table)
         path = args.names or ROOT / 'db.properties'
-        configure(args.engine, path, output, args.target)
-        if args.target == 'native':
+        configure(args.engine, path, output, args.target, args.business_table, args.primary_key, args.existing_accounts)
+        if args.business_table is not None:
+            print(f'업무 테이블 생성 후 객체 소유자가 한 번 실행할 파일: {output / "triggers.sql"}')
+        elif args.target == 'native':
             print(f'DBA 전달 폴더: {output}')
             print('최초 설치 시 이 폴더 전체와 대상 DB 이름을 DBA에게 전달하세요.')
             print('DBA가 README.txt에 따라 설치하고 05-check.sql 결과를 확인한 뒤 WAS를 기동하세요.')

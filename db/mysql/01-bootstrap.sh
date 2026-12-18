@@ -23,8 +23,9 @@ docker_process_sql <<'SQL'
 GRANT ALL ON policy_data.* TO migration_user WITH GRANT OPTION;
 GRANT ALL ON hr_data.* TO migration_user WITH GRANT OPTION;
 GRANT ALL ON log_data.* TO migration_user WITH GRANT OPTION;
-GRANT SELECT,INSERT,UPDATE,DELETE ON table_data.* TO ddl_user WITH GRANT OPTION;
-GRANT LOCK TABLES,CREATE,ALTER,DROP,INDEX,TRIGGER ON table_data.* TO ddl_user;
+GRANT SELECT,INSERT,UPDATE,DELETE ON table_data.* TO crud_user;
+GRANT SELECT ON table_data.* TO query_user;
+GRANT LOCK TABLES,CREATE,ALTER,DROP,TRIGGER,SELECT,INSERT ON table_data.* TO ddl_user;
 CREATE FUNCTION policy_data.physical_id(t varchar(64)) RETURNS bigint
  READS SQL DATA SQL SECURITY DEFINER
  RETURN (SELECT TABLE_ID FROM information_schema.innodb_tables WHERE BINARY NAME=BINARY CONCAT('table_data/',t));

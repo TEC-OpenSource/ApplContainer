@@ -26,7 +26,7 @@ public record SchemaNames(String tables, String users, String logs, boolean mysq
     public SchemaNames {
         names = Map.copyOf(names);
         for (var entry : names.entrySet()) {
-            // These grant targets go through the dialect's identifier quoting, never the SQL template.
+            // Legacy login names are not SQL identifiers.
             if (!Set.of("crud_user", "query_user").contains(entry.getKey())) validate(entry.getValue());
         }
         var schemas = List.of(tables, users, logs, names.getOrDefault("policy_data", "policy_data"));
@@ -63,6 +63,16 @@ public record SchemaNames(String tables, String users, String logs, boolean mysq
 
     public boolean systemTable(String name) {
         return (single() ? SYSTEM : REGISTRY).stream().anyMatch(key -> physical(key).equalsIgnoreCase(name));
+    }
+
+    // Registry entries are not a substitute for checking the physical name.
+    public boolean businessTable(String name) {
+        if (name == null || systemTable(name)) return false;
+        if (!mysql) return true;
+        String lower = name.toLowerCase(Locale.ROOT);
+        return name.matches("[A-Za-z_][A-Za-z_0-9]{0,63}")
+                && !lower.startsWith("appl_work_")
+                && !lower.startsWith("appl_saved_");
     }
 
     public String physical(String logical) {

@@ -63,13 +63,13 @@ Data Editor에서 수정할 때 서버는 바뀐 컬럼의 이전 값과 작업 
 | --- | --- |
 | `app_user` | 로그인, 사용자·테이블 등록 정보와 권한 관리, 감사 이력 조회 |
 | `crud_user` | 등록된 테이블의 데이터 조작, Excel 요청 중복 검사, 감사 기록 추가 |
-| `query_user` | 등록 시 SELECT가 부여된 업무 테이블 조회. 사용자별 허용 목록은 매 요청에서 추가 검증 |
+| `query_user` | 등록된 업무 테이블 조회. 사용자별 허용 목록은 매 요청에서 추가 검증 |
 | `ddl_user` | 업무 테이블 생성·구조 변경, 등록 함수 실행 및 감사 기록 추가 |
 | `migration_user` | Flyway 시스템 스키마 마이그레이션 |
 
 각 용도에 독립된 연결을 사용합니다. 상위 네 용도는 별도 HikariCP 풀을 사용하고 Flyway는 마이그레이션 전용 계정으로 접속합니다. DB 초기화에 사용하는 PostgreSQL 슈퍼유저 비밀번호는 애플리케이션 컨테이너에 전달하지 않습니다.
 
-네이티브 DB는 DBA가 설치 SQL을 실행하므로 WAS가 Flyway 계정으로 접속하지 않습니다. 격리된 테스트 DB에서 여러 용도에 한 계정을 지정해도 연결 풀은 용도별로 유지합니다. SQL Query의 읽기 전용 트랜잭션과 사용자 권한 검사는 유지되지만, DB 로그인 자체에는 지정한 용도의 권한이 모두 부여됩니다.
+네이티브 DB는 DBA가 설치 SQL을 실행하므로 WAS가 Flyway 계정으로 접속하지 않습니다. 여러 용도에 한 계정을 지정해도 연결 풀은 용도별로 유지합니다. SQL Query의 읽기 전용 트랜잭션과 사용자 권한 검사는 유지되지만, DB에 직접 접속하면 계정에 부여된 권한이 모두 적용됩니다.
 
 - **SELECT**는 토큰화 후 제한 문법 파서가 전체 문장을 소비해야 실행됩니다. 컬럼·별칭·테이블을 검증한 뒤 서버가 SQL을 다시 작성하고 조건값을 바인딩합니다. `DISTINCT`, `AS`, 등가 INNER·LEFT·RIGHT·FULL JOIN, CROSS JOIN과 Self Join, 비교·`LIKE`·`IS NULL` 조건, `AND`·`OR`, `GROUP BY`, `ORDER BY`, `LIMIT`·`OFFSET`과 `COUNT`, `MIN`, `MAX`, `SUM`, `AVG`를 지원합니다. 서브쿼리, CTE, 임의 함수, 주석, 복수 문장과 그 밖의 미지원 구문은 거부합니다.
 - **CREATE TABLE**은 공통 `TableDefinition`으로 변환합니다. 컬럼·타입 인자·키·Identity를 검증하고 선택한 DB에 맞는 DDL을 생성합니다. 정수, 고정·가변 문자열, TEXT, DECIMAL/NUMERIC, REAL, DOUBLE PRECISION, BOOLEAN, DATE, TIMESTAMP와 리터럴 기본값, PK, UNIQUE를 지원합니다. CTAS, 임시 테이블, 함수 기본값, 트리거, DROP TABLE 등은 실행할 수 없습니다.

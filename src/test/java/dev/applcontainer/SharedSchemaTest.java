@@ -197,6 +197,35 @@ class SharedSchemaTest {
             String table = "\"TEST_DB\".\"ASSETS\"";
             long id = service.create("CREATE TABLE " + table + " (id INT PRIMARY KEY, label VARCHAR(30))");
             assertEquals(1, tables.inventory().size());
+            if (mysql && single) {
+                // Even a stale public registry record must not expose a system or work table.
+                try (var conn = DriverManager.getConnection(url, "root", "test-root");
+                        var sql = conn.createStatement()) {
+                    sql.execute("INSERT INTO TEST_DB.Registry(table_name,relation_id,public_read)"
+                            + " VALUES ('TABLE',TEST_DB.physical_id('TABLE'),true), ('appl_work_stage',1,true)");
+                    try (var row = sql.executeQuery("SELECT id FROM TEST_DB.Registry WHERE table_name='TABLE'")) {
+                        assertTrue(row.next());
+                        long systemId = row.getLong(1);
+                        assertThrows(Problem.class, () -> tables.detail(systemId));
+                        var data = context.getBean(DataService.class);
+                        assertThrows(Problem.class, () -> data.page(systemId, null, 0));
+                        assertThrows(Problem.class, () -> data.change(systemId, "INSERT",
+                                new Change(1L, null, null, Map.of("username", "blocked"))));
+                    }
+                    assertEquals(1, tables.list().size());
+                    assertThrows(Problem.class, () -> query.run("SELECT * FROM \"TEST_DB\".\"TABLE\""));
+                    sql.execute("DELETE FROM TEST_DB.Registry WHERE table_name IN ('TABLE','appl_work_stage')");
+                }
+                for (String system : List.of("TABLE", "Registry", "AUDIT_LOG", "IM_SETTINGS", "USER_ATTRIBUTES",
+                        "appl_work_stage", "appl_saved_old")) {
+                    assertThrows(Problem.class, () -> service.register(system));
+                    assertThrows(Problem.class, () -> service.create("CREATE TABLE " + system + " (id INT)"));
+                    assertThrows(Problem.class, () -> query.run("SELECT * FROM \"TEST_DB\".\"" + system + "\""));
+                    assertThrows(Problem.class, () -> query.run("SELECT a.* FROM ASSETS a LEFT JOIN \"TEST_DB\".\""
+                            + system + "\" s ON a.id=s.id"));
+                }
+                assertThrows(Problem.class, () -> query.run("SELECT * FROM information_schema.tables"));
+            }
             String change = "ALTER TABLE " + table + " ADD COLUMN amount INT";
             var preview = service.alter(id, new AlterRequest(change, false, null, null), false);
             service.alter(id, new AlterRequest(change, false, null, preview.token()), true);
@@ -205,6 +234,15 @@ class SharedSchemaTest {
             var row = data.change(id, "INSERT", new Change(version, null, null,
                     Map.of("id", "1", "label", "ok", "amount", "42")));
             assertEquals(List.of(List.of("ok", "42")), query.run("SELECT label,amount FROM " + table).rows());
+            if (mysql && single) {
+                String addition = "ALTER TABLE " + table + " ADD COLUMN note VARCHAR(10)";
+                var next = service.alter(id, new AlterRequest(addition, false, null, null), false);
+                service.alter(id, new AlterRequest(addition, false, null, next.token()), true);
+                assertEquals(List.of(List.of("ok", "42")), query.run("SELECT label,amount FROM " + table).rows());
+                var page = data.page(id, null, 0);
+                version = page.version();
+                row = page.rows().getFirst();
+            }
             var updated = data.editorUpdate(id, new Change(version, row.key(), row.revision(), Map.of("amount", "43")));
             var restored = data.undo(id, updated.undo());
             assertEquals("42", restored.values().get("amount"));
@@ -228,11 +266,33 @@ class SharedSchemaTest {
             for (String role : List.of("ddl_user", "query_user", "crud_user"))
                 try (var conn = DriverManager.getConnection(url, role, "test-pass");
                         var sql = conn.createStatement()) {
-                    if (role.equals("query_user"))
-                        assertThrows(SQLException.class, () -> sql.execute("SELECT * FROM " + registry));
-                    if (single && mysql && role.equals("ddl_user"))
-                        assertThrows(SQLException.class, () -> sql.execute("CALL TEST_DB.appl_table_access('TABLE',false)"));
-                    assertThrows(SQLException.class, () -> sql.execute("SELECT * FROM " + users(mysql, single)));
+                    if (mysql) {
+                        try (var grants = sql.executeQuery("SHOW GRANTS")) {
+                            while (grants.next()) assertFalse(grants.getString(1).contains("GRANT OPTION"));
+                        }
+                        if (role.equals("ddl_user"))
+                            assertThrows(SQLException.class, () ->
+                                    sql.execute("GRANT SELECT ON TEST_DB.ASSETS TO query_user"));
+                        if (role.equals("query_user"))
+                            assertThrows(SQLException.class, () -> sql.execute("DELETE FROM TEST_DB.ASSETS WHERE FALSE"));
+                    }
+                    if (single && mysql) {
+                        try (var active = sql.executeQuery("SELECT CURRENT_ROLE()")) {
+                            assertTrue(active.next());
+                            assertTrue(active.getString(1).contains(role.replace("_user", "_role")));
+                        }
+                        // A schema-wide SELECT allows direct reads. The WAS must deny the same tables.
+                        sql.executeQuery("SELECT * FROM " + users(true, true) + " LIMIT 0").close();
+                        try (var rs = sql.executeQuery("SELECT count(*) FROM information_schema.routines WHERE"
+                                + " routine_schema='TEST_DB' AND routine_name='appl_table_access'")) {
+                            assertTrue(rs.next());
+                            assertEquals(0, rs.getInt(1));
+                        }
+                    } else {
+                        if (role.equals("query_user"))
+                            assertThrows(SQLException.class, () -> sql.execute("SELECT * FROM " + registry));
+                        assertThrows(SQLException.class, () -> sql.execute("SELECT * FROM " + users(mysql, single)));
+                    }
                 }
         } finally {
             SecurityContextHolder.clearContext();

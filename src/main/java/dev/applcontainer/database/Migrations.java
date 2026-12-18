@@ -89,9 +89,9 @@ public class Migrations implements FlywayMigrationStrategy {
 
     private boolean bootstrapOnly(Flyway flyway) {
         String sql = """
-                SELECT count(*)=3 AND count(DISTINCT routine_name)=3
-                    AND count(CASE WHEN routine_name IN ('physical_id','has_foreign_keys','appl_table_access')
-                        THEN 1 END)=3
+                SELECT count(*)=2 AND count(DISTINCT routine_name)=2
+                    AND count(CASE WHEN routine_type='FUNCTION' AND routine_name IN ('physical_id','has_foreign_keys')
+                        THEN 1 END)=2
                 FROM information_schema.routines WHERE routine_schema=?
                     AND NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=?)
                     AND NOT EXISTS (SELECT 1 FROM information_schema.events WHERE event_schema=?)

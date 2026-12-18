@@ -23,6 +23,27 @@ export TESTCONTAINERS_RYUK_DISABLED=true
 
 Linux Rootless Podman은 사용자 소켓을 활성화한 뒤 `DOCKER_HOST=unix://${XDG_RUNTIME_DIR}/podman/podman.sock`으로 설정할 수 있습니다. 테스트는 실제 PostgreSQL과 MySQL 컨테이너를 사용합니다. 최초 실행 전에 두 DB 이미지가 필요합니다. [Testcontainers 런타임 문서](https://java.testcontainers.org/supported_docker_environment/)
 
+## MySQL 기존 계정과 웹 테이블 관리
+
+2026-12-18에 ARM64 Podman에서 MySQL 9.7.4.1로 검증했습니다. Maven 테스트 119건과 Python 테스트 81건이 통과했습니다.
+
+- 객체 소유자에게 대상 스키마 권한만 부여하고 서비스 계정은 두 스키마에 접근 가능한 기본 ROLE을 사용했습니다.
+- 직접 권한을 받은 계정 하나로 네 연결 풀을 모두 사용한 경우와 서비스 계정으로 APP·QUERY 또는 APP·CRUD를 사용한 경우를 확인했습니다. 각 연결의 로그인 계정, 활성 ROLE과 읽기 전용 여부를 확인했습니다.
+- 네 항목에 서로 다른 계정을 지정하고 DDL 계정은 기본 ROLE로만 권한을 부여했습니다. 변경한 테이블을 DB에서 직접 수정한 뒤 원래 값으로 복원해도 이전 수정의 되돌리기는 차단됐습니다.
+- Spring MVC에서 관리자 테이블 생성, 컬럼 추가, 기본 키 컬럼 이름 변경과 데이터 유지를 확인했습니다. 일반 사용자의 직접 API 요청과 `DB_OBJECTS_BY_DBA=true` 설정의 웹 생성·변경은 차단됐습니다.
+- 업무 테이블 등록, 행 권한 부여 및 정리, CRUD, 수정 되돌리기와 감사 이력을 확인했습니다. 시스템 테이블과 다른 스키마 조회, 트리거 누락과 테이블 교체 후 기존 요청은 차단됐습니다.
+- 테스트 DB의 `log_bin_trust_function_creators`는 ON입니다. 사내 서버의 함수·트리거 생성 정책은 DBA가 확인해야 합니다.
+
+## DB 계정 권한과 단일 스키마 접근 제어
+
+2026-12-18에 ARM64 장비에서 Podman 6.1.4로 PostgreSQL과 MySQL의 단일·분리 구성을 검증했습니다.
+Maven 테스트 118건과 Python 테스트 77건이 통과했습니다.
+
+- MySQL 단일 스키마에서 새 연결에 기본 ROLE이 적용되고 DDL 계정의 권한 재부여가 차단됐습니다.
+- 테이블 생성과 구조 변경 후 데이터 조회, 수정과 되돌리기를 확인했습니다.
+- 단일 스키마의 MySQL 계정으로 시스템 테이블에 직접 접근할 수 있음을 확인했습니다.
+  WAS에서는 시스템 테이블이 관리 목록에 잘못 등록된 경우에도 조회와 데이터 변경이 차단됐습니다.
+
 ## 설치 폴더 이동
 
 2026-12-17에 ARM64 장비에서 Podman 6.1.4와 podman-compose 1.0.6을 사용했습니다.
@@ -173,6 +194,22 @@ ARM64에서 PostgreSQL과 MySQL을 각각 별도 컨테이너로 실행하고 �
 | 브라우저 | Chromium 기반 Whale에서 로그인·로그아웃, 폼 CRUD·셀 편집, SQL 실행, 관리자 화면과 권한 토글, 구조 변경, 일반 사용자 3,000행 검색·정렬·필터·CSV |
 
 Whale의 화면 너비를 390px, 768px, 1360px로 바꿔 Excel 파일 선택 버튼과 파일명의 클릭 영역, 등록 미리보기, 권한·초기화 체크박스와 사용자 수정 창을 확인했습니다. SQL 편집기에서 참조 테이블을 바꿔도 입력문이 유지됐습니다. 일반 사용자에게는 조회 권한이 있는 테이블의 컬럼만 표시됐습니다. [JOIN 예제](../../example/fixtures/join-queries.txt) 여섯 문장을 SQL Query에서 실행해 결과값과 NULL 표시를 확인했습니다.
+
+## v1.7.0 폐쇄망 배포본 검증
+
+2026-12-18에 ARM64 장비에서 Rootless Podman 6.1.4와 podman-compose 1.0.6을 사용했습니다. AMD64용 WAS와 FULL의 AMD64용 DB는 x86_64 에뮬레이션으로 실행했습니다. Application의 외부 DB는 별도의 ARM64 PostgreSQL과 MySQL 컨테이너로 준비했습니다.
+
+| 배포 파일 | PostgreSQL FULL | MySQL FULL | PostgreSQL Application | MySQL Application |
+|---|---|---|---|---|
+| Linux ARM64 | 통과 | 통과 | 통과 | 통과 |
+| Linux AMD64 | 통과 | 통과 | 통과 | 통과 |
+
+- 두 tar의 SHA-256과 내부 파일 78개를 각각 확인했습니다. WAS·PostgreSQL·MySQL 이미지의 CPU와 OS를 확인하고 WAS의 JAR 버전과 클래스·리소스 310개를 로컬 빌드와 대조했습니다.
+- 각 설치에서 새 메인 관리자 계정을 생성하고 HTTP로 로그인했습니다. 테이블 생성, 행 등록, 컬럼 추가 미리보기와 적용, 수정·되돌리기, 조건 조회, 시스템 테이블 조회 및 DML 차단, 감사 이력 조회와 로그아웃을 확인했습니다.
+- PostgreSQL Application은 대문자 단일 스키마에 패키지에서 생성한 01~05 SQL을 적용했습니다. MySQL Application은 기존 스키마와 계정에 `--existing-accounts`로 생성한 02·04·05 SQL을 적용했습니다. APP·QUERY는 기본 ROLE을 받은 계정, CRUD·DDL은 스키마 권한을 직접 받은 계정을 사용했습니다.
+- ARM64 FULL과 두 아키텍처의 Application에서 중지 후 재기동해 기존 계정, 행과 감사 이력을 확인했습니다. Application은 주소와 네 항목의 계정명·비밀번호가 암호화 저장된 뒤 `db.properties`에서 `@vault`로 표시되는지 확인했습니다.
+
+AMD64 실장비, Podman 4.4.1, 사내 DB 및 이전 버전에서의 실제 업그레이드는 이번 설치 검증에 포함하지 않았습니다.
 
 ## v1.6.0 폐쇄망 배포본 검증
 

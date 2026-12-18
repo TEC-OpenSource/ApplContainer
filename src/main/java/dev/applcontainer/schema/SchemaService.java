@@ -22,6 +22,8 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
     private boolean existingDatabase;
 
     private final Store ddl;
+    private final Store crud;
+    private final Store reader;
     private final Access access;
     private final MetadataRepository metadata;
     private final Dialect dialect;
@@ -30,6 +32,8 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
 
     public SchemaService(
             Store ddl,
+            Store crud,
+            Store reader,
             Access access,
             MetadataRepository metadata,
             Dialect dialect,
@@ -37,6 +41,8 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
             ObjectMapper json) {
         this.json = json;
         this.ddl = ddl;
+        this.crud = crud;
+        this.reader = reader;
         this.access = access;
         this.metadata = metadata;
         this.dialect = dialect;
@@ -53,7 +59,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
                     .query((r, i) -> Map.entry(r.getString(1), r.getLong(2))).list();
             for (var entry : entries) {
                 String name = entry.getKey();
-                if (mysql.relation(c, name) != entry.getValue()) continue;
+                if (!ddl.names().businessTable(name) || mysql.relation(c, name) != entry.getValue()) continue;
                 var info = metadata.inspect(c, name);
                 if (info.readOnlyReason().isEmpty())
                     mysql.rowTriggers(c, name, name, info.primary().getFirst());
@@ -63,6 +69,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
     }
 
     public long create(String sql) {
+        requireSchemaChanges();
         access.fence(true);
         var actor = access.actor();
         actor.requireAdmin();
@@ -79,14 +86,20 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
     }
 
     public long create(TableDefinition definition) {
-        return apply(definition.name(), dialect.create(definition));
+        requireSchemaChanges();
+        return apply(definition.name(), definition);
+    }
+
+    private void requireSchemaChanges() {
+        if (dialect.objectsByDba())
+            throw new Problem(org.springframework.http.HttpStatus.FORBIDDEN, "이 설치에서는 DBA가 테이블을 생성하고 구조를 변경합니다.");
     }
 
     public long register(String name) {
         return apply(name, null);
     }
 
-    private long apply(String name, String create) {
+    private long apply(String name, TableDefinition create) {
         access.fence(true);
         var actor = access.actor();
         metadata.businessName(name);
@@ -96,24 +109,22 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
                 actor.id(), null, name, operation, () -> applyDefinition(actor, name, create));
     }
 
-    private long applyDefinition(Access.Actor actor, String name, String create) {
+    private long applyDefinition(Access.Actor actor, String name, TableDefinition create) {
         if (dialect instanceof Mysql mysql) {
             long relation =
                     ddl.transaction(
                             c -> {
-                                if (create != null)
-                                    try (var statement = c.createStatement()) {
-                                        statement.execute(create);
-                                    }
-                                EventContext.stage("TABLE_ACCESS");
-                                mysql.tableAccess(c, name, false);
+                                if (create != null) mysql.createBusinessTable(c, create);
                                 return dialect.relation(c, name);
                             });
+            if (mysql.managedIds() && relation < 0)
+                throw Problem.invalid("DBA가 생성한 테이블의 기본 키와 트리거 설정을 확인하세요.");
             try {
                 return ddl.transaction(
                         c -> finishRegistration(c, actor, name, create != null, relation));
             } catch (RuntimeException failure) {
-                // MySQL DDL and grants commit implicitly. Never remove a committed registration.
+                // Do not touch DBA-owned grants or externally created tables.
+                if (create == null) throw failure;
                 try {
                     ddl.transaction(
                             c -> {
@@ -126,12 +137,9 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
                                                 .params(name, relation)
                                                 .query(Boolean.class)
                                                 .single()) {
-                                    mysql.revoke(c, name);
-                                    if (create != null)
-                                        try (var statement = c.createStatement()) {
-                                            statement.execute("DROP TABLE " + dialect.table(name));
-                                        }
-                                    mysql.tableAccess(c, name, true);
+                                    try (var statement = c.createStatement()) {
+                                        statement.execute("DROP TABLE " + dialect.table(name));
+                                    }
                                 }
                                 return null;
                             });
@@ -147,7 +155,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
                 c -> {
                     if (create != null)
                         try (var s = c.createStatement()) {
-                            s.execute(create);
+                            s.execute(dialect.create(create));
                         }
                     return finishRegistration(c, actor, name, create != null, null);
                 });
@@ -156,6 +164,8 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
     private long finishRegistration(
             Connection c, Access.Actor actor, String name, boolean created, Long expected)
             throws SQLException {
+        EventContext.stage("TABLE_ACCESS");
+        dialect.verifyAccess(c, name, crud, reader);
         EventContext.stage("REGISTRATION_LOCK");
         dialect.lockRegistration(c, name);
         EventContext.stage("METADATA");
@@ -164,11 +174,11 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
         if (dialect instanceof Mysql mysql && info.primary().size() == 1) {
             EventContext.stage("REFERENCE_CHECK");
             mysql.checkRowReferences(c, name);
-            EventContext.stage("ROW_TRIGGERS");
-            mysql.rowTriggers(c, name, name, info.primary().getFirst());
+            if (!mysql.managedIds() && !mysql.objectsByDba()) {
+                EventContext.stage("ROW_TRIGGERS");
+                mysql.rowTriggers(c, name, name, info.primary().getFirst());
+            }
         }
-        EventContext.stage("GRANT");
-        dialect.grant(c, name);
         EventContext.stage("REGISTRY_INSERT");
         long id = dialect.register(c, name, info.relation());
         EventContext.stage("AUDIT_INSERT");
@@ -192,6 +202,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
             String token) {}
 
     public Preview alter(long id, AlterRequest request, boolean apply) {
+        requireSchemaChanges();
         EventContext.stage("SQL_VALIDATION");
         var change = new AlterParser(request.sql()).change(dialect.schema());
         EventContext.stage("ALTER_ACCESS");
@@ -200,6 +211,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
 
     public Preview alter(
             long id, TableDefinition.Change change, AlterRequest request, boolean apply) {
+        requireSchemaChanges();
         access.fence(true);
         var actor = access.actor();
         actor.requireAdmin();
