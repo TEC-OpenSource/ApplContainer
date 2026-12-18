@@ -23,6 +23,18 @@ export TESTCONTAINERS_RYUK_DISABLED=true
 
 Linux Rootless Podman은 사용자 소켓을 활성화한 뒤 `DOCKER_HOST=unix://${XDG_RUNTIME_DIR}/podman/podman.sock`으로 설정할 수 있습니다. 테스트는 실제 PostgreSQL과 MySQL 컨테이너를 사용합니다. 최초 실행 전에 두 DB 이미지가 필요합니다. [Testcontainers 런타임 문서](https://java.testcontainers.org/supported_docker_environment/)
 
+## v1.8.0 폐쇄망 배포본 검증
+
+2026-12-18에 ARM64 장비에서 Rootless Podman 6.1.4와 podman-compose 1.0.6으로 확인했습니다. Maven 테스트 126건과 Python 테스트 88건이 통과했습니다.
+
+- 두 배포본의 SHA-256과 내부 파일 80개씩을 확인했습니다. WAS·PostgreSQL·MySQL 이미지의 아키텍처를 확인하고 WAS의 JAR 버전과 클래스·리소스 317개를 로컬 빌드와 대조했습니다.
+- ARM64 PostgreSQL FULL에서 v1.7을 설치하고 확인용 행을 등록했습니다. v1.8로 업그레이드할 때 DB 컨테이너 ID와 기동 시각이 유지됐습니다. 이후 빈 폴더에서 `relocate.sh --from`으로 이동했습니다. 업그레이드와 이동 후 각각 로그인, SQL 조회, 기존 행과 감사 이력, 설정 파일, 키와 암호문을 확인했습니다.
+- ARM64 MySQL Application에서 별도 DB에 설치 SQL을 적용했습니다. 테스트 네트워크가 분리돼 WAS를 DB와 같은 네트워크에 연결했습니다. 폴더를 옮긴 뒤 `.vault/ready`가 없는 상태에서 점검 시 파일을 만들지 않고 적용 시 복구하는 것을 확인했습니다. 이동 전후 외부 DB의 컨테이너 ID와 기동 시각, 기존 행과 감사 이력이 일치했습니다.
+- AMD64 MySQL FULL은 x86_64 에뮬레이션으로 설치했습니다. 2 GiB VM에서 두 MySQL을 함께 실행할 때 메모리 부족으로 DB가 종료됐습니다. FULL 단독으로 중지 후 재기동해 로그인, 기존 행과 감사 이력, SQL 조회를 다시 확인했습니다.
+- 브라우저에서 403, 404, 500과 초기 데이터 누락 시 503 화면을 확인했습니다. PostgreSQL과 MySQL에서 로그인 설정 누락, MySQL에서 권한 검증용 초기 행 누락을 재현했습니다. 로그인 실패 후 세션이 유지되지 않고 초기 행을 복구한 뒤 다시 로그인할 수 있는지 확인했습니다.
+
+이번 배포본으로 네이티브 AMD64 서버, Podman 4.4.1과 위에 명시하지 않은 설치 조합은 검증하지 않았습니다.
+
 ## MySQL 기존 계정과 웹 테이블 관리
 
 2026-12-18에 ARM64 Podman에서 MySQL 9.7.4.1로 검증했습니다. Maven 테스트 119건과 Python 테스트 81건이 통과했습니다.
@@ -194,6 +206,14 @@ ARM64에서 PostgreSQL과 MySQL을 각각 별도 컨테이너로 실행하고 �
 | 브라우저 | Chromium 기반 Whale에서 로그인·로그아웃, 폼 CRUD·셀 편집, SQL 실행, 관리자 화면과 권한 토글, 구조 변경, 일반 사용자 3,000행 검색·정렬·필터·CSV |
 
 Whale의 화면 너비를 390px, 768px, 1360px로 바꿔 Excel 파일 선택 버튼과 파일명의 클릭 영역, 등록 미리보기, 권한·초기화 체크박스와 사용자 수정 창을 확인했습니다. SQL 편집기에서 참조 테이블을 바꿔도 입력문이 유지됐습니다. 일반 사용자에게는 조회 권한이 있는 테이블의 컬럼만 표시됐습니다. [JOIN 예제](../../example/fixtures/join-queries.txt) 여섯 문장을 SQL Query에서 실행해 결과값과 NULL 표시를 확인했습니다.
+
+## 설치 경로 이동
+
+ARM64에서 공개된 v1.7.0 패키지와 별도로 준비한 이동 스크립트를 사용했습니다.
+
+- PostgreSQL FULL은 빈 디렉터리에서 기존 프로젝트를 지정해 이동했습니다. 기존 행과 감사 이력, DB와 WAS의 암호문·개인 키, 변경된 인증서 경로를 확인했습니다.
+- MySQL Application은 설치 디렉터리를 옮긴 뒤 `.vault/ready`를 다른 이름으로 바꿔 기존 기동 오류를 재현했습니다. 점검 시 원본 유지, 적용 시 ready 복구, 관리자 로그인, 업무 행과 감사 이력, 외부 DB의 컨테이너 ID·기동 시각을 확인했습니다.
+- 별도로 실행 중인 MySQL Application을 새 폴더로 복사하고 새 WAS 기동 직후 실패를 발생시켰습니다. 기존 경로로 복구한 뒤 로그인과 데이터 조회를 확인했습니다.
 
 ## v1.7.0 폐쇄망 배포본 검증
 

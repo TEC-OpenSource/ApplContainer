@@ -107,17 +107,90 @@ abstract class DatabaseContract {
         }
     }
 
-    private String refusedLogin(String name, String password) throws Exception {
-        var client = HttpClient.newBuilder().cookieHandler(new CookieManager(null,CookiePolicy.ACCEPT_ALL)).build();
+    HttpResponse<String> login(HttpClient client, String name, String password) throws Exception {
         var page = client.send(HttpRequest.newBuilder(url("/login")).GET().build(),HttpResponse.BodyHandlers.ofString());
         var csrf = Pattern.compile("name=\"_csrf\"[^>]*value=\"([^\"]+)\"").matcher(page.body());
         assertTrue(csrf.find());
-        var result = client.send(HttpRequest.newBuilder(url("/login"))
+        return client.send(HttpRequest.newBuilder(url("/login")).header("Accept", "text/html")
                 .header("Content-Type","application/x-www-form-urlencoded")
                 .POST(HttpRequest.BodyPublishers.ofString("username="+name+"&password="+password+"&_csrf="+csrf.group(1)))
-                .build(),HttpResponse.BodyHandlers.discarding());
-        assertEquals(302,result.statusCode());
-        return result.headers().firstValue("location").orElseThrow();
+                .build(),HttpResponse.BodyHandlers.ofString());
+    }
+
+    private String refusedLogin(String name, String password) throws Exception {
+        try (var client = HttpClient.newBuilder().cookieHandler(new CookieManager(null,CookiePolicy.ACCEPT_ALL)).build()) {
+            var result = login(client, name, password);
+            assertEquals(302,result.statusCode());
+            return result.headers().firstValue("location").orElseThrow();
+        }
+    }
+
+    void errorPage(HttpResponse<String> response, int status, String title) {
+        assertEquals(status, response.statusCode());
+        assertTrue(response.headers().firstValue("Content-Type").orElseThrow().startsWith("text/html"));
+        assertTrue(response.body().contains("HTTP " + status));
+        assertTrue(response.body().contains("<h1>" + title + "</h1>"));
+        assertTrue(response.body().contains(response.headers().firstValue("X-Request-ID").orElseThrow()));
+        assertFalse(response.body().contains("Exception"));
+        assertFalse(response.body().contains("Whitelabel"));
+        assertFalse(response.body().contains("dev.applcontainer"));
+    }
+
+    @Test
+    void browserErrorsHaveRecoveryLinksAndApiErrorsStayJson() throws Exception {
+        fixture("page_reader");
+        var user = new Browser("page_reader", "fixture");
+        for (var path : List.of("/users", "/missing-page", "/error")) {
+            var response = user.http.send(HttpRequest.newBuilder(url(path)).header("Accept", "text/html").build(),
+                    HttpResponse.BodyHandlers.ofString());
+            switch (path) {
+                case "/users" -> errorPage(response, 403, "접근 권한이 없습니다");
+                case "/missing-page" -> errorPage(response, 404, "페이지를 찾을 수 없습니다");
+                default -> errorPage(response, 500, "서버 오류가 발생했습니다");
+            }
+            assertTrue(response.body().contains("href=\"/\""));
+        }
+        var api = user.http.send(HttpRequest.newBuilder(url("/api/admin/tables"))
+                .header("Accept", "application/json").build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(403, api.statusCode());
+        assertEquals(403, json.readTree(api.body()).get("status").asInt());
+    }
+
+    @Test
+    void missingLoginSettingsExplainInitialDataWithoutExposingDatabaseDetails() throws Exception {
+        fixture("page_settings");
+        try (var client = HttpClient.newBuilder().cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL)).build();
+                var db = bootstrap(); var sql = db.createStatement()) {
+            assertEquals(1, sql.executeUpdate("UPDATE hr_data.eai_settings SET id=2 WHERE id=1"));
+            try {
+                var response = login(client, "page_settings", "fixture");
+                errorPage(response, 503, "필수 초기 데이터가 없습니다");
+                assertTrue(response.body().contains("href=\"/login"));
+                assertFalse(response.body().contains("eai_settings"));
+            } finally {
+                sql.executeUpdate("UPDATE hr_data.eai_settings SET id=1 WHERE id=2");
+            }
+        }
+    }
+
+    @Test
+    void faviconIsAvailableBeforeAndAfterLogin() throws Exception {
+        var icon = HttpRequest.newBuilder(url("/favicon.ico")).GET().build();
+        try (var guest = HttpClient.newHttpClient()) {
+            var login = guest.send(HttpRequest.newBuilder(url("/login")).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertTrue(login.body().contains("rel=\"icon\" href=\"/favicon.ico"));
+            var response = guest.send(icon, HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, response.statusCode());
+            assertTrue(response.headers().firstValue("Content-Type").orElseThrow().startsWith("image/"));
+            assertArrayEquals(new byte[] {0, 0, 1, 0}, Arrays.copyOf(response.body(), 4));
+
+            var admin = new Browser("admin", "admin");
+            assertTrue(admin.send(HttpRequest.newBuilder(url("/")).GET().build(), 200)
+                    .contains("rel=\"icon\" href=\"/favicon.ico"));
+            var authenticated = admin.http.send(icon, HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, authenticated.statusCode());
+            assertArrayEquals(response.body(), authenticated.body());
+        }
     }
 
     @Test

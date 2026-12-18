@@ -73,7 +73,7 @@ public class Access {
                                         ? "SELECT pg_advisory_xact_lock(204126,2)"
                                         : "SELECT pg_advisory_xact_lock_shared(204126,2)")
                 .query((r, i) -> true)
-                .single();
+                .optional().orElseThrow(dev.applcontainer.database.Stores.MissingInitialData::new);
     }
 
     public Actor actor() {

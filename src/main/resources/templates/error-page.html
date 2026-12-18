@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title th:text="${status + ' · ' + title + ' · ApplContainer'}">ApplContainer</title>
+    <link rel="icon" th:href="@{/favicon.ico}">
+    <link rel="stylesheet" th:href="@{/css/workspace.css}">
+    <link rel="stylesheet" th:href="@{/css/error.css}">
+    <script defer th:src="@{/js/error.js}"></script>
+</head>
+<body class="error-screen">
+<main>
+    <div class="brand"><span class="brand-icon" aria-hidden="true"></span>ApplContainer</div>
+    <div class="error-panel">
+        <div class="error-content">
+            <div class="error-copy">
+                <span class="http-status" th:classappend="${status >= 500 ? 'unavailable' : ''}"
+                      th:text="${'HTTP ' + status}">HTTP 503</span>
+                <h1 th:text="${title}">요청을 처리할 수 없습니다</h1>
+                <p th:text="${description}"></p>
+                <a class="button return-link" th:href="${login} ? @{/login} : @{/}">
+                    <span th:text="${login ? '로그인 화면으로' : '홈으로 이동'}">홈으로 이동</span>
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                        <path d="M2 8h12M9 3l5 5-5 5"/>
+                    </svg>
+                </a>
+            </div>
+            <svg class="error-art" viewBox="0 0 260 230" fill="none" aria-hidden="true">
+                <defs>
+                    <pattern id="dots" width="13" height="13" patternUnits="userSpaceOnUse">
+                        <circle cx="5" cy="5" r="1.1" fill="#cfdfdc"/>
+                    </pattern>
+                    <linearGradient id="metal">
+                        <stop stop-color="#81caba"/><stop offset=".38" stop-color="#bce9dc"/>
+                        <stop offset=".7" stop-color="#80cbb9"/><stop offset="1" stop-color="#54ae9e"/>
+                    </linearGradient>
+                    <g id="disk" stroke="#236b63" stroke-width="2">
+                        <path d="M57 63v32a64 23 0 0 0 128 0V63" fill="url(#metal)"/>
+                        <ellipse cx="121" cy="63" rx="64" ry="23" fill="#ddf6ed"/>
+                        <circle cx="75" cy="91" r="3" fill="#236b63" stroke="none"/>
+                        <circle cx="86" cy="94.5" r="3" fill="#236b63" stroke="none"/>
+                    </g>
+                </defs>
+                <rect x="8" y="8" width="242" height="211" rx="60" fill="url(#dots)"/>
+                <ellipse cx="128" cy="178" rx="76" ry="27" fill="#e9f3f1"/>
+                <use href="#disk" y="68"/>
+                <use href="#disk" y="34"/>
+                <use href="#disk"/>
+                <ellipse cx="121" cy="63" rx="49" ry="14" stroke="#94cfc0" stroke-width="1.6"/>
+                <path d="M31 81h12m-6-6v12m160-46h16m-8-8v16M43 169h8m-4-4v8" stroke="#56af9c" stroke-width="2.6" stroke-linecap="round"/>
+                <g th:if="${status == 404 or status == 410}" stroke="#193e45">
+                    <path d="m203 178 21 21" stroke-width="15" stroke-linecap="round"/>
+                    <circle cx="179" cy="154" r="34" fill="#f2fffb" fill-opacity=".9" stroke-width="7"/>
+                    <path d="M161 152q2-13 16-16" stroke="#77caba" stroke-width="5" stroke-linecap="round"/>
+                </g>
+                <g th:if="${status == 401 or status == 403}">
+                    <path d="M164 153v-13a18 18 0 1 1 36 0v13" stroke="#193e45" stroke-width="8"/>
+                    <rect x="151" y="147" width="62" height="47" rx="9" fill="#193e45"/>
+                    <circle cx="182" cy="167" r="6" fill="#fff"/>
+                    <path d="M182 167v12" stroke="white" stroke-width="5"/>
+                </g>
+                <g th:unless="${status == 404 or status == 410 or status == 401 or status == 403}">
+                    <circle cx="184" cy="161" r="36" fill="#ffce7d" stroke="white" stroke-width="5"/>
+                    <path d="M184 144v20" stroke="#624217" stroke-width="6" stroke-linecap="round"/>
+                    <circle cx="184" cy="176" r="3.5" fill="#624217"/>
+                </g>
+            </svg>
+        </div>
+        <footer th:if="${requestId != null}">
+            <span>요청 ID</span><code id="request-id" th:text="${requestId}"></code>
+            <button type="button" id="copy-id" hidden>
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                    <rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M10 3V2H2v8h1"/>
+                </svg>
+                <span aria-live="polite">복사</span>
+            </button>
+        </footer>
+    </div>
+</main>
+</body>
+</html>

@@ -87,6 +87,30 @@ class MysqlPlatformTest extends DatabaseContract {
     dev.applcontainer.schema.SchemaService schemas;
 
     @Test
+    void missingPolicyRowDoesNotLeaveAnAuthenticatedSession() throws Exception {
+        try (var db = bootstrap(); var sql = db.createStatement();
+                var client = java.net.http.HttpClient.newBuilder()
+                        .cookieHandler(new java.net.CookieManager(null, java.net.CookiePolicy.ACCEPT_ALL)).build()) {
+            var admin = new Browser("admin", "admin");
+            assertEquals(1, sql.executeUpdate("DELETE FROM policy_data.policy_lock WHERE id=1"));
+            try {
+                var response = login(client, "admin", "admin");
+                errorPage(response, 503, "필수 초기 데이터가 없습니다");
+                assertFalse(response.body().contains("policy_lock"));
+                var page = admin.http.send(java.net.http.HttpRequest.newBuilder(url("/"))
+                        .header("Accept", "text/html").build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+                errorPage(page, 503, "필수 초기 데이터가 없습니다");
+            } finally {
+                sql.executeUpdate("INSERT INTO policy_data.policy_lock VALUES(1)");
+            }
+            var home = java.net.http.HttpRequest.newBuilder(url("/")).header("Accept", "text/html").build();
+            assertEquals(302, client.send(home, java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode());
+            assertEquals(302, login(client, "admin", "admin").statusCode());
+            assertEquals(200, client.send(home, java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode());
+        }
+    }
+
+    @Test
     void startupInstallsUndoGuardsOnPreviouslyRegisteredTables() throws Exception {
         var admin = new Browser("admin", "admin");
         long id = admin.create("CREATE TABLE undo_legacy(k int PRIMARY KEY, n int)");

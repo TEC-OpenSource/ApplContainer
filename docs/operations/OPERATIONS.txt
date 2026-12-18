@@ -64,22 +64,48 @@ ApplContainer 운영
 
    설치 폴더 이동 (같은 서버, 같은 운영 계정)
 
-   설치 폴더 전체를 옮긴 뒤 새 폴더에서 아래 명령을 실행합니다.
-   프로젝트 이름을 따로 지정했다면 COMPOSE_PROJECT_NAME을 기존과 동일하게 설정합니다.
+   새 폴더에서 실행합니다. relocate.sh는 .install-state.json에서 기존 프로젝트 이름과 설치 방식을
+   읽습니다. COMPOSE_PROJECT_NAME을 따로 설정했다면 기존 프로젝트 이름과 같아야 합니다.
+   이동 중에는 접속이 끊깁니다. 설치, 설정 변경, 업그레이드를 동시에 진행하지 않습니다.
 
-     sh scripts/start.sh
+   A. 기존 폴더가 그대로 있는 경우
 
-   이동 전이라면 먼저 sh scripts/stop.sh로 중지하는 것을 권장합니다. 실행 중인 상태로 이동해도
-   start.sh가 이전 경로를 확인한 뒤 해당 컨테이너를 중지하고 새 경로로 다시 만듭니다.
-   접속 중인 사용자의 세션이 종료됩니다. 경로와 컨테이너 설정이 같으면 기존 컨테이너를 재사용합니다.
+     mkdir -p /app/applcontainer
+     cd /app/applcontainer
+     sh /home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer --check
+     sh /home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer
+
+   /home/user/applcontainer는 기존 경로, /app/applcontainer는 비어 있는 새 경로입니다.
+   --check는 설치 기록, 컨테이너, 이미지, 키와 암호문, FULL의 DB 볼륨을 점검합니다.
+   점검이 끝나면 --check를 빼고 실행합니다. 숨김 파일을 포함한 설치 폴더 전체를 복사하므로
+   새 경로에 충분한 공간이 필요합니다. 원본은 보존합니다. 성공 후에는 새 경로에서만 운영합니다.
+   기존 서비스가 모두 실행 중이고 ready 복구가 필요 없는 경우 새 경로 기동 실패 시 원래 경로에서
+   다시 기동을 시도합니다. DB 데이터 변경은 되돌리지 않습니다.
+
+   B. 이미 설치 폴더 전체를 옮겼고 이전 경로가 없는 경우
+
+     cd /app/applcontainer
+     sh scripts/relocate.sh --check
+     sh scripts/relocate.sh
+
+   기존 키, 암호문과 설치 정보가 일치하면 누락되거나 비어 있는 .vault/ready를 복구합니다.
+   이전 폴더가 없는 경우 원래 경로로 자동 복구할 수 없습니다. 오류가 발생하면 두 폴더와 키를
+   그대로 보존하고 TROUBLESHOOTING.txt 11번을 참고합니다.
+
+   v1.7 배포본에는 relocate.sh가 없습니다. scripts/relocate.py 한 파일만 별도로 반입해도 됩니다.
+   위 명령의 sh .../relocate.sh 부분을 python3 /tmp/relocate.py로 바꾸고 나머지 옵션은 그대로 둡니다.
+
+   설치 폴더를 직접 옮길 때는 먼저 sh scripts/stop.sh로 중지합니다. 기존 컨테이너와 설치 정보가
+   모두 정상이라면 새 경로에서 sh scripts/start.sh만 실행해도 경로 변경을 감지합니다.
 
    FULL           WAS와 DB 컨테이너를 다시 만듭니다. 기존 DB 볼륨을 그대로 연결합니다.
    Application    WAS 컨테이너만 다시 만듭니다. 외부 DB는 계속 실행됩니다.
 
    .keys, .vault, .install-state.json 등 숨김 파일과 env.properties, db.properties를 함께 옮깁니다.
    .install-state.json은 기동 시 설치 경로, 프로젝트 이름, 설치 방식과 DB 종류를 기록합니다.
-   DB_TLS_DIR, DB_INIT_DIR에 직접 지정한 절대 경로는 이동 후 실제 경로에 맞게 수정합니다.
-   이전 폴더가 남아 있으면 다른 설치와 구분할 수 없어 교체를 중단합니다. TROUBLESHOOTING.txt 11번을 참고합니다.
+   relocate.sh는 env.properties의 DB_TLS_DIR과 DB_INIT_DIR 중 이전 폴더 내부를 가리키는
+   절대 경로만 새 경로에 맞게 변경합니다. 외부 디렉터리는 그대로 사용합니다.
+   start.sh만 사용하면 절대 경로는 직접 수정합니다.
 
    자동 재생성은 이 기능이 포함된 start.sh와 full-service.py가 필요합니다.
    기존 v1.5 배포본의 스크립트를 그대로 쓰는 경우에는 이동 전에 기존 설치 폴더에서 위의 down을

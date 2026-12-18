@@ -44,7 +44,7 @@ PostgreSQL의 데이터 디렉터리는 명명된 볼륨 `database`에 저장합
 1. `env.properties`가 없는 디렉터리에서 다음 명령을 실행합니다. TLS를 사용하면 `db/tls/`에 [DB 서버의 CA 인증서](../database/DB-TLS.txt)를 등록합니다.
 
 ```sh
-podman build -f Containerfile -t localhost/applcontainer:1.7.0 .
+podman build -f Containerfile -t localhost/applcontainer:1.8.0 .
 cp deploy/application/env.properties.example env.properties
 mkdir -p db/tls db-site
 umask 077

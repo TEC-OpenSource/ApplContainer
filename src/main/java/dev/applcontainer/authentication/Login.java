@@ -72,6 +72,8 @@ public class Login {
                         auth ->
                                 auth.requestMatchers(
                                                 "/login",
+                                                "/favicon.ico",
+                                                "/js/error.js",
                                                 "/css/**",
                                                 "/actuator/health",
                                                 "/actuator/health/readiness",

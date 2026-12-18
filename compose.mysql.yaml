@@ -21,7 +21,7 @@ services:
       timeout: 3s
       retries: 30
   application:
-    image: localhost/applcontainer:1.7.0
+    image: localhost/applcontainer:1.8.0
     build:
       context: .
       dockerfile: Containerfile

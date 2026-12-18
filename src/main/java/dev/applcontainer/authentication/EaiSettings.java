@@ -44,7 +44,8 @@ public class EaiSettings {
     Config current() {
         return app.statement("SELECT revision,enabled,endpoint,system_id,login_id,logout_id"
                 + " FROM {users}.eai_settings WHERE id=1").query((r,i) -> new Config(r.getLong(1),r.getBoolean(2),
-                r.getString(3),r.getString(4),r.getString(5),r.getString(6))).single();
+                r.getString(3),r.getString(4),r.getString(5),r.getString(6)))
+                .optional().orElseThrow(dev.applcontainer.database.Stores.MissingInitialData::new);
     }
 
     public Config view() {

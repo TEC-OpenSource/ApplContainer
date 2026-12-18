@@ -24,12 +24,12 @@ python3 scripts/package-deploy.py --platform linux/arm64 --output-dir dist/arm64
 
 ## 산출물과 전달
 
-기본 출력 경로는 `dist/`입니다. 파일명은 `pom.xml`의 버전을 따릅니다. 아래는 1.7.0 예시입니다.
+기본 출력 경로는 `dist/`입니다. 파일명은 `pom.xml`의 버전을 따릅니다. 아래는 1.8.0 예시입니다.
 
 | 대상 서버 | 배포 파일 | 체크섬 파일 |
 |---|---|---|
-| Linux AMD64 (x86_64) | `applcontainer-1.7.0-linux-amd64.tar` | `applcontainer-1.7.0-linux-amd64.tar.sha256` |
-| Linux ARM64 (aarch64) | `applcontainer-1.7.0-linux-arm64.tar` | `applcontainer-1.7.0-linux-arm64.tar.sha256` |
+| Linux AMD64 (x86_64) | `applcontainer-1.8.0-linux-amd64.tar` | `applcontainer-1.8.0-linux-amd64.tar.sha256` |
+| Linux ARM64 (aarch64) | `applcontainer-1.8.0-linux-arm64.tar` | `applcontainer-1.8.0-linux-arm64.tar.sha256` |
 
 1. 출력 경로에서 `sha256sum -c 파일명.tar.sha256`으로 해당 tar를 검증합니다.
 2. 애플리케이션을 실행할 서버의 CPU에 맞는 tar와 체크섬 파일을 함께 전달합니다.

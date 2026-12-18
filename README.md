@@ -119,7 +119,11 @@ sh scripts/start.sh
 
 FULL에서 [컨테이너만 초기화](docs/operations/OPERATIONS.txt)하려면 `sh scripts/reset.sh`를 실행함. 다시 기동하면 기존 DB와 설정으로 컨테이너를 생성함
 
-같은 서버에서 [설치 폴더를 이동](docs/operations/OPERATIONS.txt)한 뒤 새 폴더에서 `sh scripts/start.sh`를 실행하면 변경된 경로로 컨테이너를 다시 생성함. 기존 DB와 설정은 유지함
+### 설치 폴더 이동
+
+같은 서버에서 같은 운영 계정으로 [설치 폴더를 이동](docs/operations/OPERATIONS.txt)할 수 있음. 이미 폴더 전체를 옮겼다면 새 폴더에서 `sh scripts/relocate.sh --check`로 점검한 뒤 `sh scripts/relocate.sh`를 실행함
+
+기존 폴더가 남아 있다면 비어 있는 새 폴더에서 기존 폴더의 `scripts/relocate.sh`에 `--from 기존경로`를 지정함. 기존 DB와 설정은 유지함
 
 ### WAS와 운영 스크립트 업그레이드
 

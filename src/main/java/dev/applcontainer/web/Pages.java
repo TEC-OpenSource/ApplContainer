@@ -4,9 +4,11 @@ import dev.applcontainer.authorization.Access;
 import dev.applcontainer.database.Dialect;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 
 @Controller
@@ -17,6 +19,18 @@ public class Pages {
     public Pages(Access access, Dialect dialect) {
         this.access = access;
         this.dialect = dialect;
+    }
+
+    @ExceptionHandler({org.springframework.dao.DataAccessException.class,
+            org.springframework.transaction.TransactionException.class})
+    void unavailable(HttpServletRequest request, HttpServletResponse response, Exception error)
+            throws java.io.IOException {
+        dev.applcontainer.audit.EventContext.unavailable(request, response, error);
+    }
+
+    @ExceptionHandler(Problem.class)
+    void denied(HttpServletResponse response, Problem error) throws java.io.IOException {
+        response.sendError(error.status.value());
     }
 
     private void flash(HttpServletRequest request, Model model, String key) {

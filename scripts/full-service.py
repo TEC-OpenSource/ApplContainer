@@ -140,8 +140,12 @@ def startup_project(project, engine, preflight=False):
             raise ValueError(f'기존 설치 파일을 확인하세요: {path}')
     groups = ['application', engine] if engine else ['application']
     ready = VAULT / 'ready'
-    if set(current) != set(groups) or not ready.is_file() or ready.read_text().splitlines() != groups:
-        raise ValueError('기존 컨테이너와 .vault/ready의 설치 구성을 확인하세요.')
+    if set(current) != set(groups):
+        raise ValueError(f'설치에 필요한 컨테이너: {groups}, 확인된 컨테이너: {sorted(current)}. '
+                         '새 폴더에서 sh scripts/relocate.sh --check를 실행하세요.')
+    if not ready.is_file() or ready.read_text().splitlines() != groups:
+        raise ValueError(f'.vault/ready가 없거나 설치 구성과 다릅니다. 필요한 항목: {groups}. '
+                         '새 폴더에서 sh scripts/relocate.sh --check를 실행하세요.')
     # v1.5 installations predate the local record. Require the original Compose
     # working directory and the exact packaged images, not just a project name.
     images = {line.split()[0]: line.split()[1] for line in (ROOT / 'IMAGES.txt').read_text().splitlines()

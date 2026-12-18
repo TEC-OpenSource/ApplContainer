@@ -19,6 +19,12 @@ import java.util.Map;
 
 @Configuration
 public class Stores {
+    public static final class MissingInitialData extends org.springframework.dao.EmptyResultDataAccessException {
+        public MissingInitialData() {
+            super(1);
+        }
+    }
+
     public record Store(
             HikariDataSource pool, JdbcClient sql, TransactionTemplate tx, SchemaNames names) {
         Store(HikariDataSource pool, SchemaNames names) {

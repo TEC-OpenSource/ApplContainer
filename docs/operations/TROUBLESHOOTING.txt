@@ -89,6 +89,10 @@ ApplContainer 오류 확인
 
 7. Application 선택 후 db/dba/가 없거나 로그인 시 EmptyResultDataAccessException이 발생할 때
 
+   로그인할 때 HTTP 503과 함께 ‘필수 초기 데이터가 없습니다’가 나오면 하단의 요청 ID를 복사합니다.
+   WAS 로그에서 같은 요청 ID의 event=DATABASE를 찾아 source를 확인합니다. DB 담당자에게는
+   요청 ID와 확인이 필요한 항목을 전달합니다. 다른 503 오류는 초기 데이터 누락으로 단정하지 않습니다.
+
    설치 방식만 선택하면 db/dba/는 생기지 않습니다. ApplContainer를 처음 설치한다면 README.txt 2-2의 A를 따릅니다.
    이미 WAS를 기동했거나 설치 상태가 불분명하면 기존 설치 폴더에서 점검 파일을 따로 만듭니다.
 
@@ -170,6 +174,15 @@ ApplContainer 오류 확인
    컨테이너가 생성되기 전의 오류는 podman logs에 남지 않습니다.
 
 11. 설치 폴더 이동 후 이전 경로의 private.pem을 찾거나 자동 재생성이 중단되는 경우
+
+   새 폴더에서 sh scripts/relocate.sh --check를 실행합니다. 기존 설치가 원래 경로에 남아 있다면
+   OPERATIONS.txt의 설치 폴더 이동 A 절차를 따릅니다. v1.7에서는 relocate.py 한 파일을 반입해
+   python3 /tmp/relocate.py --check로 점검할 수 있습니다.
+
+   .vault/ready는 Application이면 application 한 줄, FULL이면 application 다음 줄에 postgres
+   또는 mysql을 기록합니다. 파일이 없거나 비어 있다면 설치 기록과 암호문을 검증한 뒤 --check를
+   빼고 실행하면 복구합니다. 다른 DB가 적혀 있거나 .install-state.json, .keys, .vault의 원본을
+   확인할 수 없으면 중단합니다. 파일을 임의로 만들거나 연결 계정을 새로 생성하지 않습니다.
 
    Podman은 컨테이너 생성 시점의 절대 경로를 기억합니다. restart만으로는 경로가 바뀌지 않습니다.
    새 폴더에서 같은 운영 계정과 프로젝트 이름으로 sh scripts/start.sh를 실행합니다.

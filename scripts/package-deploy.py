@@ -104,6 +104,7 @@ def export_image(package, name, tag, platform):
 
 def copy_files(package):
     for name in ('LICENSE', 'db.properties.example', 'scripts/configure-db.py', 'scripts/select-install.py', 'scripts/start-service.sh', 'scripts/start.sh',
+                 'scripts/relocate.sh', 'scripts/relocate.py',
                  'scripts/upgrade.sh', 'scripts/upgrade.py', 'scripts/stop.sh', 'scripts/reset.sh', 'scripts/compose.sh', 'scripts/full-service.py', 'scripts/credentials.py', 'scripts/WasDbProbe.java',
                  'db/init/01-roles.sql', 'db/mysql/01-bootstrap.sh', 'db/upgrade/rebind.sql'):
         dst = package / name

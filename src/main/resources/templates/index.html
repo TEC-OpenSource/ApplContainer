@@ -5,6 +5,7 @@
     <meta name="csrf-token" th:content="${_csrf.token}">
     <meta name="csrf-header" th:content="${_csrf.headerName}">
     <title th:text="${page == 'query' ? 'SQL Query' : page == 'crud' ? 'Data Editor' : page == 'users' ? 'User Management' : page == 'history' ? 'History Management' : page == 'tables' ? 'Table Management' : 'Table Explorer'} + ' · ApplContainer'">ApplContainer</title>
+    <link rel="icon" th:href="@{/favicon.ico}">
     <link rel="stylesheet" th:href="@{/css/workspace.css}">
     <script type="module" th:src="@{/js/app.js}"></script>
 </head>

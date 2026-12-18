@@ -18,6 +18,7 @@ ENTRYPOINT = ['/bin/sh', '/opt/appl-scripts/start-service.sh', 'application']
 # start-service.sh is shared with the DB container and checked by compatible().
 HOST_TOOLS = (
     'scripts/start.sh', 'scripts/stop.sh', 'scripts/reset.sh', 'scripts/compose.sh',
+    'scripts/relocate.sh', 'scripts/relocate.py',
     'scripts/full-service.py', 'scripts/credentials.py', 'scripts/WasDbProbe.java',
     'scripts/configure-db.py', 'scripts/select-install.py', 'scripts/upgrade.sh', 'scripts/upgrade.py',
 )

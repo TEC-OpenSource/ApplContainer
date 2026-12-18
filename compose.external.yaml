@@ -1,6 +1,6 @@
 services:
   application:
-    image: localhost/applcontainer:1.7.0
+    image: localhost/applcontainer:1.8.0
     entrypoint: ["/bin/sh", "/opt/appl-scripts/start-service.sh", "application"]
     tmpfs:
       - /run/appl-private:mode=1777

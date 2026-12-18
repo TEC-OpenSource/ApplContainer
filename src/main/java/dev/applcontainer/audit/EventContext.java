@@ -125,13 +125,18 @@ public class EventContext extends OncePerRequestFilter {
             throws ServletException, IOException {
         long start = System.nanoTime();
         REQUEST.set(new Request(database));
+        // The servlet error dispatch runs after this filter clears its thread-local state.
+        req.setAttribute("appl.requestId", id());
         res.setHeader("X-Request-ID", id().toString());
         try {
             chain.doFilter(req, res);
         } catch (org.springframework.dao.DataAccessException | org.springframework.transaction.TransactionException error) {
-            // Security filters run outside the MVC exception handler. Never forward JDBC messages to the servlet error page.
-            failure(error, "REQUEST", null, null);
-            if (!res.isCommitted()) res.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+            // The login success handler checks permissions after Spring has saved the session.
+            if ("POST".equals(req.getMethod()) && "/login".equals(req.getServletPath())) {
+                var session = req.getSession(false);
+                if (session != null) session.invalidate();
+            }
+            unavailable(req, res, error);
         } finally {
             if (res.getStatus() >= 400)
                 event(
@@ -151,5 +156,13 @@ public class EventContext extends OncePerRequestFilter {
             REQUEST.remove();
             ACTOR.remove();
         }
+    }
+
+    public static void unavailable(HttpServletRequest req, HttpServletResponse res, Exception error)
+            throws IOException {
+        failure(error, "REQUEST", null, null);
+        if (error instanceof dev.applcontainer.database.Stores.MissingInitialData)
+            req.setAttribute("appl.missingInitialData", true);
+        if (!res.isCommitted()) res.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
     }
 }
