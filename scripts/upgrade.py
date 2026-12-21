@@ -10,7 +10,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 ARCHIVE = 'archives/application.oci.tar'
@@ -152,6 +155,42 @@ def stage_tools(package, staged, incoming, tools):
 
 def inspect(*ids):
     return json.loads(podman('container', 'inspect', *ids))
+
+
+def find_installation():
+    """Resolve a single installed project from its WAS, including stopped containers."""
+    project = os.environ.get('COMPOSE_PROJECT_NAME')
+    ids = podman('ps', '-aq', '--filter', 'label=com.docker.compose.service=application').split()
+    candidates = []
+    for item in inspect(*ids) if ids else []:
+        labels = item['Config'].get('Labels') or {}
+        name = labels.get('com.docker.compose.project', '')
+        if not TAG.fullmatch(item.get('ImageName', '')) or (project and name != project):
+            continue
+        directory = Path(labels.get('com.docker.compose.project.working_dir') or '')
+        if (not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]*', name)
+                or labels.get('io.podman.compose.project', name) != name
+                or not directory.is_absolute() or directory == Path('/') or directory.resolve() != directory):
+            raise ValueError('기존 WAS의 프로젝트와 설치 경로를 확인하세요.')
+        mounts = {m['Destination']: m.get('Source') for m in item.get('Mounts', [])}
+        for target, relative in (('/opt/appl-scripts', 'scripts'), ('/run/appl-vault', '.vault/application'),
+                                 ('/run/appl-key.pem', '.keys/application/private.pem')):
+            if mounts.get(target) != str(directory / relative):
+                raise ValueError('기존 WAS의 설치 경로와 마운트가 다릅니다: ' + name)
+        candidates.append((name, directory))
+    if not candidates:
+        raise ValueError('기존 WAS를 찾지 못했습니다. 설치 계정과 podman ps -a를 확인하세요. '
+                         '처음 설치할 때는 README.txt의 설치 방식 선택부터 진행하세요.')
+    if len(candidates) != 1:
+        names = ', '.join(name for name, _ in candidates)
+        raise ValueError(f'기존 WAS가 여러 개입니다: {names}. COMPOSE_PROJECT_NAME으로 선택하세요.')
+    name, root = candidates[0]
+    for path in ('deployment-target', 'deployment-engine', 'db.properties', '.vault/application/secrets.cms',
+                 '.keys/application/private.pem'):
+        if not (root / path).is_file() or (root / path).resolve() != root / path:
+            raise ValueError(f'기존 설치 파일이 없습니다: {root / path}. 폴더를 삭제했다면 신규 설치가 필요합니다. '
+                             '컨테이너와 DB는 변경하지 않았습니다. README.txt를 확인하세요.')
+    return root
 
 
 def active_was(root, mode, engine):
@@ -400,26 +439,59 @@ def interrupt(signum, frame):
 
 def directories(home, current, other):
     installed = (home / 'deployment-target').is_file()
-    if not other and not installed and (current / 'deployment-target').is_file():
-        return current, home
-    if not other:
-        prompt = '새 배포본' if installed else '기존 설치'
-        if not sys.stdin.isatty():
-            raise ValueError(prompt + ' 폴더를 지정하세요. ./scripts/upgrade.sh --help')
-        other = input(prompt + ' 폴더 경로: ').strip()
-        if not other:
-            raise ValueError('폴더를 지정하지 않아 취소했습니다.')
-    path = Path(other).expanduser().resolve(strict=True)
+    if other:
+        path = Path(other).expanduser().resolve(strict=True)
+    elif not installed:
+        path = current if (current / 'deployment-target').is_file() else find_installation()
+    else:
+        choices = [p for p in (home / 'upgrade/applcontainer', home / 'upgrade', home / 'applcontainer')
+                   if (p / 'IMAGES.txt').is_file()]
+        for folder in (home / 'upgrade', home):
+            choices.extend(folder.glob('applcontainer-*-linux-*.tar'))
+        if len(choices) != 1:
+            raise ValueError(f'{home} 또는 upgrade 폴더에 새 배포본 한 개만 두세요. '
+                             f'tar와 .sha256 파일 또는 압축을 푼 applcontainer 폴더가 필요합니다. 발견: {len(choices)}개')
+        path = choices[0]
+        if path.resolve() != path:
+            raise ValueError('새 배포본은 심볼릭 링크가 아닌 실제 경로에 두세요.')
     root, package = (home, path) if installed else (path, home)
     if root == package or (package / 'deployment-target').exists():
         raise ValueError('새 tar를 기존 설치 폴더와 별도의 빈 폴더에 풀고 새 스크립트를 실행하세요.')
     return root, package
 
 
+@contextmanager
+def unpack(package):
+    if package.is_dir():
+        yield package
+        return
+    checksum = package.with_name(package.name + '.sha256')
+    if not checksum.is_file() or checksum.read_text().split() != [digest(package), package.name]:
+        raise ValueError('배포 파일과 .sha256 파일의 이름 및 체크섬을 확인하세요.')
+    # Do not extract links, devices, absolute paths or traversal entries, even on Python 3.9.
+    with tempfile.TemporaryDirectory(dir=package.parent, prefix='.incoming-') as tmp:
+        directory = Path(tmp) / 'applcontainer'
+        with tarfile.open(package, 'r:') as archive:
+            for entry in archive:
+                name = Path(entry.name)
+                if (not name.parts or name.parts[0] != 'applcontainer' or '..' in name.parts
+                        or not (entry.isfile() or entry.isdir())):
+                    raise ValueError('배포 파일에 허용되지 않은 경로 또는 형식이 있습니다.')
+                path = Path(tmp) / name
+                if entry.isdir():
+                    path.mkdir(parents=True, exist_ok=True)
+                else:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with path.open('xb') as out:
+                        shutil.copyfileobj(archive.extractfile(entry), out)
+                    path.chmod(0o755 if path.suffix == '.sh' else 0o644)
+        yield directory
+
+
 if __name__ == '__main__':
     os.umask(0o077)
     signal.signal(signal.SIGTERM, interrupt)
-    parser = argparse.ArgumentParser(prog='./scripts/upgrade.sh', description='기존 WAS와 운영 스크립트를 새 버전으로 교체합니다.')
+    parser = argparse.ArgumentParser(prog='./scripts/upgrade.sh', description='설치 폴더의 새 배포본으로 WAS와 운영 스크립트를 교체합니다.')
     parser.add_argument('directory', nargs='?', help='새 배포본에서 실행하면 기존 설치 폴더, 기존 설치에서 실행하면 새 배포본 폴더')
     parser.add_argument('--check', action='store_true', help='교체하지 않고 설치 상태와 새 배포본을 점검')
     args = parser.parse_args()
@@ -431,8 +503,11 @@ if __name__ == '__main__':
         with (root / '.install.lock').open('a') as install, (root / '.vault/.lock').open('a') as vault:
             for lock in (install, vault):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            upgrade(root, package, args.check)
+            with unpack(package) as incoming:
+                if (incoming / 'deployment-target').exists():
+                    raise ValueError('새 배포본에서는 설치 방식을 선택하지 마세요.')
+                upgrade(root, incoming, args.check)
     except BlockingIOError:
         sys.exit('다른 설치 또는 설정 작업이 진행 중입니다.')
-    except (OSError, ValueError, EOFError) as error:
+    except (OSError, ValueError, tarfile.TarError) as error:
         sys.exit(str(error))

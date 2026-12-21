@@ -12,6 +12,7 @@ from unittest.mock import Mock, call, patch
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import credentials
+import upgrade
 
 relocate = runpy.run_path(str(ROOT / 'scripts/relocate.py'))
 
@@ -243,6 +244,67 @@ class RelocationTest(unittest.TestCase):
         empty = self.root.parent / 'empty'
         empty.mkdir()
         check(self.old, empty, self.old)
+
+    def test_unpacked_script_uses_its_own_parent_even_from_other_directory(self):
+        home = self.root.parent / 'new'
+        (home / 'scripts').mkdir(parents=True)
+        (home / 'scripts/relocate.sh').touch()
+        with patch.object(upgrade, 'find_installation', return_value=self.root) as find:
+            self.assertEqual(relocate['locations'](home, self.old, None), (self.root, home, True))
+            self.assertEqual(relocate['locations'](self.root, self.root, None), (None, self.root, False))
+            find.assert_called_once()
+
+    def test_fresh_destination_keeps_packaged_tools_and_transfers_only_settings(self):
+        home = self.root.parent / 'fresh'
+        home.mkdir()
+        for root in (self.root, home):
+            (root / 'SHA256SUMS').write_text('')
+        (home / 'scripts').mkdir()
+        (home / 'scripts/start.sh').write_text('packaged')
+        for name in ('db/tls/ca.pem', 'im-secrets/IM_SETTINGS_KEY', 'certs/ca.pem', 'custom.sql'):
+            file = self.root / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text('fixture')
+        self.env.write_text('DB_TLS_DIR=certs\n')
+        relocate['transfer'](self.root, home, self.env, None, True)
+        self.assertFalse((home / '.keys').exists())
+        relocate['transfer'](self.root, home, self.env, None, False)
+        for name in ('db/tls/ca.pem', 'im-secrets/IM_SETTINGS_KEY', 'certs/ca.pem',
+                     '.keys/application/private.pem', '.vault/application/secrets.cms', 'env.properties'):
+            self.assertEqual((home / name).read_bytes(), (self.root / name).read_bytes())
+        self.assertFalse((home / 'custom.sql').exists())
+        self.assertEqual((home / 'scripts/start.sh').read_text(), 'packaged')
+        with self.assertRaisesRegex(ValueError, '기존 설정'):
+            relocate['check_package'](self.root, home)
+
+    def test_transfer_fails_without_partially_installing_or_overwriting(self):
+        home = self.root.parent / 'fresh'
+        home.mkdir()
+        for root in (self.root, home):
+            (root / 'SHA256SUMS').write_text('')
+        (home / 'db.properties').write_text('local')
+        with self.assertRaisesRegex(ValueError, '이미 설정'):
+            relocate['transfer'](self.root, home, self.env, None, False)
+        self.assertFalse((home / 'deployment-target').exists())
+        self.assertFalse((home / 'compose.yaml').exists())
+        self.assertEqual((home / 'db.properties').read_text(), 'local')
+
+    def test_transfer_keeps_full_database_image_after_was_only_upgrade(self):
+        home = self.root.parent / 'fresh'
+        home.mkdir()
+        name = 'archives/mysql.oci.tar'
+        for directory, version in ((self.root, 'previous'), (home, 'new')):
+            (directory / 'archives').mkdir()
+            (directory / name).write_text(version)
+            (directory / 'IMAGES.txt').write_text(
+                'localhost/applcontainer:2.1.1-arm64  hash  linux/arm64\n'
+                f'localhost/applcontainer-mysql:{version}  id  linux/arm64\nmysql source: {version}\n')
+            (directory / 'SHA256SUMS').write_text(
+                ''.join(f'{upgrade.digest(directory / path)}  {path}\n' for path in (name, 'IMAGES.txt')))
+        relocate['transfer'](self.root, home, self.env, 'mysql', False)
+        for path in (name, 'IMAGES.txt'):
+            self.assertEqual((home / path).read_text(), (self.root / path).read_text())
+            upgrade.verify(home, upgrade.checksums(home), path)
 
     def test_rollback_leaves_unrelated_installation_alone(self):
         self.service['inspect_project'].return_value = ({'application': self.item}, self.root.parent / 'other')

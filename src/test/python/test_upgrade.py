@@ -1,7 +1,9 @@
 import hashlib
+import io
 import json
 import os
 import runpy
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -86,17 +88,75 @@ class UpgradeTest(unittest.TestCase):
                 upgrade['upgrade'](self.root, self.package)
                 replace.assert_not_called()
 
-    def test_directory_selection_from_either_side_and_prompt(self):
+    def test_directory_selection_without_prompt(self):
         (self.package / 'deployment-target').unlink()
         resolve = upgrade['directories']
         pair = self.root, self.package
         self.assertEqual(resolve(self.package, self.root, None), pair)
         self.assertEqual(resolve(self.package, self.package, str(self.root)), pair)
         self.assertEqual(resolve(self.root, self.root, str(self.package)), pair)
-        with patch('sys.stdin.isatty', return_value=True), patch('builtins.input', return_value=str(self.package)):
-            self.assertEqual(resolve(self.root, self.root, None), pair)
+        with patch.dict(resolve.__globals__, find_installation=lambda: self.root), patch('builtins.input', self.fail):
+            self.assertEqual(resolve(self.package, self.package, None), pair)
+        with self.assertRaisesRegex(ValueError, '한 개만'):
+            resolve(self.root, self.root, None)
+        incoming = self.root / 'upgrade/applcontainer'
+        incoming.mkdir(parents=True)
+        (incoming / 'IMAGES.txt').touch()
+        self.assertEqual(resolve(self.root, self.package, None), (self.root, incoming))
+        (self.root / 'applcontainer-3.0.0-linux-arm64.tar').touch()
+        with self.assertRaisesRegex(ValueError, '2개'):
+            resolve(self.root, self.root, None)
         with self.assertRaisesRegex(ValueError, '별도의 빈 폴더'):
             resolve(self.root, self.root, str(self.root))
+
+    def test_verified_tar_under_installation_and_unsafe_entries(self):
+        path = self.root / 'applcontainer-1.4.0-linux-arm64.tar'
+        checksum = path.with_name(path.name + '.sha256')
+        self.assertFalse(path.exists())
+        for name in ['applcontainer/IMAGES.txt', 'applcontainer/../escape', '/invalid']:
+            with tarfile.open(path, 'w') as archive:
+                item = tarfile.TarInfo(name)
+                item.size = 2
+                archive.addfile(item, io.BytesIO(b'ok'))
+            self.assertEqual(upgrade['directories'](self.root, self.package, None), (self.root, path))
+            with self.assertRaisesRegex(ValueError, '체크섬'), upgrade['unpack'](path):
+                self.fail()
+            checksum.write_text(upgrade['digest'](path) + '  ' + path.name + '\n')
+            if name.endswith('IMAGES.txt'):
+                with upgrade['unpack'](path) as folder:
+                    self.assertEqual((folder / 'IMAGES.txt').read_bytes(), b'ok')
+            else:
+                with self.assertRaisesRegex(ValueError, '경로'), upgrade['unpack'](path):
+                    self.fail()
+            self.assertFalse(list(self.root.glob('.incoming-*')))
+
+    def test_find_single_was_or_fail_before_modifying_anything(self):
+        find = upgrade['find_installation']
+        labels = {'com.docker.compose.project': 'test', 'com.docker.compose.project.working_dir': str(self.root)}
+        mounts = {'/opt/appl-scripts': 'scripts', '/run/appl-key.pem': '.keys/application/private.pem',
+                  '/run/appl-vault': '.vault/application'}
+        app = dict(self.app, ImageName=self.old[0],
+                   Config={'Labels': labels}, Mounts=[dict(Destination=k, Source=str(self.root / v))
+                                                    for k, v in mounts.items()])
+        items = []
+        with patch.dict(os.environ, {}, clear=True), patch.dict(
+                find.__globals__, inspect=lambda *_: items, podman=lambda *_: 'test'):
+            with self.assertRaisesRegex(ValueError, '처음 설치'):
+                find()
+            items.append(app)
+            with self.assertRaisesRegex(ValueError, '신규 설치'):
+                find()
+            for name in ('db.properties', '.vault/application/secrets.cms', '.keys/application/private.pem'):
+                (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+                (self.root / name).touch()
+            self.assertEqual(find(), self.root)
+            items.append(app)
+            with self.assertRaisesRegex(ValueError, '여러 개'):
+                find()
+            items.pop()
+            app['Mounts'][0]['Source'] = '/other/scripts'
+            with self.assertRaisesRegex(ValueError, '마운트'):
+                find()
 
     def test_preflight_and_mixed_installation_do_not_stop_was(self):
         before = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}

@@ -10,23 +10,8 @@ ApplContainer 오류 확인
 
 1. Existing database volume
 
-   FULL 설치 파일을 지워도 Podman 볼륨은 남습니다. init이 같은 프로젝트의 DB 볼륨을 발견한 상태입니다.
-   기본 이름은 PostgreSQL이 applcontainer_database, MySQL이 applcontainer_mysql_database입니다.
-
-   기존 데이터로 다시 시작
-     원래 설치 디렉터리에서 env.properties, .keys와 .vault가 해당 DB의 설정인지 확인합니다.
-     컨테이너가 중지 상태면 ./scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" start를 실행합니다.
-     컨테이너가 없으면 ./scripts/start.sh를 실행합니다.
-     기존 설정을 잃어버렸다면 4번을 먼저 확인합니다.
-
-   기존 DB를 유지하면서 독립 설치
-     빈 디렉터리에서 README.txt 1단계를 진행하고 2-1의 full 명령만 실행한 뒤 새 프로젝트 이름을 지정합니다. 아래는 예시입니다.
-
-       export COMPOSE_PROJECT_NAME=appltest
-
-     podman volume ls로 새 이름의 볼륨이 없는지 확인합니다. env.properties의 APP_PORT도 비어 있는 포트로 바꿉니다.
-     새 프로젝트 이름으로 ./scripts/start.sh를 실행하고 이후 명령에서도 같은 이름을 사용합니다.
-     이 구성은 빈 DB로 시작합니다. 기존 데이터를 사용하려고 프로젝트 이름을 바꾸면 안 됩니다.
+   설치 폴더를 지워도 Podman DB 볼륨은 남습니다. 같은 프로젝트에 기존 볼륨이 있으면
+   초기화를 중단합니다. 아래 15번의 FULL 복구 절차를 따릅니다.
 
 2. Select the installation mode in a fresh directory / This directory already has another installation mode
 
@@ -202,6 +187,10 @@ ApplContainer 오류 확인
    새 폴더에서 ./scripts/relocate.sh --check를 실행합니다. 기존 설치가 원래 경로에 남아 있다면
    OPERATIONS.txt의 설치 폴더 이동 A 절차를 따릅니다.
 
+   새 tar에는 .keys와 .vault가 들어 있지 않습니다. 이전 설치를 지웠고 설치 파일도 복원할 수 없다면
+   경로 이동이나 버전 변경을 중단하고 README.txt 첫 부분의 신규 설치 안내를 따릅니다. 컨테이너 이름과
+   포트가 겹치지 않는지 확인합니다. 외부 DB나 기존 볼륨은 자동으로 초기화되지 않습니다.
+
    .install-state.json이 없을 때 아래 오류가 발생할 수 있습니다.
 
    - v1.8 배포본에서 ‘기존 설치 파일을 확인하세요’와 함께 .install-state.json이 표시됩니다.
@@ -234,7 +223,8 @@ ApplContainer 오류 확인
 
    Podman은 컨테이너 생성 시점의 절대 경로를 기억합니다. restart만으로는 경로가 바뀌지 않습니다.
    새 폴더에서 같은 운영 계정과 프로젝트 이름으로 ./scripts/start.sh를 실행합니다.
-   기존 경로가 남아 있거나 설치 정보가 일치하지 않으면 자동 교체를 진행하지 않습니다.
+   설정과 키를 복사한 상태에서 기존 경로가 남아 있거나 설치 정보가 일치하지 않으면 자동 교체하지 않습니다.
+   원래 폴더와 설정을 모두 삭제했다면 아래 15번을 따릅니다.
 
      cat deployment-target deployment-engine
      podman ps -a
@@ -286,3 +276,50 @@ ApplContainer 오류 확인
    chmod u+x scripts/*.sh를 한 번 실행합니다. 명령은 ./scripts/start.sh 형태입니다.
    실행 권한이 있어도 noexec로 마운트된 경로라면 운영 정책에 따라 실행 가능한 경로를 사용합니다.
    기존 WAS 버전 확인과 Application 재설치 순서는 UPGRADE.txt 5~6번을 따릅니다.
+
+15. 설치 폴더를 삭제했는데 기존 컨테이너나 DB 볼륨이 남아 있을 때
+
+   설치에 사용한 계정으로 실행합니다. 프로젝트 이름을 따로 지정했다면 기존 이름을 사용합니다.
+
+     podman ps -a --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}'
+     podman volume ls
+
+   FULL | 기존 DB 볼륨이 있어 기동을 중단한 경우
+
+   기본 볼륨 이름은 PostgreSQL이 applcontainer_database, MySQL이 applcontainer_mysql_database입니다.
+   기존 설정과 키가 없으면 볼륨만으로 WAS의 DB 접속 정보를 복구할 수 없습니다. DB 종류를 바꿔
+   선택한 경우에도 같은 프로젝트에 기존 볼륨이 있으면 중단합니다. 기존 컨테이너는 중지하지 않습니다.
+
+   1) 오류에 표시된 프로젝트와 볼륨 이름을 대조합니다. 아래 예시는 PostgreSQL입니다.
+
+        podman volume inspect applcontainer_database
+
+   2) 원래 설치 폴더를 같은 경로에 숨김 파일까지 복원합니다. 기존 배포본과 같은 버전의
+      deployment-target, deployment-engine, compose.yaml, env.properties(이전 버전은 .env),
+      db.properties, .keys, .vault, .install-state.json을 확인합니다. 키와 암호문은 같은 설치에서
+      가져와야 합니다. 설정 파일만 남았거나 새로 만든 키로는 복호화할 수 없습니다.
+   3) 원래 DB 종류와 프로젝트 이름을 확인한 뒤 복원한 폴더에서 ./scripts/start.sh를 실행합니다.
+      로그인 후 사용자와 업무 데이터를 확인합니다. 경로 변경은 복구 후 OPERATIONS.txt에 따라 진행합니다.
+   4) 원본이 없으면 현재 상태를 유지하고 OS 운영자와 DBA에게 설치 폴더 복원 또는 DB 접근 복구를
+      요청합니다. 새 키를 만들거나 새 프로젝트 이름으로 기동해도 기존 DB에 연결되지 않습니다.
+      reset.sh, down -v, podman volume rm은 복구 방법이 아닙니다.
+
+   Application | 기존 WAS 교체가 중단된 경우
+
+   - DB 접속 확인에 실패하면 이전 WAS를 중지하지 않습니다. db.properties의 주소, 계정, 사용자 테이블
+     이름과 TLS 설정을 확인합니다. 기존 DB인데 최초 관리자 비밀번호를 묻는다면 입력을 중단합니다.
+   - 같은 프로젝트의 Application WAS 한 개만 교체합니다. 프로젝트, 서비스, 이미지, 설치 경로,
+     마운트가 일치하지 않거나 FULL 컨테이너가 섞여 있으면 자동으로 정리하지 않습니다.
+     아래 명령의 WAS이름은 앞에서 확인한 실제 이름으로 바꿉니다.
+
+       podman inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' WAS이름
+       podman inspect --format '{{range .Mounts}}{{if eq .Destination "/run/appl-vault"}}{{.Source}}{{end}}{{end}}' WAS이름
+
+   - 새 WAS가 기동되지 않으면 기존 WAS의 이름을 복구합니다. 이전에 실행 중이었고 별도 경로에
+     원래 키와 설정이 남아 있으면 다시 기동합니다. 이전 경로를 지웠거나 같은 위치에 새로 풀었으면
+     기존 컨테이너는 중지 상태로 보존합니다. 포트와 설정을 확인하고 새 폴더에서 ./scripts/start.sh를
+     다시 실행합니다. 기존 설정과 로그인 세션은 새 배포본에서 되살릴 수 없습니다.
+   - .was-replace에는 처음 확인한 WAS의 ID가 들어 있습니다. ID가 달라졌거나 이름에 -previous-가
+     붙은 WAS까지 여러 개가 보이면 교체를 반복하지 않습니다. podman ps -a --no-trunc로 ID와
+     설치 경로를 대조하고 어떤 WAS가 실제 서비스 중인지 확인합니다. 다른 프로젝트의 컨테이너나
+     DB 볼륨은 정리하지 않습니다.

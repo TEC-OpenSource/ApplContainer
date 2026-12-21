@@ -11,6 +11,7 @@ dist/
 .keys/
 .vault/
 .install-state.json
+.was-replace
 .env.mysql
 db-site/
 db-tls/

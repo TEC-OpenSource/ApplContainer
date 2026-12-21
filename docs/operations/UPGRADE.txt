@@ -10,7 +10,7 @@ WAS 버전과 이미지 ID가 모두 같으면 WAS를 중지하지 않고 변경
    작업 중 다른 설치, 재기동, 초기화, DB 계정 변경을 실행하지 않습니다.
    설치 경로에 새 WAS 이미지 파일을 복사할 여유 공간과 Podman 이미지 저장 공간을 확보합니다.
 
-   v1.7에서 v2.1.1로 바로 올릴 때도 2번의 새 배포본 스크립트를 사용합니다.
+   v2.1.1 이하에서 v2.1.2로 올릴 때는 2번의 B 또는 C에 따라 새 배포본의 스크립트를 실행합니다.
    v2.0 스크립트는 PostgreSQL 설치 SQL이 추가된 것을 감지하면 교체 전에 중단합니다.
    기존 DB에 최초 설치 SQL을 다시 실행하지 않습니다.
 
@@ -39,51 +39,53 @@ WAS 버전과 이미지 ID가 모두 같으면 WAS를 중지하지 않고 변경
    MySQL         업무 스키마의 CRUD와 QUERY 권한을 확인합니다. 단일 스키마에서 기존 권한 변경
                  프로시저를 사용했다면 docs/installation/DBA-MYSQL.txt 4번과 8번을 확인합니다.
 
-   예시 디렉터리
-
-     applcontainer/       현재 서비스 중인 설치 폴더
-     new/applcontainer/   새 tar를 별도로 풀어 만든 폴더
-
-   서버 CPU에 맞는 tar와 .sha256 파일을 빈 new 폴더에 넣습니다.
-   new 폴더에서 아래 명령을 순서대로 실행합니다. 두 체크섬 검사가 모두 성공해야 합니다.
-
-     sha256sum -c applcontainer-*.tar.sha256
-     tar -xf applcontainer-*.tar
-     (cd applcontainer && sha256sum -c SHA256SUMS)
-
-   새 파일을 기존 설치 폴더에 덮어쓰지 않습니다. 새 버전의 select-install.py, start.sh는 실행하지 않습니다.
-   기존 WAS와 DB도 중지하지 않습니다. 기존 서버에서 변경한 설정이 있다면 먼저 적용하고 정상 기동을 확인합니다.
+   기존 경로를 유지합니다. 예를 들어 기존 설치가 /app/applcontainer이고 새 파일은 /app/incoming에
+   있다고 가정합니다. 설치할 CPU에 맞는 새 tar와 같은 이름의 .sha256 한 쌍만 준비합니다.
+   기존 폴더에 압축을 덮어 풀거나 원래 설치 파일을 지우지 않습니다. 최초 설치 SQL을 실행하지 않습니다.
 
 2. 교체
 
-   기존 설치 폴더로 이동합니다. 아래 명령은 위 예시의 new 폴더에서 시작합니다.
+   아래 A, B, C 중 한 가지만 선택합니다. 기존 WAS가 실행 중이어야 합니다. 새 배포본의 설치 방식을
+   선택하거나 새 WAS를 먼저 기동할 필요가 없습니다. 아래 명령에 --check를 붙이면 교체 전에 점검만 합니다.
 
-     cd ../applcontainer
-     cat deployment-target deployment-engine
-     ../new/applcontainer/scripts/upgrade.sh --check
-     ../new/applcontainer/scripts/upgrade.sh
+   A. 현재 설치 폴더에서 실행 (기존 설치가 v2.1.2 이상)
 
-   업그레이드 완료 후에도 기존 폴더가 운영 경로입니다. 기존 스크립트에 실행 권한이 없으면
-   기존 폴더에서도 chmod u+x scripts/*.sh를 실행합니다. 폴더 이름은 scripts입니다.
+     cd /app/applcontainer
+     cp /app/incoming/applcontainer-*.tar* .
+     ./scripts/upgrade.sh
 
-   v2.1.1부터 아래 방법으로도 교체할 수 있습니다. 위에서 이미 교체했다면 생략합니다.
-   새 배포본 폴더에서 ./scripts/upgrade.sh를 실행하면 기존 설치 폴더 경로를 묻습니다.
-   기존 설치 폴더 경로를 인자로 지정하면 입력을 생략합니다. --check는 교체 전 상태만 점검합니다.
+   scripts가 있는 기존 설치 폴더가 APP_HOME입니다. tar와 .sha256은 APP_HOME 또는 APP_HOME/upgrade
+   안에 둡니다. 스크립트가 체크섬을 확인하고 임시 디렉터리에 압축을 풉니다. 작업 후 임시 디렉터리는
+   삭제됩니다. 전달한 두 파일은 보존합니다. 다음 업그레이드 전에는 다른 곳으로 옮깁니다.
 
-     cd /app/new/applcontainer
-     ./scripts/upgrade.sh --check /app/applcontainer
-     ./scripts/upgrade.sh /app/applcontainer
+   직접 압축을 푼 경우 APP_HOME/upgrade/applcontainer, APP_HOME/upgrade 또는 APP_HOME/applcontainer
+   중 한 곳에 IMAGES.txt와 SHA256SUMS가 보이면 됩니다. 이때 원본 tar는 APP_HOME 밖에 둡니다.
+   대상이 여러 개면 실행하지 않습니다. 이 방식은 자동 탐색이 포함된 upgrade.sh에서 지원합니다.
 
-   v2.1 이하의 upgrade.sh에는 --check와 경로 입력 기능이 없습니다.
-   해당 배포본은 기존 설치 폴더에서 chmod u+x ../new/applcontainer/scripts/*.sh를 실행하고
-   ../new/applcontainer/scripts/upgrade.sh만 실행합니다.
+   B. 새 배포 파일을 별도 위치에 풀고 실행 (v2.1.1 이하에서 v2.1.2로 올릴 때 권장)
 
-   v1.5와 v1.5.1에 포함된 기존 upgrade.sh는 WAS만 교체합니다. 처음에는 반드시 위와 같이
-   운영 파일 자동 갱신 기능이 포함된 새 배포본의 upgrade.sh를 실행합니다.
-   두 버전의 DB 설치 SQL이 같고 운영 파일 자동 갱신 기능이 이미 적용됐다면
-   아래처럼 기존 설치 폴더에서 새 배포본 경로를 지정할 수도 있습니다.
+     cd /app/incoming
+     sha256sum -c applcontainer-*.tar.sha256
+     tar -xf applcontainer-*.tar
+     cd applcontainer
+     sha256sum -c SHA256SUMS
+     ./scripts/upgrade.sh
 
-     ./scripts/upgrade.sh ../new/applcontainer
+   이미 압축을 풀었다면 tar 명령을 생략합니다. 두 체크섬이 정상인지 확인한 뒤 실행합니다.
+   새 스크립트가 기존 WAS의 마운트에서 원래 경로를 찾습니다. 변경되는 폴더는 /app/applcontainer입니다.
+   설치가 여러 개면 기존 COMPOSE_PROJECT_NAME으로 선택합니다. 아래 C처럼 기존 폴더에서 새 스크립트를
+   실행해도 됩니다. 경로를 바꾸려면 같은 버전의 relocate.sh를 사용합니다.
+
+   C. v2.1.1 이하의 기존 스크립트에서 처음 갱신하는 경우
+
+   A 방식의 자동 탐색이 없으면 새 tar를 /app/incoming에 따로 풉니다. 기존 설치 폴더로 이동해서
+   새 배포본의 스크립트를 실행합니다. v2.1 이하의 배포본은 chmod u+x로 실행 권한을 먼저 부여합니다.
+
+     cd /app/applcontainer
+     /app/incoming/applcontainer/scripts/upgrade.sh
+
+   v2.1.1 배포본 폴더에서 직접 실행하면 기존 설치 경로를 묻습니다. v2.1 이하는 --check를 지원하지
+   않습니다. v1.5와 v1.5.1의 기존 스크립트는 WAS만 바꾸므로 새 스크립트를 사용합니다.
 
    설치 경로의 .vault를 사용하는 WAS와 Compose 프로젝트를 찾습니다. COMPOSE_PROJECT_NAME을 별도로
    지정했다면 기존 설치와 일치해야 합니다. 두 설치 방식 모두 DB 계정이나 포트를 다시 입력하지 않습니다.
@@ -109,7 +111,7 @@ WAS 버전과 이미지 ID가 모두 같으면 WAS를 중지하지 않고 변경
 
      기동·중지     start.sh, stop.sh, reset.sh, compose.sh, full-service.py
      설치·접속     select-install.py, configure-db.py, credentials.py, WasDbProbe.java
-     업그레이드    upgrade.sh, upgrade.py
+     이동·교체     relocate.sh, relocate.py, upgrade.sh, upgrade.py
 
    컨테이너 진입 스크립트 start-service.sh는 FULL에서 DB도 사용하므로 자동 교체하지 않습니다.
    DB 이미지와 볼륨, 설치 방식과 경로 기록, env.properties 또는 .env, db.properties, .keys, .vault,
@@ -163,9 +165,51 @@ WAS 버전과 이미지 ID가 모두 같으면 WAS를 중지하지 않고 변경
 
 6. Application만 새로 설치해 기존 외부 DB에 연결하기
 
-   기존 WAS를 중지하고 별도 경로와 새 프로젝트 이름으로 교체합니다. FULL에는 적용하지 않습니다.
-   새 버전의 tar를 빈 폴더에 풀고 체크섬을 확인합니다. 기존 폴더와 기존 컨테이너는 보존합니다.
-   외부 DB의 스키마, 업무 데이터, 사용자와 권한을 유지하므로 DBA 설치 SQL을 다시 실행하지 않습니다.
+   기존 폴더를 삭제한 경우에도 원하는 버전으로 바로 설치할 수 있습니다. FULL에는 적용하지 않습니다.
+   설치에 사용한 계정으로 새 tar를 빈 폴더에 풀고 체크섬을 확인합니다. 기존 DB에 설치 SQL을 다시 실행하지 않습니다.
+
+   A. 같은 프로젝트 이름으로 기존 WAS 교체
+
+   v2.1.2부터 자동 교체를 지원합니다. v2.1.1 이하의 배포본은 아래 B를 참고합니다.
+   기존 컨테이너를 중지하거나 삭제하지 않습니다. 새 폴더에서 아래 순서로 진행합니다.
+
+     podman ps -a --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}'
+     python3 scripts/select-install.py mysql application
+
+   PostgreSQL을 사용하면 mysql 대신 postgres를 입력합니다. 기존 프로젝트 이름이 기본값 applcontainer와
+   다르면 기존 이름을 COMPOSE_PROJECT_NAME에 지정합니다. env.properties에서 웹 포트를 확인합니다.
+   db.properties에 접속 정보, 스키마와 테이블 이름을 다시 입력합니다. 원래 키가 없으면 @vault를
+   그대로 복사할 수 없습니다. 필요한 TLS 인증서와 IM 설정 키도 해당 설치에서 복원합니다.
+
+     ./scripts/start.sh
+     podman ps -a --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}'
+
+   첫 기동에서 같은 프로젝트의 Application WAS 한 개를 확인합니다. 포트나 컨테이너 이름만으로
+   교체하지 않습니다. 같은 버전 또는 이전 버전의 WAS가 중지돼 있어도 교체할 수 있습니다.
+   DB 접속 확인 후 실행 중인 기존 WAS를 중지하므로 접속이 잠시 끊깁니다. 새 WAS의 버전, 설정,
+   상태와 로그인 화면 응답을 확인한 뒤 기존 WAS 컨테이너만 제거합니다. 로그인해 기존 데이터를 확인합니다.
+   실패하면 TROUBLESHOOTING.txt 15번에 따라 조치합니다.
+
+   B. 기존 설치를 보관하고 별도 프로젝트로 수동 전환
+
+   기존 폴더를 지웠고 v2.1.1 이하의 스크립트를 사용한다면 다음 순서로 진행합니다.
+
+   1) TROUBLESHOOTING.txt 15번의 명령으로 프로젝트 이름, 이미지와 마운트를 확인합니다.
+      기존 설치가 외부 DB를 쓰는 Application이고 중지할 WAS가 확실할 때만 진행합니다.
+   2) 기존 WAS가 실행 중이면 아래 WAS이름을 실제 이름으로 바꿔 중지합니다.
+
+        podman stop WAS이름
+
+   3) 새로 푼 폴더에서 사용하지 않는 프로젝트 이름을 지정하고 기존 DB에 연결합니다.
+
+        export COMPOSE_PROJECT_NAME=applcontainer_new
+        python3 scripts/select-install.py mysql application
+
+      PostgreSQL이면 mysql 대신 postgres를 입력합니다. 위 A와 같은 방법으로 설정을 입력한 뒤
+      ./scripts/start.sh를 실행합니다. 이후에도 새 프로젝트 이름을 지정합니다. 기존 로그인과 데이터를
+      확인한 다음 중지된 이전 WAS만 podman rm WAS이름으로 제거합니다.
+
+   기존 폴더와 접속 설정이 남아 있다면 아래 방법으로 설정을 가져올 수 있습니다.
 
    아래 예시는 기존 설치가 /app/applcontainer, 새 배포본이 /app/new/applcontainer입니다.
    기존 설치에서 사용한 COMPOSE_PROJECT_NAME을 확인한 뒤 시작합니다.

@@ -23,6 +23,18 @@ export TESTCONTAINERS_RYUK_DISABLED=true
 
 Linux Rootless Podman은 사용자 소켓을 활성화한 뒤 `DOCKER_HOST=unix://${XDG_RUNTIME_DIR}/podman/podman.sock`으로 설정할 수 있습니다. 테스트는 실제 PostgreSQL과 MySQL 컨테이너를 사용합니다. 최초 실행 전에 두 DB 이미지가 필요합니다. [Testcontainers 런타임 문서](https://java.testcontainers.org/supported_docker_environment/)
 
+## v2.1.2 폐쇄망 배포본 검증
+
+2026-12-22에 macOS ARM64, Rootless Podman 6.1.4, podman-compose 1.0.6에서 확인했습니다. Temurin JDK 25와 PostgreSQL 18.7, MySQL 9.7.4.1을 사용한 Maven 테스트 148건과 Python 테스트 112건이 모두 통과했습니다.
+
+- **배포 파일** · AMD64와 ARM64 tar의 SHA-256, 내부 파일 각 140개의 체크섬, 셸 스크립트 7개의 실행 권한을 확인했습니다. WAS와 DB 이미지의 태그, 아키텍처, 이미지 ID와 레이어를 검사했습니다. 두 WAS 이미지의 JAR 항목 519개가 별도 빌드와 일치했습니다.
+- **업그레이드** · PostgreSQL FULL과 외부 MySQL Application을 v2.1.1로 설치하고 테스트 행을 등록했습니다. 별도 폴더에 푼 v2.1.2에서 `./scripts/upgrade.sh --check`와 `./scripts/upgrade.sh`를 실행했습니다. 두 환경에서 기존 설치 경로를 자동으로 찾았고 DB 컨테이너 ID와 기동 시각, 설정 파일, 암호화 키와 암호문이 유지됐습니다. 업그레이드한 폴더에 같은 버전의 tar와 체크섬을 넣고 재실행했을 때는 WAS 교체를 건너뛰었습니다.
+- **설치 폴더 이동** · 두 환경에서 같은 버전을 새 경로에 풀고 `./scripts/relocate.sh`를 실행했습니다. 이동 후와 중지·재기동 후에 기존 관리자로 로그인하고 테스트 행을 확인했습니다.
+- **Application 재설치** · DB 비밀번호 오류 시 기존 WAS가 유지됐습니다. 포트 충돌로 새 WAS 기동에 실패하면 별도 경로에 보존한 기존 WAS가 다시 기동됐습니다. 기존 경로를 비우고 같은 위치에 다시 설치했을 때 WAS는 한 개만 남았고 외부 DB와 테스트 행이 유지됐습니다. 다른 경로의 `stop.sh`는 실행 중인 WAS를 중지하지 않았습니다.
+- **FULL 데이터 보호** · PostgreSQL 볼륨과 컨테이너가 남은 상태에서 기존 설정과 키가 없는 새 폴더로 기동을 시도했습니다. 기존 컨테이너를 변경하거나 키를 새로 만들지 않고 기동을 중단했습니다.
+
+설치와 운영 절차는 ARM64에서 확인했습니다. AMD64는 에뮬레이션으로 WAS 이미지의 Java 버전까지 확인했습니다. 네이티브 AMD64 서버와 Podman 4.4.1에서는 실행하지 않았습니다.
+
 ## v2.1.1 폐쇄망 배포본 검증
 
 2026-12-21에 macOS ARM64, Rootless Podman 6.1.4, podman-compose 1.0.6에서 확인했습니다. Temurin JDK 25와 PostgreSQL 18.7, MySQL 9.7.4.1을 사용한 Maven 테스트 148건과 Python 테스트 99건이 모두 통과했습니다.

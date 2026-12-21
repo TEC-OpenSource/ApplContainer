@@ -78,7 +78,40 @@ Linux AMD64와 ARM64용 폐쇄망 배포 파일을 제공함. 서버 CPU에 맞�
 
 설치 방식을 선택하면 최상위에 `env.properties`와 `db.properties`가 생성됨. 기존 파일은 유지함. `env.properties`에서 웹 주소와 포트, 관리자 ID를 설정함
 
-운영 명령은 `scripts/`가 보이는 설치 폴더에서 실행함. v2.1 이하 배포본은 실행 권한이 없으므로 각 폴더에서 한 번씩 `chmod u+x scripts/*.sh`를 실행함
+### 어떤 명령을 실행해야 하나요?
+
+**처음 설치할 때는 사용할 버전의 tar로 바로 설치함.** 이전 버전 설치와 업그레이드는 생략함. `APP_HOME`은 압축을 풀면 나오는 `applcontainer/` 폴더로, 바로 아래에 `scripts/`가 있음
+
+| 상황 | 실행 위치 | 실행 순서 |
+|---|---|---|
+| 처음 설치함 | 설치할 위치에 푼 배포본 | 설치 방식 선택 → 설정 → `./scripts/start.sh` |
+| 기존 설치 폴더를 삭제함 | 설치에 사용한 계정으로 서버에 접속 | [Application 재설치 또는 FULL 복구](#기존-폴더를-이미-삭제한-경우) |
+| 같은 버전을 다른 경로에서 사용함 | 같은 버전의 tar를 푼 **새 폴더** | `./scripts/relocate.sh` |
+| 기존 경로에서 버전만 올림 | **기존 설치 폴더** | 새 tar와 체크섬을 넣고 `./scripts/upgrade.sh` |
+| 경로와 버전을 모두 변경함 | 먼저 새 경로로 옮긴 설치 폴더 | 같은 버전으로 이동 → 기동 확인 → 새 버전으로 업그레이드 |
+
+이동과 업그레이드는 기존 설치가 있어야 함. **기존 폴더를 먼저 삭제하거나 기존 파일 위에 새 tar를 풀지 않음.** 두 작업 모두 새 배포본에서 설치 방식 선택을 생략함
+
+> 인자 없는 자동 탐색은 v2.1.2부터 지원함. v2.1.1 이하의 배포본을 사용 중이면 [기존 배포본의 이동 방법](docs/operations/OPERATIONS.txt)과 [업그레이드 방법](docs/operations/UPGRADE.txt)을 참고함. v2.1 이하에서 실행 권한이 없으면 `chmod u+x scripts/*.sh`를 한 번 실행함
+
+### 기존 폴더를 이미 삭제한 경우
+
+설치 폴더를 지워도 Podman 컨테이너와 DB는 남을 수 있음. 설치에 사용한 계정으로 확인함
+
+```sh
+podman ps -a --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}'
+podman volume ls
+```
+
+**Application을 다시 설치할 때**는 원하는 버전을 빈 폴더에 풀고 [Application 설치](#application-설치)를 진행함. 기존 외부 DB를 사용하면 설치 SQL은 생략하고 `db.properties`에 접속 정보와 스키마·테이블 이름을 다시 입력함. `relocate.sh`와 `upgrade.sh`는 실행하지 않음
+
+- 이전과 같은 프로젝트 이름과 웹 포트를 사용해도 됨. 기본 프로젝트 이름은 `applcontainer`임
+- `./scripts/start.sh`가 같은 프로젝트의 기존 Application WAS를 확인함. 같은 버전이거나 이전 버전이면 DB 접속 확인 후 WAS를 교체함. 교체 중에는 접속이 잠시 끊김
+- 새 WAS의 상태와 로그인 화면 응답을 확인한 뒤 기존 WAS 컨테이너만 삭제함. 기존 폴더를 지웠다면 기동 실패 시 이전 설정은 복원할 수 없음
+
+**FULL에서 DB 볼륨이 남아 있고 설정이나 키가 없으면 기동을 중단함.** 같은 프로젝트의 PostgreSQL과 MySQL 볼륨을 모두 확인함. 기존 DB와 컨테이너를 유지하고 원래 설치 폴더를 숨김 파일까지 복원함. [복구 방법은 오류 확인 15번](docs/operations/TROUBLESHOOTING.txt)을 참고함
+
+> 재설치 시 자동 교체는 v2.1.2부터 지원함. v2.1.1 이하의 배포본은 [수동 교체 방법](docs/operations/UPGRADE.txt)을 참고함
 
 ### FULL 설치
 
@@ -180,62 +213,54 @@ FULL에서 [컨테이너만 초기화](docs/operations/OPERATIONS.txt)할 때는
 
 ### 설치 폴더 이동
 
-같은 서버에서 설치 경로를 변경할 때 [`relocate.sh`](docs/operations/OPERATIONS.txt)를 사용함. **기존 운영 계정으로 새 폴더에서** 실행함. 실행 중이거나 중지된 컨테이너를 확인하므로 이동 전에 컨테이너를 삭제하지 않음
-
-이동하면 WAS 버전은 유지됨. 경로와 버전을 함께 변경하려면 기존 경로에서 먼저 업그레이드한 뒤 빈 폴더로 이동함. 새 tar를 푼 폴더는 이동 대상에서 제외함
-
-`--check`는 서비스를 중지하거나 설정을 변경하지 않음. 출력된 프로젝트 이름, 설치 방식과 이동 경로를 확인한 뒤 적용함. **적용 중에는 접속이 끊김**
-
-#### 이미 폴더를 옮겼고 이전 경로가 없는 경우
-
-`.keys`, `.vault` 등 숨김 폴더도 함께 옮겼는지 확인함. `.install-state.json`이 없으면 기존 WAS 컨테이너에서 설치 정보를 찾음
+같은 서버에서 **현재 버전 그대로 경로만 바꿀 때** 사용함. 예를 들어 `/app/old/applcontainer`에서 `/app/new/applcontainer`로 이동하려면 기존 폴더와 컨테이너를 유지하고 같은 버전과 CPU의 tar를 새 위치에 풂
 
 ```sh
-cd /app/applcontainer
-./scripts/relocate.sh --check
+# 같은 버전의 tar와 .sha256 파일을 /app/new에 반입한 경우
+cd /app/new
+sha256sum -c applcontainer-*.tar.sha256
+tar -xf applcontainer-*.tar
+cd applcontainer
+./scripts/relocate.sh
 ```
 
-점검 결과가 기존 설치와 일치하면 같은 폴더에서 `./scripts/relocate.sh`를 실행함
+스크립트가 위치한 `scripts/`의 상위 폴더가 새 `APP_HOME`이 됨. 기존 WAS의 마운트에서 원래 설치 경로를 찾아 설정, 키, 암호문, 인증서와 설치 기록을 복사함. 컨테이너를 새 경로에서 다시 만들고 기동하므로 접속이 잠시 끊김. FULL은 기존 DB 볼륨을 다시 연결하고 Application은 외부 DB를 유지함
 
-#### 기존 폴더가 남아 있는 경우
-
-아래는 `/home/user/applcontainer`에서 `/app/applcontainer`로 옮기는 예시임. **비어 있는 새 폴더**에서 기존 폴더의 스크립트를 실행함
-
-```sh
-mkdir -p /app/applcontainer
-cd /app/applcontainer
-/home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer --check
-```
-
-점검 후 아래 명령으로 숨김 파일을 포함한 설치 폴더 전체를 복사함. 원본은 보존함
-
-```sh
-/home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer
-```
-
-두 방식 모두 새 경로에서 컨테이너를 다시 만들고 기동함. FULL은 기존 DB 볼륨을 사용하고 Application은 WAS만 다시 만듦. 완료 후 새 폴더에서만 운영함
-
-프로젝트가 여러 개이거나 기존 v2.0 배포본에서 `can't evaluate field Label` 오류가 발생하면 [설치 폴더 이동 오류 확인](docs/operations/TROUBLESHOOTING.txt) 11번을 참고함
+기존 폴더는 보존함. 완료 후에는 새 폴더에서만 운영함. 이미 숨김 파일까지 폴더 전체를 옮겼다면 옮긴 폴더에서 같은 명령을 실행함. [이동 절차와 오류 확인](docs/operations/OPERATIONS.txt)
 
 ### WAS와 운영 스크립트 업그레이드
 
-새 배포본을 **별도 디렉터리**에 풀고 체크섬을 확인함. 새 폴더에서는 설치 방식 선택과 최초 기동을 생략함. 기존 WAS가 실행 중일 때 **기존 설치 폴더에서 새 배포본의 스크립트**를 실행함
+기존 WAS가 실행 중인 상태에서 작업함. 아래 예시의 `/app/incoming`에는 설치할 CPU용 tar와 `.sha256` 한 쌍만 둠. **기존 설치 폴더를 삭제하거나 그 위에 압축을 풀지 않음**
+
+**v2.1.1 이하에서 v2.1.2로 올릴 때**는 새 배포본의 스크립트를 실행함. 기존 경로를 자동으로 찾으며 새 폴더에서 설치 방식을 선택하지 않음
+
+```sh
+cd /app/incoming
+sha256sum -c applcontainer-*.tar.sha256
+tar -xf applcontainer-*.tar
+cd applcontainer
+sha256sum -c SHA256SUMS
+./scripts/upgrade.sh
+```
+
+**v2.1.2 이상이 이미 설치된 경우**에는 다음 배포 파일을 기존 설치 폴더에 넣고 실행함
 
 ```sh
 cd /app/applcontainer
-/app/new/applcontainer/scripts/upgrade.sh --check
-/app/new/applcontainer/scripts/upgrade.sh
-grep '^localhost/applcontainer:' IMAGES.txt
-podman ps --format '{{.Names}} {{.Image}} {{.Status}}'
+cp /app/incoming/applcontainer-*.tar* .
+./scripts/upgrade.sh
 ```
 
-v2.1.1부터 새 배포본 폴더에서 `./scripts/upgrade.sh`를 실행해도 됨. 안내에 따라 기존 설치 경로를 입력함. `--check`는 교체 전 점검만 수행함
+스크립트가 체크섬을 확인하고 임시 폴더에 압축을 풀어 WAS와 운영 스크립트를 교체함. 기존 DB와 설정은 유지하고 기동 실패 시 이전 WAS로 복구함. 이미 별도 폴더에 풀었다면 그 폴더의 `./scripts/upgrade.sh`를 실행해도 기존 설치 경로에 반영됨
 
-FULL과 Application을 자동으로 구분해 WAS와 운영 스크립트를 함께 갱신함. 기존 데이터와 설정은 유지함. 같은 WAS 이미지면 변경된 운영 파일만 반영함. 교체에 실패하면 이전 WAS와 운영 파일을 복구함
+두 작업 모두 완료 후 아래 명령으로 버전과 기동 상태를 확인함. 로그인과 데이터 확인을 마치면 다음 작업을 위해 반입한 tar와 체크섬은 설치 폴더 밖에 보관함
 
-v1.7에서 v2.1.1로 바로 올릴 때도 같은 순서를 사용함. 기존 실행 파일에도 권한이 없으면 설치 폴더에서 `chmod u+x scripts/*.sh`를 실행함. PostgreSQL FULL은 테이블 삭제에 필요한 등록 정보 정리 권한을 자동으로 추가함. 기존 MySQL과 외부 DB에서 테이블 삭제를 사용하려면 [업그레이드 안내](docs/operations/UPGRADE.txt)에서 필요한 권한을 확인함
+```sh
+grep '^localhost/applcontainer:' IMAGES.txt
+podman ps --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}'
+```
 
-**Application에서 이전 버전이 계속 실행되면** [현재 버전 확인과 WAS만 다시 설치하는 방법](docs/operations/UPGRADE.txt) 5~6번을 확인함. 외부 DB에 최초 설치 SQL을 다시 실행하지 않음
+설치가 여러 개면 기존 `COMPOSE_PROJECT_NAME`을 지정함. 변경 없이 확인하려면 각 명령에 `--check`를 붙임. [업그레이드와 복구 절차](docs/operations/UPGRADE.txt)
 
 ## 관련 문서
 

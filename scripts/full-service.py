@@ -58,6 +58,14 @@ def podman(*args):
     return subprocess.check_output(['podman', *args], text=True).strip()
 
 
+def service_mounts(service):
+    return {
+        '/run/appl-key.pem': Path('.keys') / service / 'private.pem',
+        '/run/appl-vault': Path('.vault') / service,
+        '/opt/appl-scripts': Path('scripts'),
+    }
+
+
 def inspect_project(project, engine):
     ids = set()
     for label in ('io.podman.compose.project', 'com.docker.compose.project'):
@@ -73,12 +81,7 @@ def inspect_project(project, engine):
         if not service or service not in (engine, 'application') or service in result:
             raise ValueError('같은 프로젝트에 다른 컨테이너가 있습니다. COMPOSE_PROJECT_NAME을 확인하세요.')
         mounts = {m['Destination']: m for m in item['Mounts']}
-        expected = {
-            '/run/appl-key.pem': Path('.keys') / service / 'private.pem',
-            '/run/appl-vault': Path('.vault') / service,
-            '/opt/appl-scripts': Path('scripts'),
-        }
-        for destination, relative in expected.items():
+        for destination, relative in service_mounts(service).items():
             source = Path(mounts.get(destination, {}).get('Source') or '')
             if not source.is_absolute() or source.parts[-len(relative.parts):] != relative.parts:
                 raise ValueError(f'{service} 컨테이너의 설치 경로를 확인하세요: {destination}')
@@ -104,6 +107,129 @@ def check_version(current):
     expected = application(ROOT, checksums(ROOT))
     check_was_image(ROOT, expected, current.get('application'))
     return expected[0]
+
+
+def protect_database(project, engine):
+    required = ['db.properties', 'compose.yaml', env_path(ROOT).name, '.vault/ready']
+    for service in ('application', engine):
+        required.extend((f'.keys/{service}/private.pem', f'.keys/{service}/public.pem',
+                         f'.vault/{service}/secrets.cms'))
+    missing = [name for name in required if not (ROOT / name).is_file()]
+    if not missing and (VAULT / 'ready').read_text().splitlines() == ['application', engine]:
+        return
+    for suffix in ('_database', '_mysql_database'):
+        volume = project + suffix
+        result = subprocess.run(['podman', 'volume', 'exists', volume])
+        if result.returncode == 0:
+            raise ValueError(f'FULL 기동 중단: {project} 프로젝트의 기존 DB 볼륨({volume})을 확인했습니다. '
+                             '컨테이너와 볼륨은 변경하지 않았습니다. 원래 설치의 env.properties, db.properties, '
+                             '.keys와 .vault를 함께 복원한 뒤 ./scripts/start.sh를 실행하세요. '
+                             '원본이 없으면 볼륨을 보존하고 docs/operations/TROUBLESHOOTING.txt 15번을 확인하세요.')
+        if result.returncode != 1:
+            raise ValueError(f'DB 볼륨 {volume}을 확인할 수 없어 기동을 중단합니다. Podman 상태를 확인하세요.')
+
+
+def verify_application(item, project, origin):
+    from upgrade import ENTRYPOINT, TAG
+    config = item['Config']
+    labels = config.get('Labels') or {}
+    mounts = item['Mounts']
+    required = service_mounts('application')
+    sources = {m['Destination']: m.get('Source') for m in mounts if m.get('Type') == 'bind'}
+    allowed = set(required) | {'/etc/appl-tls', '/run/secrets/IM_SETTINGS_KEY', '/run/appl-private'}
+    if (item.get('Name', '').lstrip('/') != project + '_application_1'
+            or labels.get('com.docker.compose.project') != project
+            or labels.get('io.podman.compose.project', project) != project
+            or labels.get('com.docker.compose.service') != 'application'
+            or labels.get('com.docker.compose.project.working_dir') != str(origin)
+            or not TAG.fullmatch(item.get('ImageName') or '') or config.get('Entrypoint') != ENTRYPOINT
+            or item.get('Dependencies') or any(s.startswith('DB_URL=') for s in config.get('Env') or [])
+            or any(sources.get(dest) != str(origin / path) for dest, path in required.items())
+            or any(m.get('Type') not in ('bind', 'tmpfs') or m['Destination'] not in allowed for m in mounts)):
+        raise ValueError('기존 컨테이너가 같은 프로젝트의 Application WAS인지 확인할 수 없어 교체하지 않습니다.')
+
+
+def replacement(project, preflight=False):
+    # A new selection has no installation record or keys. Pin the exact container
+    # before the DB probe creates keys, so a retry cannot replace another WAS.
+    from upgrade import version
+    pending = ROOT / '.was-replace'
+    if (ROOT / '.was-upgrade').exists():
+        raise ValueError('이전 업그레이드가 완료되지 않았습니다. .was-upgrade와 컨테이너 상태를 확인하세요.')
+    if (ROOT / '.install-state.json').exists():
+        return None
+    if not pending.exists() and (not preflight or (VAULT / 'ready').exists()
+            or (VAULT / 'application/secrets.cms').exists() or (ROOT / '.keys/application/private.pem').exists()):
+        return None
+    current, origin = inspect_project(project, None)
+    old = current.get('application')
+    if not old:
+        if pending.exists():
+            raise ValueError('교체할 기존 WAS가 없습니다. 프로젝트와 .was-replace를 확인하세요.')
+        if project + '_application_1' in podman('ps', '-a', '--format', '{{.Names}}').split():
+            raise ValueError('이름이 같지만 프로젝트를 확인할 수 없는 컨테이너가 있습니다. 교체하지 않습니다.')
+        return None
+    verify_application(old, project, origin)
+    expected = check_version({})
+    if version(old['ImageName']) > version(expected):
+        raise ValueError('실행 중인 버전보다 낮은 WAS로 자동 교체할 수 없습니다.')
+    if pending.exists() and (pending.is_symlink() or pending.read_text() != old['Id']):
+        raise ValueError('점검한 WAS와 현재 WAS가 다릅니다. 프로젝트와 .was-replace를 확인하세요.')
+    if preflight:
+        atomic(pending, old['Id'].encode())
+        print(f'Application 재설치: {old["ImageName"]} ({origin}) -> {expected} ({ROOT}). '
+              'DB 접속 확인 후 같은 프로젝트의 WAS만 교체합니다.', flush=True)
+    return old, origin
+
+
+def replace_application(project, old, origin):
+    from upgrade import inspect, wait_ready
+    previous, name = old['Id'], old['Name'].lstrip('/')
+    settings = was_settings()
+    running = old['State']['Running']
+    # Compose up may remove containers with a different configuration hash.
+    # Keep the old container until the replacement has passed all health checks.
+    renamed = False
+    candidate = None
+    try:
+        if running:
+            podman('stop', previous)
+        podman('rename', previous, name + '-previous-' + previous[:12])
+        renamed = True
+        subprocess.run(['sh', 'scripts/compose.sh', '-p', project, '-f', 'compose.yaml', 'run',
+                        '-d', '-T', '--no-deps', '--service-ports', '--name', name, 'application'], check=True)
+        item, = inspect(name)
+        verify_application(item, project, ROOT)
+        candidate = item['Id']
+        check_version({'application': item})
+        check_applied({'application': item}, settings)
+        wait_ready(candidate)
+        podman('rm', previous)
+    except (Exception, KeyboardInterrupt) as failure:
+        try:
+            original, = inspect(previous)
+            if renamed and not candidate and podman('ps', '-aq', '--filter', 'name=^' + name + '$'):
+                item, = inspect(name)
+                verify_application(item, project, ROOT)
+                candidate = item['Id']
+            if candidate and candidate != previous:
+                podman('stop', candidate)
+                podman('rm', candidate)
+            if original['Name'].lstrip('/') != name:
+                podman('rename', previous, name)
+            restored = original['State']['Running']
+            if (running and not restored and origin != ROOT and (origin / '.keys/application/private.pem').is_file()
+                    and (origin / '.vault/application/secrets.cms').is_file()):
+                podman('start', previous)
+                wait_ready(previous, restoring=True)
+                restored = True
+        except (ValueError, OSError, subprocess.CalledProcessError) as error:
+            raise ValueError(f'WAS 교체 복구 중단. podman ps -a에서 기존 WAS {previous[:12]}와 {name}을 확인하세요. '
+                             'docs/operations/TROUBLESHOOTING.txt 15번을 참고하세요.') from error
+        status = '기존 WAS를 다시 기동했습니다.' if restored else '기존 컨테이너를 중지 상태로 보존했습니다.'
+        raise ValueError(f'새 WAS 기동 실패. {status} {failure}') from None
+    (ROOT / '.was-replace').unlink()
+    print('새 WAS의 상태와 로그인 응답을 확인하고 이전 WAS 컨테이너를 삭제했습니다.', flush=True)
 
 
 def installation(project, engine, root):
@@ -305,20 +431,28 @@ if __name__ == '__main__':
             engine = None
         with (ROOT / '.install.lock').open('a') as installation_lock:
             fcntl.flock(installation_lock, fcntl.LOCK_EX)
+            project = sys.argv[2]
             if sys.argv[1] == 'check':
-                current, _ = startup_project(sys.argv[2], engine, preflight=True)
-                print('기동할 WAS: ' + check_version(current), flush=True)
-            elif sys.argv[1] in ('stop', 'reset') and engine:
-                stop(sys.argv[2], engine, reset=sys.argv[1] == 'reset')
+                if engine:
+                    protect_database(project, engine)
+                if engine or not replacement(project, preflight=True):
+                    current, _ = startup_project(project, engine, preflight=True)
+                    print('기동할 WAS: ' + check_version(current), flush=True)
+            elif sys.argv[1] == 'stop' or (sys.argv[1] == 'reset' and engine):
+                stop(project, engine, reset=sys.argv[1] == 'reset')
             elif sys.argv[1] == 'start':
                 with (VAULT / '.lock').open('a') as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX)
                     if engine:
-                        start(sys.argv[2], engine)
+                        start(project, engine)
                     else:
-                        start_application(sys.argv[2])
-                    check_version(containers(sys.argv[2], engine))
-                    remember_installation(sys.argv[2], engine)
+                        previous = replacement(project)
+                        if previous:
+                            replace_application(project, *previous)
+                        else:
+                            start_application(project)
+                    check_version(containers(project, engine))
+                    remember_installation(project, engine)
             else:
                 raise ValueError('설치 방식과 실행 명령을 확인하세요.')
     except subprocess.CalledProcessError as error:

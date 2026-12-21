@@ -1,5 +1,36 @@
 ApplContainer 설치 및 기본 운영
 
+처음 설치할 때는 원하는 버전으로 바로 설치합니다. 이전 버전을 설치하거나 upgrade.sh를 실행할 필요가 없습니다.
+APP_HOME은 scripts 디렉터리의 상위 폴더입니다. 다음 중 필요한 절차 하나만 진행합니다.
+
+   신규 설치         아래 1번과 2번을 진행한 뒤 ./scripts/start.sh를 실행합니다.
+   같은 버전 이동    새 위치에 같은 버전을 풀고 ./scripts/relocate.sh를 실행합니다. docs/operations/OPERATIONS.txt 참고
+   기존 경로 업그레이드   v2.1.1 이하에서 올릴 때는 새 tar를 별도 폴더에 풀고 새 폴더에서 ./scripts/upgrade.sh를 실행합니다.
+                         v2.1.2 이상이 설치돼 있으면 기존 폴더에 새 tar와 .sha256을 넣고 ./scripts/upgrade.sh를 실행합니다.
+                         자세한 절차는 docs/operations/UPGRADE.txt 2번을 참고합니다.
+
+기존 설치를 유지하려면 원래 폴더를 지우지 않습니다. 이동과 업그레이드 때는 2번의 설치 방식을 다시 선택하지 않습니다.
+
+기존 폴더를 이미 삭제했고 새로 설치할 경우
+
+   podman ps -a --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}'
+   podman volume ls
+
+   설치에 사용한 계정으로 확인합니다. 프로젝트 이름을 따로 지정했다면 기존 COMPOSE_PROJECT_NAME을
+   그대로 사용합니다. 기본값은 applcontainer입니다. 기존 컨테이너를 먼저 삭제할 필요가 없습니다.
+
+   Application
+     아래 1번과 2-2번을 진행합니다. 기존 외부 DB라면 최초 설치 SQL은 생략합니다.
+     db.properties에 실제 DB 접속 정보와 스키마·테이블 이름을 다시 입력하고 ./scripts/start.sh를 실행합니다.
+     처음 기동할 때 같은 프로젝트에 같은 버전 또는 이전 버전의 Application WAS가 있으면 교체합니다.
+     DB 접속을 확인한 뒤 기존 WAS를 중지합니다. 새 WAS가 정상 응답하면 기존 WAS 컨테이너만 제거합니다.
+     외부 DB와 데이터는 유지합니다. 포트가 같아도 됩니다. 자세한 절차는 docs/operations/UPGRADE.txt 6번을 참고합니다.
+
+   FULL
+     기존 프로젝트의 PostgreSQL 또는 MySQL 볼륨이 남아 있고 원래 설정이나 키가 없으면 기동을 중단합니다.
+     DB와 컨테이너는 그대로 둡니다. docs/operations/TROUBLESHOOTING.txt 15번에 따라 원래 설치를 복원합니다.
+     볼륨과 컨테이너가 모두 없고 처음 설치하는 경우에는 아래 1번과 2-1번을 진행합니다.
+
 1. 배포 파일 확인
 
    Rootless Podman, podman-compose 1.0.6, Python 3.8 이상이 필요합니다.
@@ -7,7 +38,7 @@ ApplContainer 설치 및 기본 운영
    빈 디렉터리에 tar와 .tar.sha256을 두고 실제 파일명으로 아래 명령을 실행합니다.
    두 번의 체크섬 검사가 모두 성공한 뒤 설정을 수정합니다.
 
-   archive=applcontainer-2.1.1-linux-amd64.tar
+   archive=applcontainer-2.1.2-linux-amd64.tar
    sha256sum -c "$archive.sha256"
    tar -xf "$archive"
    cd applcontainer
@@ -142,7 +173,14 @@ ApplContainer 설치 및 기본 운영
    .keys와 .vault도 함께 옮겨야 합니다. .install-state.json이 없으면 기존 WAS 컨테이너에서
    설치 정보를 찾습니다. 프로젝트 이름과 경로가 일치하면 ./scripts/relocate.sh를 실행합니다.
 
-   기존 폴더가 남아 있는 경우
+   기존 폴더가 남아 있고 같은 버전과 CPU의 tar가 있는 경우
+
+     위 1번에 따라 새 경로에 압축을 풀고 체크섬을 확인합니다. 설치 방식을 선택하지 않습니다.
+     새 applcontainer 폴더에서 아래 명령을 실행하면 기존 설정과 키를 복사하고 새 경로에서 기동합니다.
+
+       ./scripts/relocate.sh
+
+   같은 버전의 tar가 없어 기존 설치 폴더를 직접 복사하는 경우
 
      mkdir -p /app/applcontainer
      cd /app/applcontainer

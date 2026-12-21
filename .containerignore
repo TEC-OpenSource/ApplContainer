@@ -11,6 +11,7 @@ dist/
 .keys/
 .vault/
 .install-state.json
+.was-replace
 local-test/
 db-site/
 db-tls/

@@ -20,6 +20,11 @@ v2.1 이하 배포본은 chmod u+x scripts/*.sh로 실행 권한을 먼저 부�
    FULL은 WAS와 DB를 함께 중지하고 Application은 WAS만 중지합니다.
    컨테이너와 볼륨, 설정 파일은 유지합니다. 기동할 때와 같은 COMPOSE_PROJECT_NAME을 사용합니다.
 
+   stop.sh는 컨테이너가 참조하는 설치 경로를 확인합니다. 다른 경로에서 실행하면 중지하지 않습니다.
+   설치 폴더를 지운 뒤 Application을 새로 설치하는 경우에는 UPGRADE.txt 6번을 따릅니다.
+   기존 설치에서 stop.sh와 start.sh를 반복해도 WAS 버전은 바뀌지 않습니다.
+   FULL에서 설정이나 키를 잃어버렸다면 DB 볼륨을 보존하고 TROUBLESHOOTING.txt 15번을 확인합니다.
+
    FULL에서 컨테이너만 초기화할 때
 
      ./scripts/reset.sh
@@ -65,57 +70,69 @@ v2.1 이하 배포본은 chmod u+x scripts/*.sh로 실행 권한을 먼저 부�
 
    설치 폴더 이동 (같은 서버, 같은 운영 계정)
 
-   relocate.sh는 기존 버전과 설정을 유지합니다. 새 버전의 tar를 푼 폴더에서 실행하면
-   기존 설치 정보를 찾지 못합니다. 버전을 바꿀 때는 먼저 UPGRADE.txt를 따릅니다.
+   현재 버전을 유지하고 설치 경로만 변경합니다. 기존 폴더와 컨테이너를 먼저 삭제하지 않습니다.
+   다른 버전으로 올릴 때는 UPGRADE.txt를 따릅니다. 두 작업이 모두 필요하면 같은 버전으로 이동한 뒤
+   새 경로에서 업그레이드합니다. 이동 중에는 웹 접속이 끊기며 FULL은 DB도 잠시 중지됩니다.
 
-   새 폴더에서 실행합니다. relocate.sh는 .install-state.json에서 기존 프로젝트 이름과 설치 방식을
-   읽습니다. 파일이 없으면 기존 WAS 컨테이너에서 설치 정보를 찾습니다. 실행 중이거나 중지된
-   컨테이너 모두 확인하므로 이동 전에 컨테이너를 삭제하지 않습니다.
-   COMPOSE_PROJECT_NAME을 따로 설정했다면 기존 프로젝트 이름과 같아야 합니다.
-   이동 중에는 접속이 끊깁니다. 설치, 설정 변경, 업그레이드를 동시에 진행하지 않습니다.
+   A. 같은 버전의 배포본을 새 위치에 푸는 경우
 
-   A. 기존 폴더가 그대로 있는 경우
+   예를 들어 현재 /home/user/applcontainer에서 서비스 중이라면 이 폴더를 그대로 둡니다.
+   빈 /app 폴더에 동일한 WAS 버전과 CPU의 tar와 .sha256 한 쌍만 둡니다.
+
+     cd /app
+     sha256sum -c applcontainer-*.tar.sha256
+     tar -xf applcontainer-*.tar
+     cd applcontainer
+     sha256sum -c SHA256SUMS
+     ./scripts/relocate.sh
+
+   체크섬 검사가 실패하면 다음 명령으로 넘어가지 않습니다. 새 폴더에서 select-install.py와 start.sh를
+   먼저 실행하지 않습니다. 경로 인자는 필요 없습니다. /app/applcontainer/scripts/relocate.sh를
+   다른 디렉터리에서 실행해도 새 APP_HOME은 /app/applcontainer입니다.
+
+   1) 실행 중이거나 중지된 WAS의 Compose 프로젝트와 마운트를 확인합니다. 여러 설치가 있으면
+      podman ps -a로 WAS 이름을 찾고, 아래 명령으로 기존 프로젝트 이름을 확인해 지정합니다.
+
+        podman inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' WAS이름
+        export COMPOSE_PROJECT_NAME=기존프로젝트이름
+
+   2) 기존 WAS의 버전과 이미지 ID, CPU, 설치 방식, DB, 키와 암호문을 확인합니다.
+      FULL은 기존 DB 볼륨도 확인합니다. ./scripts/relocate.sh --check는 여기까지만 실행합니다.
+   3) 기존 env.properties 또는 .env, db.properties, compose.yaml, 설치 기록, .keys, .vault,
+      db/tls와 IM 설정 키를 가져옵니다. 배포본의 실행 파일은 유지합니다. 별도 보관한 SQL이나
+      임의로 추가한 파일은 자동으로 복사하지 않습니다. 기존 폴더는 그대로 남습니다.
+   4) 새 경로에서 컨테이너를 재생성하고 기동합니다. 기존 서비스가 모두 실행 중이었고
+      .vault/ready 복구가 필요 없었다면 기동 실패 시 이전 경로에서 재기동을 시도합니다.
+      실패 시 두 폴더를 보존하고 podman ps -a로 실제 기동 상태를 확인합니다.
+
+   확인 방법
+
+     podman ps --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}'
+     podman inspect --format '{{range .Mounts}}{{if eq .Destination "/run/appl-vault"}}{{.Source}}{{end}}{{end}}' WAS이름
+
+   WAS이름은 실제 이름으로 바꿉니다. 새 경로의 .vault/application이 나오고 기존 계정으로
+   로그인과 데이터 조회가 되는지 확인합니다. 이후에는 새 폴더에서만 운영합니다.
+
+   B. 숨김 파일을 포함해 설치 폴더 전체를 이미 이동했고 이전 경로가 없는 경우
+
+     cd /app/applcontainer
+     ./scripts/relocate.sh
+
+   .install-state.json을 읽어 이전 경로를 찾습니다. 파일이 없으면 컨테이너의 프로젝트와 마운트를
+   확인합니다. 이 과정은 삭제한 .keys 또는 .vault를 만들어 주지 않습니다. 원본을 삭제했고
+   설정을 이어받지 않으려면 배포본 최상위 README.txt의 신규 설치 절차를 따릅니다.
+
+   C. v2.1.1 이하의 배포본에 들어 있던 기존 스크립트 사용
+
+   v2.1.1의 relocate.sh는 A 방식의 자동 탐색 기능이 없습니다. 기존 설치 폴더가 남아 있으면
+   같은 서버의 비어 있는 새 폴더에서 실행합니다. 이 경우에만 --from을 사용합니다.
 
      mkdir -p /app/applcontainer
      cd /app/applcontainer
-     /home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer --check
      /home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer
 
-   /home/user/applcontainer는 기존 경로, /app/applcontainer는 비어 있는 새 경로입니다.
-   --check는 설치 기록, 컨테이너, 이미지, 키와 암호문, FULL의 DB 볼륨을 점검합니다.
-   점검이 끝나면 --check를 빼고 실행합니다. 숨김 파일을 포함한 설치 폴더 전체를 복사하므로
-   새 경로에 충분한 공간이 필요합니다. 원본은 보존합니다. 성공 후에는 새 경로에서만 운영합니다.
-   기존 서비스가 모두 실행 중이고 ready 복구가 필요 없는 경우 새 경로 기동 실패 시 원래 경로에서
-   다시 기동을 시도합니다. DB 데이터 변경은 되돌리지 않습니다.
-
-   B. 이미 설치 폴더 전체를 옮겼고 이전 경로가 없는 경우
-
-     cd /app/applcontainer
-     ./scripts/relocate.sh --check
-     ./scripts/relocate.sh
-
-   .install-state.json이 없으면 --check에 표시된 프로젝트 이름과 이전 경로를 확인합니다.
-   설치 방식, DB 종류, 컨테이너의 마운트, 이미지와 웹 포트를 대조합니다. FULL은 DB 볼륨도
-   확인합니다. 실행 중인 WAS는 컨테이너에 연결된 암호문과 새 폴더의 암호문을 비교합니다.
-   --check를 빼고 실행하면 컨테이너를 교체하기 전에 기존 설치 기록을 복구하고 기동 후 새 경로를 기록합니다.
-   기존 키, 암호문과 설치 정보가 일치하면 누락되거나 비어 있는 .vault/ready도 복구합니다.
-   이전 폴더가 없는 경우 원래 경로로 자동 복구할 수 없습니다. 오류가 발생하면 두 폴더와 키를
-   그대로 보존하고 TROUBLESHOOTING.txt 11번을 참고합니다.
-
-   v1.7에는 relocate.sh가 없고 v1.8 배포본은 .install-state.json이 필요합니다.
-   v1.7 설치 폴더를 이미 옮겼다면 옮긴 폴더에 들어가 별도로 풀어 둔 v2.1.1 스크립트를 사용합니다.
-   아래 경로는 예시입니다. 이동 후 기존 버전의 기동을 확인한 뒤 같은 폴더에서 업그레이드합니다.
-
-     cd /app/applcontainer
-     chmod u+x /app/new/applcontainer/scripts/*.sh
-     /app/new/applcontainer/scripts/relocate.sh --check
-     /app/new/applcontainer/scripts/relocate.sh
-
-   설치 기록 자동 복구 기능을 사용하려면 수정된 scripts/relocate.py 한 파일만 별도로 반입해도 됩니다.
-   위 명령의 sh .../relocate.sh 부분을 python3 /tmp/relocate.py로 바꾸고 나머지 옵션은 그대로 둡니다.
-
-   설치 폴더를 직접 옮길 때는 먼저 ./scripts/stop.sh로 중지합니다. 기존 컨테이너와 설치 정보가
-   모두 정상이라면 새 경로에서 ./scripts/start.sh만 실행해도 경로 변경을 감지합니다.
+   이 방식은 기존 설치 폴더 전체를 복사합니다. v1.7에는 스크립트가 없고 v1.8은 설치 기록이 필요합니다.
+   기존 배포본에서 프로젝트를 찾지 못하면 TROUBLESHOOTING.txt 11번을 확인합니다.
 
    FULL           WAS와 DB 컨테이너를 다시 만듭니다. 기존 DB 볼륨을 그대로 연결합니다.
    Application    WAS 컨테이너만 다시 만듭니다. 외부 DB는 계속 실행됩니다.

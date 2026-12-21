@@ -10,6 +10,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import tempfile
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -113,14 +114,107 @@ def installation(root, destination, service):
     return project, old, db, engine, current, False
 
 
-def check_destination(root, destination, old):
+def check_destination(root, destination, old, unpacked=False):
     if root != destination:
         if old != root or root in destination.parents or destination in root.parents:
             raise ValueError('--from에 기존 설치 경로를 지정하고 별도의 새 폴더에서 실행하세요.')
-        if any(p != Path(__file__).resolve() or (root / p.name).exists() for p in destination.iterdir()):
+        if unpacked:
+            check_package(root, destination)
+        elif any(p != Path(__file__).resolve() or (root / p.name).exists() for p in destination.iterdir()):
             raise ValueError('새 폴더가 비어 있지 않습니다. 기존 파일을 덮어쓰지 않습니다.')
     elif old != root and os.path.lexists(old):
         raise ValueError('이전 경로가 남아 있습니다. 빈 새 폴더에서 --from으로 기존 설치를 지정하세요.')
+
+
+def check_package(root, destination):
+    from upgrade import HOST_TOOLS, application, checksums, verify
+    for name in ('deployment-target', 'deployment-engine', 'compose.yaml', 'env.properties', '.env',
+                 'db.properties', '.keys', '.vault', 'db/tls', 'im-secrets', '.install-state.json', '.was-upgrade'):
+        if os.path.lexists(destination / name):
+            raise ValueError(f'새 폴더에 기존 설정이 있습니다: {name}. 설치를 선택하지 않은 새 배포본을 사용하세요.')
+    if any(p.is_symlink() for p in destination.rglob('*')):
+        raise ValueError('새 배포본의 심볼릭 링크를 확인하세요.')
+    installed, incoming = checksums(root), checksums(destination)
+    old = application(root, installed)
+    new = application(destination, incoming)
+    if old[:3] != new[:3]:
+        raise ValueError(f'경로 이동은 같은 WAS 버전과 CPU가 필요합니다. 기존 {old[0]}, 새 폴더 {new[0]}. '
+                         '버전 변경은 upgrade.sh를 사용하세요.')
+    for name in (*HOST_TOOLS, 'scripts/start-service.sh', 'archives/application.oci.tar'):
+        verify(destination, incoming, name)
+    if installed.get('scripts/start-service.sh') != incoming['scripts/start-service.sh']:
+        raise ValueError('기존 설치와 새 배포본의 컨테이너 기동 방식이 다릅니다.')
+
+
+def runtime_paths(root, destination, env):
+    names = ['deployment-target', 'deployment-engine', 'compose.yaml', env.name, 'db.properties',
+             '.keys', '.vault', '.install-state.json', 'db/tls', 'im-secrets']
+    for match in re.finditer(r'(?m)^[ \t]*(?:export[ \t]+)?(?:DB_INIT_DIR|DB_TLS_DIR)=(.*)$', env.read_text()):
+        value = match[1].strip()
+        if not value:
+            continue
+        path = (root / value).resolve()
+        if root in path.parents:
+            name = str(path.relative_to(root))
+            if not (destination / name).exists() and not any(
+                    name == existing or name.startswith(existing + '/') for existing in names):
+                names.append(name)
+    return [name for name in names if (root / name).exists()]
+
+
+def transfer(root, destination, env, engine, check):
+    """Keep the new package in place. Only carry runtime files and the pinned FULL DB."""
+    from upgrade import checksums, digest, verify
+    names = runtime_paths(root, destination, env)
+    installed, incoming = checksums(root), checksums(destination)
+    # A WAS-only upgrade can leave an older DB image under the same WAS version.
+    archive = f'archives/{engine}.oci.tar'
+    pinned = engine and installed.get(archive) != incoming.get(archive)
+    if engine:
+        verify(root if pinned else destination, installed if pinned else incoming, archive)
+    if check:
+        return
+    with tempfile.TemporaryDirectory(dir=destination, prefix='.relocate-') as tmp:
+        stage = Path(tmp)
+        for name in names:
+            src, dst = root / name, stage / name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if src.is_dir():
+                shutil.copytree(src, dst)
+            else:
+                shutil.copy2(src, dst)
+        if pinned:
+            prefix = ('localhost/applcontainer-' + engine + ':', engine + ' source:')
+            lines = [s for s in (destination / 'IMAGES.txt').read_text().splitlines() if not s.startswith(prefix)]
+            lines.extend(s for s in (root / 'IMAGES.txt').read_text().splitlines() if s.startswith(prefix))
+            (stage / 'IMAGES.txt').write_text('\n'.join(lines) + '\n')
+            (stage / 'archives').mkdir()
+            shutil.copyfile(root / archive, stage / archive)
+            verify(stage, installed, archive)
+            incoming[archive] = installed[archive]
+            incoming['IMAGES.txt'] = digest(stage / 'IMAGES.txt')
+            (stage / 'SHA256SUMS').write_text(''.join(f'{v}  {k}\n' for k, v in incoming.items()))
+            names.extend([archive, 'IMAGES.txt', 'SHA256SUMS'])
+        changed = []
+        try:
+            for name in names:
+                target = destination / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists():
+                    if name not in (archive, 'IMAGES.txt', 'SHA256SUMS'):
+                        raise ValueError('대상 폴더에 이미 설정이 있습니다: ' + name)
+                    saved = stage / 'previous' / name
+                    saved.parent.mkdir(parents=True, exist_ok=True)
+                    os.link(target, saved)
+                os.replace(stage / name, target)
+                changed.append(name)
+        except (OSError, ValueError, KeyboardInterrupt):
+            for name in reversed(changed):
+                os.replace(destination / name, stage / name)
+                saved = stage / 'previous' / name
+                if saved.exists():
+                    os.replace(saved, destination / name)
+            raise
 
 
 def paths(root, old, destination, env):
@@ -191,9 +285,9 @@ def check_vault(root, groups, image, db, credentials):
     return lines != groups
 
 
-def validate(root, destination, service, credentials):
+def validate(root, destination, service, credentials, unpacked=False):
     project, old, db, engine, current, rebuild = installation(root, destination, service)
-    check_destination(root, destination, old)
+    check_destination(root, destination, old, unpacked)
     groups = ['application', engine] if engine else ['application']
     print(f'{project} / {"FULL" if engine else "Application"} / {db}\n{old} -> {destination}', flush=True)
     for name in ('compose.yaml', 'IMAGES.txt', 'db.properties', 'scripts/start.sh', 'scripts/start-service.sh',
@@ -269,22 +363,27 @@ def restore_source(service, source, destination, project, engine):
     start(source, project)
 
 
-def relocate(source, destination, check):
+def relocate(source, destination, check, unpacked=False):
     root = source or destination
-    scripts = root / 'scripts'
+    scripts = (destination if unpacked else root) / 'scripts'
     sys.path.insert(0, str(scripts))
-    required(root, 'scripts/credentials.py')
+    required(scripts, 'credentials.py')
     import credentials
-    service = runpy.run_path(str(required(root, 'scripts/full-service.py')))
+    if unpacked:
+        # Use the invoked tools, not Python files from a path discovered via container labels.
+        credentials.ROOT, credentials.KEYS, credentials.VAULT = root, root / '.keys', root / '.vault'
+    service = runpy.run_path(str(required(scripts, 'full-service.py')))
     recover = False
     try:
         with locked(root):
             project, old, engine, current, env, updated, groups, rebuild, repair = validate(
-                root, destination, service, credentials)
+                root, destination, service, credentials, unpacked)
+            if unpacked:
+                transfer(root, destination, root / env, engine, check)
             if check:
                 print('이동 점검 완료. 설정과 기존 서비스는 변경하지 않았습니다.')
                 return
-            if source:
+            if source and not unpacked:
                 shutil.copytree(root, destination, dirs_exist_ok=True)
             if rebuild:
                 # Preserve the old identity before teardown. start.sh records the new path on success.
@@ -314,6 +413,17 @@ def relocate(source, destination, check):
         print('기존 폴더를 보존했습니다. 이후에는 새 폴더에서만 운영하세요.')
 
 
+def locations(home, current, source):
+    if source:
+        return source.resolve(strict=True), current, False
+    # Keep standalone relocate.py compatible with installations predating relocate.sh.
+    destination = home if (home / 'scripts/relocate.sh').is_file() else current
+    if (destination / 'deployment-target').is_file():
+        return None, destination, False
+    from upgrade import find_installation
+    return find_installation(), destination, True
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(prog='./scripts/relocate.sh', description='설치 경로를 변경합니다. WAS 버전은 유지됩니다.')
     parser.add_argument('--from', dest='source', type=Path, help='빈 현재 폴더로 가져올 기존 설치 경로')
@@ -322,17 +432,10 @@ if __name__ == '__main__':
     sys.dont_write_bytecode = True
     os.umask(0o077)
     try:
-        destination = Path.cwd().resolve()
-        source = args.source.resolve(strict=True) if args.source else None
-        if not source and destination == Path(__file__).resolve().parent and destination.name == 'scripts':
-            destination = destination.parent
-        if not source and not (destination / 'deployment-target').is_file():
-            raise ValueError('이미 옮겼다면 .keys와 .vault가 있는 설치 폴더에서 실행하세요. '
-                             '기존 폴더가 남아 있다면 빈 새 폴더에서 --from 기존설치경로 를 사용하세요. '
-                             '버전 변경은 upgrade.sh에서 진행합니다.')
+        source, destination, unpacked = locations(Path(__file__).resolve().parents[1], Path.cwd().resolve(), args.source)
         if source == destination:
             raise ValueError('새 폴더에서 실행하세요. 이미 옮겼다면 --from을 생략하세요.')
-        relocate(source, destination, args.check)
+        relocate(source, destination, args.check, unpacked)
     except BlockingIOError:
         sys.exit('다른 설치 또는 설정 변경 작업이 진행 중입니다.')
     except subprocess.CalledProcessError as error:

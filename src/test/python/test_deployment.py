@@ -352,29 +352,23 @@ class DeploymentTest(unittest.TestCase):
 
     def test_stop_is_scoped_to_the_selected_project_and_keeps_volumes(self):
         self.prepare()
-        (self.package / 'env.properties').touch()
-        provider = self.base / 'podman-compose'
-        provider.write_text('#!/bin/sh\necho "$@" > commands\n')
-        provider.chmod(0o700)
         options = dict(cwd=self.base, capture_output=True, text=True,
                        env=dict(os.environ, PATH=str(self.base) + os.pathsep + os.environ['PATH'],
                                 COMPOSE_PROJECT_NAME='trial'))
         command = ['sh', str(self.package/'scripts/stop.sh')]
         self.assertNotEqual(subprocess.run(command, **options).returncode, 0)
-        (self.package/'deployment-target').write_text('application')
-        subprocess.run(command, check=True, **options)
-        self.assertEqual((self.package/'commands').read_text().strip(), '--env-file env.properties -p trial -f compose.yaml stop')
-        self.assertNotEqual(subprocess.run(command + ['-v'], **options).returncode, 0)
-        (self.package/'deployment-target').write_text('full')
         (self.package/'deployment-engine').write_text('postgres')
         podman = self.base / 'podman'
         podman.write_text('#!/bin/sh\necho "$@" >> calls\n')
         podman.chmod(0o700)
-        subprocess.run(command, check=True, **options)
-        calls = (self.package/'calls').read_text().splitlines()
-        self.assertEqual(len(calls), 2)
-        self.assertTrue(all(line.startswith('ps ') and 'project=trial' in line for line in calls))
-        self.assertNotEqual(subprocess.run(command + ['-v'], **options).returncode, 0)
+        for target in ('application', 'full'):
+            (self.package/'deployment-target').write_text(target)
+            subprocess.run(command, check=True, **options)
+            self.assertNotEqual(subprocess.run(command + ['-v'], **options).returncode, 0)
+            calls = (self.package/'calls').read_text().splitlines()
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(all(line.startswith('ps ') and 'project=trial' in line for line in calls))
+            (self.package/'calls').unlink()
 
     def was_container(self, settings):
         env = [f'{key}={value}' for key, value in settings.items() if key not in ('APP_PORT', 'APP_BIND')]
@@ -452,6 +446,8 @@ class DeploymentTest(unittest.TestCase):
     def test_application_checks_existing_mounts_before_applying_credentials(self):
         self.prepare()
         image = self.installed_was()
+        (self.package / '.install-state.json').write_text(json.dumps({
+            'project': 'trial', 'target': 'application', 'database': 'mysql', 'directory': str(self.package.resolve())}))
         for name, value in [('deployment-target', 'application'), ('deployment-engine', 'mysql'),
                             ('db.properties', '')]:
             (self.package / name).write_text(value)
@@ -462,7 +458,7 @@ class DeploymentTest(unittest.TestCase):
                           '*) echo "$1" >> unexpected; exit 1 ;;\nesac\n')
         podman.chmod(0o700)
         options = dict(cwd=self.package, capture_output=True, text=True,
-                       env=dict(os.environ, PATH=str(self.base) + os.pathsep + os.environ['PATH']))
+                       env=dict(os.environ, COMPOSE_PROJECT_NAME='trial', PATH=str(self.base) + os.pathsep + os.environ['PATH']))
         paths = {'/run/appl-key.pem': '.keys/application/private.pem',
                  '/run/appl-vault': '.vault/application', '/opt/appl-scripts': 'scripts'}
         self.package = self.package.resolve()

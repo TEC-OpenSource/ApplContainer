@@ -2,6 +2,16 @@
 
 배포 파일을 받았다면 [최초 기동](installation/README.txt) 1단계에서 반입 파일을 확인합니다. 배포본에서는 최상위 `README.txt`를 열면 됩니다.
 
+처음 설치할 때는 사용할 버전으로 바로 설치합니다. 설치 폴더를 이미 지웠다면 [남아 있는 컨테이너와 DB](installation/README.txt)를 확인합니다.
+
+- **Application** · [기존 외부 DB에 다시 연결](operations/UPGRADE.txt)하면 같은 프로젝트의 WAS만 교체합니다.
+- **FULL** · DB 볼륨이 남아 있고 설정이나 키가 없으면 기동을 중단합니다. [오류 확인 15번](operations/TROUBLESHOOTING.txt)에 따라 복구합니다.
+
+기존 설치가 있다면 아래에서 필요한 작업만 선택합니다. 새 배포본에서 설치 방식을 다시 선택하지 않습니다.
+
+- [같은 버전으로 이동](operations/OPERATIONS.txt) · 새 경로에 동일 버전을 풀고 `./scripts/relocate.sh`를 실행합니다.
+- [기존 폴더에서 업그레이드](operations/UPGRADE.txt) · v2.1.1 이하에서 올릴 때는 새 배포본을 별도 폴더에 풀고 그 안에서 `./scripts/upgrade.sh`를 실행합니다. v2.1.2부터는 기존 폴더에서 새 tar와 체크섬을 읽을 수 있습니다.
+
 ## 설치 방식
 
 | 설치 방식 | 실행할 서비스 | 설치 절차 |
