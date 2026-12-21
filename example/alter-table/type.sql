@@ -1,0 +1,1 @@
+ALTER TABLE test_alter ALTER COLUMN memo TYPE VARCHAR(80);

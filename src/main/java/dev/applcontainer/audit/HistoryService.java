@@ -38,7 +38,13 @@ public class HistoryService {
     private static final String FROM = """
              FROM {logs}.audit_log h
              LEFT JOIN {users}.users u ON u.id=h.actor_id
-             LEFT JOIN {policies}.table_registry t ON t.id=h.table_id
+             LEFT JOIN (
+                SELECT id,table_name FROM {policies}.table_registry
+                UNION ALL
+                SELECT table_id,MAX(target_name) FROM {logs}.audit_log
+                WHERE operation='DROP_TABLE' AND result IN ('SUCCESS','RECOVERED')
+                GROUP BY table_id
+             ) t ON t.id=h.table_id
             """;
     private final Store app;
     private final Access access;

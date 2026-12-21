@@ -37,11 +37,18 @@ def locked(root):
 def discover(root, destination, engine, service, settings):
     # A directory name is not a Compose project name. Include stopped containers.
     selected = os.environ.get('COMPOSE_PROJECT_NAME')
-    projects = service['podman']('ps', '-a', '--filter', 'label=com.docker.compose.service=application',
-                                 '--format', '{{.Label "com.docker.compose.project"}}')
+    # Older Podman ps reporters do not expose the .Label template method.
+    ids = service['podman']('ps', '-aq', '--filter', 'label=com.docker.compose.service=application').split()
+    candidates = json.loads(service['podman']('container', 'inspect', *ids)) if ids else []
+    projects = set()
+    for item in candidates:
+        labels = item['Config'].get('Labels') or {}
+        project = labels.get('com.docker.compose.project')
+        if isinstance(project, str) and re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]*', project):
+            projects.add(project)
     matches = []
-    for project in sorted(set(projects.splitlines())):
-        if (selected and selected != project) or not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]*', project):
+    for project in sorted(projects):
+        if selected and selected != project:
             continue
         try:
             current, old = service['inspect_project'](project, engine)

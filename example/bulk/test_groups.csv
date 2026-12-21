@@ -1,4 +1,4 @@
-group_code,group_label,parent_code
+﻿group_code,group_label,parent_code
 G01,그룹 A,#NULL
 G02,그룹 B,G01
 G03,그룹 C,G01

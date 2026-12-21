@@ -45,5 +45,11 @@
             <patternset includes="package/min/vs/**,package/LICENSE,package/ThirdPartyNotices.txt"/>
             <cutdirsmapper dirs="1"/>
         </untar>
+
+        <!-- Relative ES imports and Monaco workers must use the same versioned URL prefix. -->
+        <checksum algorithm="SHA-256" totalproperty="assets.version" todir="${cache.dir}/checksums" forceOverwrite="true">
+            <fileset dir=".." includes="frontend/build.xml,src/main/resources/static/js/**,src/main/resources/static/css/**"/>
+        </checksum>
+        <echo file="${output.dir}/../../web-assets.version">${assets.version}</echo>
     </target>
 </project>

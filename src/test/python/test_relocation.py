@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -64,14 +64,47 @@ class RelocationTest(unittest.TestCase):
     def validate(self):
         return relocate['validate'](self.root, self.root, self.service, self.creds)
 
-    def without_state(self):
+    def without_state(self, *projects):
         self.state.unlink()
         self.item.update(Id='was', State={'Running': False})
         self.item['Config']['Env'] = ['DB_URL=jdbc:mysql://mysql:3306/']
-        self.service.update(podman=Mock(return_value='custom'), changed_settings=Mock(return_value=[]),
+        projects = projects or ('custom',)
+        apps = [{'Config': {'Labels': {'com.docker.compose.project': name}}} for name in projects]
+        ids = [f'was{i}' for i in range(len(apps))]
+        self.digest = hashlib.sha256(b'unchanged').hexdigest() + '  /run/appl-vault/secrets.cms'
+
+        def podman(*args):
+            if args == ('ps', '-aq', '--filter', 'label=com.docker.compose.service=application'):
+                return '\n'.join(ids)
+            if args == ('container', 'inspect', *ids):
+                return json.dumps(apps)
+            if args == ('exec', 'was', 'sha256sum', '/run/appl-vault/secrets.cms'):
+                return self.digest
+            self.fail(f'Unexpected Podman command: {args}')
+
+        self.service.update(podman=Mock(side_effect=podman), changed_settings=Mock(return_value=[]),
                             installation=Mock(return_value=dict(project='custom', target='full',
                                                                database='mysql', directory=str(self.old))),
                             stop_containers=Mock(), remove_containers=Mock())
+
+    def test_discovery_uses_inspect_without_ps_label_template(self):
+        self.without_state(None, '', 'invalid/name', 'custom', 'custom')
+        self.assertEqual(self.validate()[:2], ('custom', self.old))
+        self.service['inspect_project'].assert_called_once_with('custom', 'mysql')
+        self.assertEqual(self.service['podman'].call_args_list, [
+            call('ps', '-aq', '--filter', 'label=com.docker.compose.service=application'),
+            call('container', 'inspect', 'was0', 'was1', 'was2', 'was3', 'was4'),
+        ])
+
+    def test_no_was_skips_inspect_and_preserves_missing_state(self):
+        self.without_state()
+        self.service['podman'] = Mock(return_value='')
+        with self.assertRaisesRegex(ValueError, 'WAS를 찾지'):
+            self.validate()
+        self.service['podman'].assert_called_once_with('ps', '-aq', '--filter',
+                                                       'label=com.docker.compose.service=application')
+        self.service['inspect_project'].assert_not_called()
+        self.assertFalse(self.state.exists())
 
     def test_no_state_check_is_read_only_and_apply_saves_identity_before_removal(self):
         self.without_state()
@@ -97,16 +130,13 @@ class RelocationTest(unittest.TestCase):
     def test_running_was_requires_matching_vault(self):
         self.without_state()
         self.item['State']['Running'] = True
-        self.service['podman'].side_effect = ['custom', 'wrong', 'custom',
-                                              hashlib.sha256(b'unchanged').hexdigest() + '  /run/appl-vault/secrets.cms']
-        with self.assertRaisesRegex(ValueError, '암호문'):
+        with patch.object(self, 'digest', 'wrong'), self.assertRaisesRegex(ValueError, '암호문'):
             self.validate()
         self.assertEqual(self.validate()[:2], ('custom', self.old))
         self.assertFalse(self.state.exists())
 
     def test_multiple_candidates_require_explicit_project(self):
-        self.without_state()
-        self.service['podman'].return_value = 'custom\nsecond'
+        self.without_state('custom', 'second')
         def inspect(project, engine):
             item = dict(self.item, Config=dict(self.item['Config'], Labels={
                 'com.docker.compose.project': project, 'com.docker.compose.project.working_dir': str(self.old)}))
@@ -120,7 +150,7 @@ class RelocationTest(unittest.TestCase):
 
     def test_no_candidate_or_mismatched_installation_cannot_recover(self):
         self.without_state()
-        for key, value in [('podman', ''), ('changed_settings', ['APP_PORT']),
+        for key, value in [('changed_settings', ['APP_PORT']),
                            ('inspect_project', ({}, self.root))]:
             with self.subTest(key=key), patch.dict(self.service, {key: Mock(return_value=value)}):
                 with self.assertRaisesRegex(ValueError, 'WAS를 찾지'):

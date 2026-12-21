@@ -15,10 +15,12 @@ import org.springframework.web.bind.annotation.GetMapping;
 public class Pages {
     private final Access access;
     private final Dialect dialect;
+    private final WebAssets assets;
 
-    public Pages(Access access, Dialect dialect) {
+    public Pages(Access access, Dialect dialect, WebAssets assets) {
         this.access = access;
         this.dialect = dialect;
+        this.assets = assets;
     }
 
     @ExceptionHandler({org.springframework.dao.DataAccessException.class,
@@ -57,6 +59,7 @@ public class Pages {
         if (java.util.Set.of("/users", "/tables", "/history").contains(request.getServletPath()))
             actor.requireAdmin();
         flash(request, model, "eaiMessage");
+        model.addAttribute("assets", assets.path);
         model.addAttribute("username", actor.name());
         model.addAttribute("admin", actor.admin());
         model.addAttribute("mainAdmin", actor.mainAdmin());

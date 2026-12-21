@@ -235,9 +235,9 @@ async function selectTable(id) {
     showMessage(info.readOnlyReason || '');
 }
 
-async function refresh() {
+async function refresh(tables) {
     const version = ++revision;
-    const tables = await request('/api/tables');
+    tables ??= await request('/api/tables');
     if (version !== revision) return;
     const id = fillSelector(tables.map(t => ({name: t.name, value: t.id})), currentId);
     return selectTable(id);
@@ -304,7 +304,7 @@ async function saveForm(event) {
 }
 
 export async function start() {
-    grid = await createGrid(byId('grid'), {
+    const loading = createGrid(byId('grid'), {
         rowData: [], columnDefs: [], localeText: {noRowsToShow: '표시할 데이터가 없습니다.'},
         readOnlyEdit: true, onCellEditRequest: saveCell, onFilterChanged: updateCount,
         ...(isCrud ? {
@@ -312,6 +312,8 @@ export async function start() {
             onSelectionChanged: event => chooseRow(event.api.getSelectedRows()[0])
         } : {})
     });
+    const [api, tables] = await Promise.all([loading, request('/api/tables')]);
+    grid = api;
     byId('table-selector').onchange = event => selectTable(event.target.value).catch(showError);
     byId('search').oninput = event => grid.setGridOption('quickFilterText', event.target.value);
     action('refresh', refresh);
@@ -389,5 +391,5 @@ export async function start() {
             showMessage('선택한 행을 삭제했습니다.');
         });
     }
-    await refresh();
+    await refresh(tables);
 }

@@ -202,13 +202,22 @@ ApplContainer 오류 확인
    새 폴더에서 sh scripts/relocate.sh --check를 실행합니다. 기존 설치가 원래 경로에 남아 있다면
    OPERATIONS.txt의 설치 폴더 이동 A 절차를 따릅니다.
 
-   v1.8 배포본에서 ‘기존 설치 파일을 확인하세요’와 함께 .install-state.json이 표시되는 경우
-   수정된 relocate.py를 설치 폴더 밖에 반입합니다. 아래 명령은 이미 옮긴 설치 폴더에서 실행합니다.
+   .install-state.json이 없을 때 아래 오류가 발생할 수 있습니다.
+
+   - v1.8 배포본에서 ‘기존 설치 파일을 확인하세요’와 함께 .install-state.json이 표시됩니다.
+   - v2.0 배포본에서 "can't evaluate field Label in type containers.psReporter"가 표시됩니다.
+     기존 스크립트가 podman ps에서 지원하지 않는 .Label 형식으로 프로젝트 이름을 조회한 경우입니다.
+     이 단계에서는 컨테이너를 중지하거나 삭제하지 않습니다.
+
+   수정된 scripts/relocate.py 한 파일을 설치 폴더 밖에 반입합니다. 아래는 /tmp/relocate.py에
+   두고 이미 옮긴 설치 폴더에서 실행하는 예시입니다. 기존 컨테이너와 키는 그대로 둡니다.
 
      python3 /tmp/relocate.py --check
+
+   표시된 프로젝트 이름과 이전 경로가 실제 설치와 일치할 때만 아래 명령을 실행합니다.
+
      python3 /tmp/relocate.py
 
-   점검 시 표시된 프로젝트 이름과 이전 경로가 실제 설치와 일치할 때만 두 번째 명령을 실행합니다.
    후보가 여러 개면 기존 WAS 이름을 확인하고 아래 명령으로 프로젝트 이름을 조회합니다.
 
      podman ps -a
@@ -250,6 +259,11 @@ ApplContainer 오류 확인
    - ALTER_VALIDATION은 데이터, 키 또는 구조를 확인하는 단계입니다. 아직 ALTER를 실행하지 않았습니다.
    - ALTER_PENDING은 등록 버전을 갱신하는 단계입니다. DDL_USER의 table_registry 권한을 확인합니다.
    - ALTER_TABLE이면 DDL_USER의 ALTER, CREATE, INSERT 권한과 컬럼 제약을 확인합니다.
+   - DROP_TABLE이면 MySQL은 DDL_USER의 대상 테이블 DROP 권한, PostgreSQL은 테이블 소유자를 확인합니다.
+     참조 중인 외래 키나 뷰가 있으면 DBA에게 문의합니다. 연관 객체는 자동 삭제하지 않습니다.
+   - DROP_REGISTRY이면 등록 테이블의 DELETE 권한을 확인합니다. MySQL에서 DROP_RECONCILE 또는
+     DROP_REGISTRY 단계에 실패했다면 이미 삭제됐을 수 있습니다. 같은 이름으로 테이블을 만들지 말고
+     History Management에서 ‘삭제 결과 확인 및 정리’를 누릅니다. 삭제한 데이터는 복원되지 않습니다.
    - ALTER_RECONCILE, ALTER_REGISTRY, ALTER_PERMISSIONS이면 실제 컬럼과 키, 등록 정보,
      attribute_mappings 갱신과 row_edit_grants 삭제 권한을 확인합니다.
    - AUDIT_INSERT이면 log_data에 해당하는 스키마의 감사 이력 등록 권한을 확인합니다.

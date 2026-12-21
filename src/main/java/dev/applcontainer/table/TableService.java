@@ -48,10 +48,10 @@ public class TableService {
     }
 
     public List<Entry> list() {
-        var actual = new HashSet<>(metadata.names());
-        return access.entries(access.actor()).stream()
-                .filter(e -> actual.contains(e.name()))
-                .filter(e -> metadata.inspect(e.name()).relation() == e.relation())
+        var visible = access.entries(access.actor());
+        var actual = metadata.relations(visible.stream().map(Entry::name).toList());
+        return visible.stream()
+                .filter(e -> Objects.equals(actual.get(e.name()), e.relation()))
                 .toList();
     }
 

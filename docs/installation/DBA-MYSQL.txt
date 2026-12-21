@@ -74,6 +74,15 @@ DB 서버가 있어도 ApplContainer를 처음 설치한다면 1단계부터 진
      query_role    SELECT, EXECUTE
      ddl_role      SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, TRIGGER, EXECUTE
 
+   웹에서 업무 테이블을 삭제하는 경우에만 DDL 계정이나 기본 ROLE에 대상 테이블의 DROP 권한이 필요합니다.
+   외부 DB의 03에는 DROP 권한을 자동으로 추가하지 않습니다. 등록 테이블에는 기존 DELETE 권한이 필요합니다.
+   아래는 예시입니다. 실제 업무 DB, 테이블과 ROLE 이름으로 바꿉니다.
+
+     GRANT DROP ON `orchard`.`test_drop` TO 'ddl_role'@'%';
+
+   단일 스키마 전체에 DROP을 주면 시스템 테이블까지 삭제할 수 있습니다. 기존 설치에서 스키마 단위로
+   권한을 관리한다면 업무 DB만 분리되어 있는지 확인합니다. DBA가 객체를 관리하는 모드는 웹 삭제를 차단합니다.
+
    ROLE 이름은 서버 전체에서 사용합니다. 다른 시스템의 ROLE을 재사용하지 않습니다.
    사내 ROLE이 있으면 03에서 CREATE ROLE을 제외하고 GRANT와 SET DEFAULT ROLE의 이름을 맞춥니다.
    SET DEFAULT ROLE은 기존 기본 ROLE 목록을 바꿉니다. 필요한 ROLE이 빠지지 않도록 먼저 대조합니다.

@@ -58,6 +58,10 @@ final class SchemaPlan {
         return new Shape(columns, keys);
     }
 
+    long rowCount() throws SQLException {
+        return count("COUNT(*)", "");
+    }
+
     private long count(String expression, String filter) throws SQLException {
         try (var s = connection.createStatement();
                 var r = s.executeQuery("SELECT " + expression + " FROM " + db.rows(table.name()) + filter)) {
@@ -114,7 +118,7 @@ final class SchemaPlan {
         if (added != null && table.columns().stream().anyMatch(c -> db.mysql()
                 ? added.equalsIgnoreCase(c.name()) : added.equals(c.name())))
             throw Problem.invalid("이미 존재하는 컬럼 이름입니다.");
-        long count = count("COUNT(*)", ""), discarded = 0;
+        long count = rowCount(), discarded = 0;
         if (action == Action.ADD && count > 0 && change.required() && change.value() == null)
             throw Problem.invalid("기존 행에 적용할 기본값이 필요합니다.");
         if (action == Action.DROP) {

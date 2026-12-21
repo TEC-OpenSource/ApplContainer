@@ -206,6 +206,8 @@ class SharedSchemaTest {
                     try (var row = sql.executeQuery("SELECT id FROM TEST_DB.Registry WHERE table_name='TABLE'")) {
                         assertTrue(row.next());
                         long systemId = row.getLong(1);
+                        assertThrows(Problem.class, () -> service.previewDrop(systemId));
+                        assertThrows(Problem.class, () -> service.drop(systemId, new SchemaService.DropRequest("TABLE", "invalid")));
                         assertThrows(Problem.class, () -> tables.detail(systemId));
                         var data = context.getBean(DataService.class);
                         assertThrows(Problem.class, () -> data.page(systemId, null, 0));
@@ -259,10 +261,16 @@ class SharedSchemaTest {
                 assertFalse(rs.next());
             }
             for (String example : List.of("test_groups.sql", "test_rows.sql")) {
-                service.create(Files.readString(Path.of("example", example)));
+                service.create(Files.readString(Path.of("example", "bulk", example)));
             }
             assertEquals(3, tables.inventory().size());
             assertTrue(query.run("SELECT * FROM test_rows").rows().isEmpty());
+            if (!mysql) {
+                var drop = service.previewDrop(id);
+                assertEquals("ASSETS", drop.table());
+                service.drop(id, new SchemaService.DropRequest(drop.table(), drop.token()));
+                assertEquals(2, tables.inventory().size());
+            }
             for (String role : List.of("ddl_user", "query_user", "crud_user"))
                 try (var conn = DriverManager.getConnection(url, role, "test-pass");
                         var sql = conn.createStatement()) {

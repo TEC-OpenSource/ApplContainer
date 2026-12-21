@@ -23,7 +23,9 @@
 - **여러 행 수정** · Data Editor에서 UPDATE 조건에 맞는 행의 변경 전후 값을 확인한 뒤 일괄 적용
 - **Excel·CSV 등록** · 관리자가 Excel(.xlsx) 또는 CSV 파일로 여러 행을 등록. 한 행이라도 저장에 실패하면 전체 등록을 취소함
 - **SQL 조회** · 읽기 전용 트랜잭션에서 `SELECT`를 실행하고 결과·실행 시간을 표시. JOIN에 포함된 모든 테이블의 조회 권한을 확인함
+- **SQL 자동완성** · SQL Query, Data Editor, 테이블 생성·구조 변경 화면에서 빈 편집기에 표시된 예시를 `Tab`으로 입력
 - **테이블 구조 변경** · `CREATE TABLE`로 테이블을 생성하고 `ALTER TABLE`로 컬럼과 키를 변경. 변경 전후 구조, 삭제될 값과 권한 영향을 확인한 뒤 기존 테이블에 직접 적용함
+- **테이블 삭제** · 관리자가 등록된 업무 테이블의 데이터 건수와 권한을 확인하고 테이블 이름을 입력해 삭제함. 삭제 이력은 History Management에서 조회
 - **사용자 관리** · 관리자는 계정 상태와 사용자 속성을 관리. 관리자 권한 변경은 메인 관리자만 가능하며 기존 로그인 세션에도 반영됨
 - **EAI 로그인과 IM 동기화** · 메인 관리자가 로그인·로그아웃 연동을 설정하고 Oracle 인사정보로 계정과 속성을 동기화함. 전체·사번별·일일 증분 동기화를 지원함
 - **권한과 감사 이력** · 전체 사용자 또는 지정한 사용자에게 조회를 허용. 테이블마다 사용자 속성 매핑과 특정 행 지정 중 하나를 선택해 수정·삭제를 허용함. 데이터와 권한 변경 이력을 기록함
@@ -35,7 +37,7 @@
 | Table Explorer | `/` | 테이블 선택, 데이터 검색·필터·정렬, 셀 수정과 CSV 다운로드 |
 | SQL Query | `/query` | SQL 입력 및 실행, 결과 조회와 CSV 다운로드 |
 | Data Editor | `/crud` | 폼·SQL로 행 편집, 한 행·일괄 수정 되돌리기, 관리자 전용 행 등록과 Excel·CSV 업로드 |
-| Table Management | `/tables` | 업무 테이블 생성·등록·구조 변경, 조회 권한, 속성 매핑과 행 지정 |
+| Table Management | `/tables` | 업무 테이블 생성·등록·구조 변경·삭제, 조회 권한, 속성 매핑과 행 지정 |
 | User Management | `/users` | 사용자 속성·권한 관리, EAI 로그인 설정과 IM 동기화 |
 | History Management | `/history` | 데이터·테이블·권한 변경 이력 조회, 변경 전후 값 확인, 요청 ID로 실패 원인 검색, MySQL 구조 변경 복구 |
 
@@ -176,9 +178,40 @@ FULL에서 [컨테이너만 초기화](docs/operations/OPERATIONS.txt)할 때는
 
 ### 설치 폴더 이동
 
-같은 서버에서 같은 운영 계정으로 [설치 폴더를 이동](docs/operations/OPERATIONS.txt)할 수 있음. 이미 폴더 전체를 옮겼다면 새 폴더에서 `sh scripts/relocate.sh --check`로 점검한 뒤 `sh scripts/relocate.sh`를 실행함
+같은 서버에서 설치 경로를 변경할 때 [`relocate.sh`](docs/operations/OPERATIONS.txt)를 사용함. **기존 운영 계정으로 새 폴더에서** 실행함. 실행 중이거나 중지된 컨테이너를 확인하므로 이동 전에 컨테이너를 삭제하지 않음
 
-기존 폴더가 남아 있다면 비어 있는 새 폴더에서 기존 폴더의 `scripts/relocate.sh`에 `--from 기존경로`를 지정함. 기존 DB와 설정은 유지함
+`--check`는 서비스를 중지하거나 설정을 변경하지 않음. 출력된 프로젝트 이름, 설치 방식과 이동 경로를 확인한 뒤 적용함. **적용 중에는 접속이 끊김**
+
+#### 이미 폴더를 옮겼고 이전 경로가 없는 경우
+
+`.keys`, `.vault` 등 숨김 폴더도 함께 옮겼는지 확인함. `.install-state.json`이 없으면 기존 WAS 컨테이너에서 설치 정보를 찾음
+
+```sh
+cd /app/applcontainer
+sh scripts/relocate.sh --check
+```
+
+점검 결과가 기존 설치와 일치하면 같은 폴더에서 `sh scripts/relocate.sh`를 실행함
+
+#### 기존 폴더가 남아 있는 경우
+
+아래는 `/home/user/applcontainer`에서 `/app/applcontainer`로 옮기는 예시임. **비어 있는 새 폴더**에서 기존 폴더의 스크립트를 실행함
+
+```sh
+mkdir -p /app/applcontainer
+cd /app/applcontainer
+sh /home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer --check
+```
+
+점검 후 아래 명령으로 숨김 파일을 포함한 설치 폴더 전체를 복사함. 원본은 보존함
+
+```sh
+sh /home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer
+```
+
+두 방식 모두 새 경로에서 컨테이너를 다시 만들고 기동함. FULL은 기존 DB 볼륨을 사용하고 Application은 WAS만 다시 만듦. 완료 후 새 폴더에서만 운영함
+
+프로젝트가 여러 개이거나 기존 v2.0 배포본에서 `can't evaluate field Label` 오류가 발생하면 [설치 폴더 이동 오류 확인](docs/operations/TROUBLESHOOTING.txt) 11번을 참고함
 
 ### WAS와 운영 스크립트 업그레이드
 
@@ -188,11 +221,16 @@ FULL에서 [컨테이너만 초기화](docs/operations/OPERATIONS.txt)할 때는
 sh ../new/applcontainer/scripts/upgrade.sh
 ```
 
-FULL과 Application을 자동으로 구분해 WAS와 운영 스크립트를 함께 갱신함. DB와 기존 설정은 유지함. 같은 WAS 이미지면 변경된 운영 파일만 반영함. 교체에 실패하면 이전 WAS와 운영 파일을 복구함. 자세한 절차는 [업그레이드 안내](docs/operations/UPGRADE.txt)를 확인함
+FULL과 Application을 자동으로 구분해 WAS와 운영 스크립트를 함께 갱신함. 기존 데이터와 설정은 유지함. 같은 WAS 이미지면 변경된 운영 파일만 반영함. 교체에 실패하면 이전 WAS와 운영 파일을 복구함
+
+v2.0에서 v2.1로 올릴 때는 위와 같이 **새 배포본의 스크립트**를 사용함. PostgreSQL FULL은 테이블 삭제에 필요한 등록 정보 정리 권한을 자동으로 추가함. 기존 MySQL과 외부 DB에서 테이블 삭제를 사용하려면 [업그레이드 안내](docs/operations/UPGRADE.txt)에서 필요한 권한을 확인함
 
 ## 관련 문서
 
-- [화면 사용법](docs/usage/USAGE.md) · [테스트 데이터 3,000건과 JOIN 예제](example/README.md)
+- [화면 사용법](docs/usage/USAGE.md) · [기능별 테스트 예제와 실행 순서](example/README.md)
+- [테이블 생성](example/first-table/README.md) · [CSV와 SQL 등록·수정·삭제](example/data-editor/README.md) · [Excel 등록](example/excel/README.md)
+- [JOIN 6종](example/join/README.md) · [3,000행 조회와 일괄 수정](example/bulk/README.md) · [테이블 구조 변경](example/alter-table/README.md)
+- [테이블 삭제와 이력 확인](example/drop-table/README.md)
 - [문서 목록과 설치 안내](docs/README.md) · [최초 기동](docs/installation/README.txt) · [설치 점검표](docs/installation/CHECKLIST.txt)
 - [DBA용 테이블 정의서](docs/database/DB-TABLES.md) · [DB 명명 규칙](docs/database/DB-NAMING.md)
 - [네이티브 DB 최초 설치](docs/installation/NATIVE-DB.txt) · [기존 DB 연결](docs/installation/EXTERNAL-DB.txt)

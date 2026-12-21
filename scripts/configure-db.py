@@ -651,7 +651,10 @@ def configure(engine, path, output, target, business_table=None, primary_key=Non
         files['application.properties'] = ''.join(f'{key}={value}\n' for key, value in settings.items())
     else:
         init = ROOT / ('db/init/01-roles.sql' if engine == 'postgres' else 'db/mysql/01-bootstrap.sh')
-        bootstrap = render(init.read_text())
+        # Only the isolated FULL database grants DROP by default.
+        bootstrap = render(init.read_text().replace(
+            '-- DDL grants for an external database are supplied by configure-db.py.',
+            'GRANT CREATE,ALTER,TRIGGER,SELECT,INSERT ON table_data.* TO ddl_user;'))
         if not native and single_schema(names):
             if engine == 'postgres':
                 bootstrap = bootstrap.split('REVOKE ALL ON DATABASE')[0] + postgres_shared_grants(names, render) + '\nCOMMIT;\n'
@@ -672,6 +675,7 @@ DB_USE_TRIGGERS=false로 처음 설치할 때 사용합니다. 기존 DB에 다�
 DBA가 준비한 전용 스키마에서 02-create.sql, 04-insert.sql을 순서대로 한 번씩 실행합니다.
 최초 설치 시 시스템 테이블의 인덱스와 외래 키를 만들려면 INDEX와 REFERENCES도 필요합니다.
 05-check.sql에서 required_id_1이 모두 OK인지 확인합니다. 별도 함수나 트리거는 생성하지 않습니다.
+웹에서 테이블을 삭제할 경우에만 DDL_USER 또는 기본 ROLE에 해당 업무 테이블의 DROP 권한을 부여합니다.
 WAS에서만 데이터를 변경합니다. 직접 DML이나 테이블 교체 시 행 권한과 되돌리기를 보호할 수 없습니다.
 DDL 계정은 업무 테이블에 CREATE, ALTER, INSERT, SELECT가 필요합니다.
 등록 정보와 권한 갱신, 감사 이력 저장 권한도 확인합니다. WAS는 기존 테이블에 ALTER를 직접 실행합니다.

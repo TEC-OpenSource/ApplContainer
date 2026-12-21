@@ -6,8 +6,8 @@
     <meta name="csrf-header" th:content="${_csrf.headerName}">
     <title th:text="${page == 'query' ? 'SQL Query' : page == 'crud' ? 'Data Editor' : page == 'users' ? 'User Management' : page == 'history' ? 'History Management' : page == 'tables' ? 'Table Management' : 'Table Explorer'} + ' · ApplContainer'">ApplContainer</title>
     <link rel="icon" th:href="@{/favicon.ico}">
-    <link rel="stylesheet" th:href="@{/css/workspace.css}">
-    <script type="module" th:src="@{/js/app.js}"></script>
+    <link rel="stylesheet" th:href="@{${assets} + '/css/workspace.css'}">
+    <script type="module" th:src="@{${assets} + '/js/app.js'}"></script>
 </head>
 <body th:attr="data-page=${page},data-admin=${admin},data-main-admin=${mainAdmin}" class="application">
 <aside class="sidebar">
@@ -76,7 +76,7 @@
                 <footer class="dialog-actions" id="history-related-actions" hidden><button type="button" id="history-related">연결된 이력 보기</button></footer>
             </dialog>
         </th:block>
-        <p class="context-note" th:if="${page == 'tables' && objectsByDba}">테이블 생성과 구조 변경은 DBA에게 요청하세요. 트리거 설정이 끝난 테이블만 목록에 표시됩니다.</p>
+        <p class="context-note" th:if="${page == 'tables' && objectsByDba}">테이블 생성·변경·삭제는 DBA에게 요청하세요. 트리거 설정이 끝난 테이블만 목록에 표시됩니다.</p>
         <p class="context-note" th:if="${page == 'tables' && wasManaged}">데이터 변경은 이 앱에서만 해 주세요. 외부에서 변경하면 행 권한과 되돌리기 기록이 일치하지 않을 수 있습니다.</p>
         <div class="tabs" th:if="${page == 'tables' && !objectsByDba}">
             <button type="button" id="inventory-tab" aria-controls="inventory metadata-panel permission-panel edit-permission-panel" aria-pressed="true">테이블 목록</button>
@@ -276,7 +276,26 @@
                 <div class="table-scroll"><table><thead><tr><th>테이블</th><th>스키마</th><th>컬럼 수</th><th>Primary Key</th><th>등록 상태</th><th>데이터 변경</th></tr></thead><tbody id="inventory-body"></tbody></table></div>
             </section>
             <section id="metadata-panel" class="card" hidden>
-                <div class="panel-bar"><h2>컬럼 상세</h2><button type="button" id="register" class="primary" hidden>관리 대상 등록</button></div>
+                <div class="panel-bar">
+                    <h2>컬럼 상세</h2>
+                    <button type="button" id="register" class="primary" hidden>관리 대상 등록</button>
+                    <button th:unless="${objectsByDba}" type="button" id="drop-table" class="danger" hidden>테이블 삭제</button>
+                </div>
+                <dialog th:unless="${objectsByDba}" id="drop-dialog" aria-labelledby="drop-title" aria-describedby="drop-warning">
+                    <header class="panel-bar"><h2 id="drop-title">테이블 삭제</h2></header>
+                    <div class="form-fields">
+                        <pre id="drop-statement"></pre>
+                        <p id="drop-warning">테이블과 모든 데이터, 조회·수정 권한을 영구 삭제합니다. 되돌릴 수 없습니다.</p>
+                        <p id="drop-impact"></p>
+                        <label class="stacked-field"><span id="drop-label"></span>
+                            <input id="drop-name" autocomplete="off" spellcheck="false" autofocus>
+                        </label>
+                    </div>
+                    <footer class="dialog-actions">
+                        <button type="button" id="drop-cancel">취소</button>
+                        <button type="button" id="drop-apply" disabled>영구 삭제</button>
+                    </footer>
+                </dialog>
                 <p class="hint" th:if="${wasManaged}">데이터와 구조는 WAS에서만 변경하세요. 외래 키와 트리거가 없는 전용 테이블만 등록하세요.</p>
                 <p id="metadata-note" class="context-note" hidden></p>
                 <div class="table-scroll"><table><thead><tr><th>순서</th><th>컬럼</th><th>자료형</th><th>논리 타입</th><th>길이</th><th>정밀도</th><th>소수 자릿수</th><th>NULL</th><th>기본값</th><th>키 제약조건</th><th>생성 컬럼</th><th>자동 증가</th><th>수정</th></tr></thead><tbody id="metadata-body"></tbody></table></div>

@@ -3,7 +3,12 @@ package dev.applcontainer.database;
 import dev.applcontainer.metadata.TableInfo;
 import dev.applcontainer.web.Problem;
 
+import org.springframework.jdbc.core.simple.JdbcClient;
+
 import java.sql.*;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 public class Postgres extends SqlDialect {
 
@@ -98,6 +103,17 @@ public class Postgres extends SqlDialect {
                 return r.next() ? r.getLong(1) : -1;
             }
         }
+    }
+
+    public Map<String, Long> relations(JdbcClient sql, List<String> tables) {
+        var ids = new HashMap<String, Long>();
+        sql.sql("""
+                SELECT t.relname,t.oid::bigint FROM pg_catalog.pg_class t
+                JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
+                WHERE n.nspname=:schema AND t.relkind='r' AND t.relname IN (:tables)
+                """).param("schema", schema()).param("tables", tables)
+                .query(r -> { ids.put(r.getString(1), r.getLong(2)); });
+        return ids;
     }
 
     public void verifyAccess(Connection c, String name, Stores.Store crud, Stores.Store reader)

@@ -15,10 +15,17 @@ final class CsvReader {
     private int record;
 
     CsvReader(byte[] bytes) {
+        var input = ByteBuffer.wrap(bytes);
         try {
-            text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+            text = StandardCharsets.UTF_8.newDecoder().decode(input).toString();
         } catch (CharacterCodingException e) {
-            throw Problem.invalid("CSV 파일을 UTF-8로 저장하세요.");
+            int line = 1;
+            for (int i = 0; i < input.position(); i++)
+                if (bytes[i] == '\r' || (bytes[i] == '\n' && (i == 0 || bytes[i - 1] != '\r'))) line++;
+            throw Problem.invalid(
+                    "CSV " + line + "번째 줄(파일의 " + (input.position() + 1)
+                            + "번째 바이트)에서 UTF-8로 읽을 수 없는 문자를 발견했습니다. "
+                            + "원본 파일을 확인하거나 Excel에서 CSV UTF-8 형식으로 다시 저장하세요.");
         }
         if (text.indexOf('\0') >= 0) throw Problem.invalid("CSV 파일에 잘못된 문자가 있습니다.");
         if (text.startsWith("\uFEFF")) offset++;

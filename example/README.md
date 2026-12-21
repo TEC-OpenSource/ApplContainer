@@ -1,78 +1,41 @@
-# 테스트 데이터 3,000건 등록과 JOIN
+# 기능별 테스트 예제
 
-관리자 계정으로 테이블 두 개를 만들고 CSV를 등록합니다. PostgreSQL과 MySQL에서 같은 파일을 사용합니다. 아래 결과는 빈 테이블에 한 번씩 등록한 경우입니다.
+처음 설치했다면 [테이블 생성과 한 행 조회](first-table/README.md)부터 실행합니다. 각 폴더는 별도 테이블을 사용합니다. 점검할 기능에 맞는 폴더 하나만 선택해도 됩니다.
 
-## 1. Table Management에서 테이블 만들기
+## 화면에서 실행하는 예제
 
-**테이블 생성** 탭의 입력칸에 내용이 있으면 전체 선택(Ctrl+A 또는 ⌘A)한 뒤 아래 파일 하나의 내용을 붙여넣습니다. 문장이 `CREATE TABLE`로 한 번만 시작하는지 확인하고 **테이블 생성**을 누릅니다. 두 번째 파일도 같은 방법으로 실행합니다.
-
-| 파일 | 데이터 | 기본 키 |
+| 폴더 | 점검할 기능 | 정상 결과 |
 | --- | --- | --- |
-| [test_groups.sql](test_groups.sql) | 그룹 4개 | 그룹 코드 `group_code` |
-| [test_rows.sql](test_rows.sql) | 문자열, 논리값, 숫자, 날짜, 시각 | 자동 생성되는 `id`. `row_code`도 고유함 |
+| [first-table](first-table/README.md) | CREATE TABLE, INSERT, SELECT, WHERE | 자동 생성된 기본 키와 `ABC` 1행 확인 |
+| [data-editor](data-editor/README.md) | CSV 업로드, INSERT, UPDATE, 되돌리기, DELETE | 영문·한글 5행 등록 후 `S001`만 수정·삭제 |
+| [excel](excel/README.md) | 폼 입력, Excel 등록, 기본값, 날짜와 숫자 | `X001`부터 `X003`까지 3행 |
+| [join](join/README.md) | INNER, LEFT, RIGHT, FULL OUTER, CROSS, Self Join | 테이블 두 개에 3행씩 등록 후 JOIN별 결과 비교 |
+| [bulk](bulk/README.md) | 3,000행 등록, 검색, 정렬, JOIN, GROUP BY, 일괄 수정 | 그룹이 없는 30행 조회, 990행 수정과 되돌리기 |
+| [alter-table](alter-table/README.md) | ALTER TABLE, 컬럼 추가·이름 변경·길이 변경, 제약 조건 | 기존 행 유지, 새 행에 변경한 기본값 적용 |
+| [drop-table](drop-table/README.md) | DROP TABLE, 취소, 이름 확인, 감사 이력 | 취소하면 1행 유지, 삭제하면 목록에서 사라지고 이력은 남음 |
 
-## 2. Data Editor에서 CSV 등록하기
+## SQL 실행 방법
 
-1. `test_groups`를 선택하고 **Excel·CSV 파일 선택**에서 [test_groups.csv](test_groups.csv)를 엽니다. **등록 미리보기**에서 4행을 확인한 뒤 등록합니다.
-2. `test_rows`로 전환하고 [test_rows.csv](test_rows.csv)를 같은 방법으로 등록합니다. 미리보기에 표시되는 처음 20행과 전체 건수 3,000행을 확인합니다.
+PostgreSQL과 MySQL에서 같은 화면용 SQL을 사용합니다. 관리자 계정으로 테스트용 DB에 접속합니다. 기존 업무 테이블과 이름이 겹치면 실행하지 않습니다.
 
-두 번째 행에는 쉼표, 세 번째 행에는 큰따옴표와 윤일(`2024-02-29`)이 있습니다. `#NULL`은 DB에 NULL로 저장됩니다. 같은 파일을 다시 등록하면 고유 키가 중복되어 전체 등록이 취소됩니다.
+| SQL | 실행 화면 | 실행 방법 |
+| --- | --- | --- |
+| `CREATE TABLE` | Table Management → 테이블 생성 | SQL을 입력하고 **테이블 생성**을 누릅니다. |
+| `INSERT`, `UPDATE`, `DELETE` | Data Editor → SQL 직접 입력 | 대상 테이블을 선택하고 **변경 내용 확인** 후 적용합니다. |
+| `SELECT`, `JOIN` | SQL Query | **SQL 실행**을 누르고 결과를 확인합니다. |
+| `ALTER TABLE` | Table Management → 테이블 구조 변경 | 대상 테이블을 선택하고 **변경 전후 비교** 후 적용합니다. |
+| `DROP TABLE` | Table Management → 테이블 목록 | **테이블 삭제**에서 자동으로 만든 SQL을 확인하고 테이블 이름을 입력합니다. |
 
-## 3. SQL Query에서 조회하기
+- 화면에서는 SQL을 한 번에 **한 문장씩** 실행합니다. 여러 행을 담은 `insert-*.sql`은 한 줄이 한 문장입니다.
+- 파일과 SQL은 같은 데이터를 등록합니다. 같은 행에 두 방식을 모두 적용하면 기본 키 또는 고유 키가 중복됩니다.
+- 이미 만든 테이블은 다시 생성하지 않습니다. 다시 실행하기 전 각 폴더의 조회 SQL로 기존 데이터를 확인합니다.
+- 테이블 생성과 구조 변경을 DBA가 담당하는 환경에서는 DBA가 만든 업무 테이블을 **Table Management → 테이블 목록 → 관리 대상 등록**에서 등록합니다.
 
-한 번에 한 문장씩 실행합니다. 일반 사용자는 두 테이블 모두에 조회 권한이 필요합니다.
+## 개발자와 DBA용 예제
 
-**전체 행 수** · 3,000건입니다.
+| 폴더 | 대상 | 용도 |
+| --- | --- | --- |
+| [fixtures](fixtures/README.md) | PostgreSQL 개발 DB | 개발용 데이터와 권한을 psql로 일괄 등록 |
+| [mysql-dba](mysql-dba/README.md) | MySQL Application 설치 | 기존 계정, 스키마, 활성 ROLE과 설치 SQL 확인 |
 
-```sql
-SELECT COUNT(*) AS row_count
-FROM test_rows;
-```
-
-**문자열 검색** · `R0001`의 그룹 코드는 `G01`이고 숫자 값은 -0.25입니다.
-
-```sql
-SELECT row_code, text_value, group_code, num_value
-FROM test_rows
-WHERE row_code = 'R0001';
-```
-
-**INNER JOIN** · 그룹이 있는 행 중 코드순으로 처음 10건을 조회합니다.
-
-```sql
-SELECT r.row_code, r.text_value, g.group_label
-FROM test_rows AS r
-INNER JOIN test_groups AS g ON r.group_code = g.group_code
-ORDER BY r.row_code
-LIMIT 10;
-```
-
-**LEFT JOIN** · 그룹이 없는 행은 30건입니다. 첫 번째 코드는 `R0100`입니다.
-
-```sql
-SELECT r.row_code, r.text_value
-FROM test_rows AS r
-LEFT JOIN test_groups AS g ON r.group_code = g.group_code
-WHERE g.group_code IS NULL
-ORDER BY r.row_code;
-```
-
-**그룹별 행 수** · G01, G02, G03은 각각 990건이고 G04는 0건입니다.
-
-```sql
-SELECT g.group_code, g.group_label, COUNT(r.row_code) AS row_count
-FROM test_groups AS g
-LEFT JOIN test_rows AS r ON g.group_code = r.group_code
-GROUP BY g.group_code, g.group_label
-ORDER BY g.group_code;
-```
-
-**Self Join** · 그룹 A를 상위 그룹으로 지정한 그룹 B, C, D가 표시됩니다.
-
-```sql
-SELECT child.group_label, parent.group_label AS parent_label
-FROM test_groups AS child
-INNER JOIN test_groups AS parent ON child.parent_code = parent.group_code
-WHERE parent.group_code = 'G01'
-ORDER BY child.group_code;
-```
+두 폴더의 SQL은 DB 클라이언트에서 실행합니다. 화면의 기능만 점검할 때는 실행할 필요가 없습니다.

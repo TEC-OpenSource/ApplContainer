@@ -108,6 +108,9 @@ ApplContainer 운영
    FULL           WAS와 DB 컨테이너를 다시 만듭니다. 기존 DB 볼륨을 그대로 연결합니다.
    Application    WAS 컨테이너만 다시 만듭니다. 외부 DB는 계속 실행됩니다.
 
+   외부 DB에 연결하기 위해 podman network connect로 기존 WAS에 네트워크를 직접 추가했다면
+   새 WAS에도 같은 연결이 필요합니다. 이동 전에 네트워크 이름과 외부 DB 접속 경로를 확인합니다.
+
    .keys, .vault, .install-state.json 등 숨김 파일과 env.properties, db.properties를 함께 옮깁니다.
    .install-state.json은 기동 시 설치 경로, 프로젝트 이름, 설치 방식과 DB 종류를 기록합니다.
    relocate.sh는 env.properties의 DB_TLS_DIR과 DB_INIT_DIR 중 이전 폴더 내부를 가리키는

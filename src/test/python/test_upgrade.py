@@ -161,6 +161,27 @@ class UpgradeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'DB 설치 SQL'):
             upgrade['compatible'](self.root, self.package, old, new, 'mysql')
 
+    def test_only_reviewed_registry_grant_can_be_added(self):
+        grant = upgrade['REGISTRY_GRANT']
+        content = (ROOT / 'src/main/resources' / grant).read_text()
+        old = upgrade['checksums'](self.root)
+
+        def compatible():
+            return upgrade['compatible'](self.root, self.package, old, upgrade['checksums'](self.package), 'postgres')
+
+        self.update_file(self.package, grant, content + 'SELECT 1;\n')
+        with self.assertRaisesRegex(ValueError, 'DB 설치 SQL'):
+            compatible()
+        self.update_file(self.package, grant, content)
+        self.assertEqual(compatible(), [grant])
+        self.update_file(self.package, 'db/migration/postgresql/V1.sql', 'changed')
+        with self.assertRaisesRegex(ValueError, 'DB 설치 SQL'):
+            compatible()
+        self.update_file(self.package, 'db/migration/postgresql/V1.sql', 'schema')
+        (self.root / grant).write_text('local')
+        with self.assertRaisesRegex(ValueError, '기존 DB 설치 파일'):
+            compatible()
+
     def test_damaged_archive_does_not_stop_old_was(self):
         (self.package / upgrade['ARCHIVE']).write_bytes(b'corrupt')
         with patch.dict(upgrade['upgrade'].__globals__, active_was=lambda *_: self.app,
@@ -170,6 +191,8 @@ class UpgradeTest(unittest.TestCase):
             command.assert_not_called()
 
     def test_publish_and_file_failure_rollback(self):
+        grant = upgrade['REGISTRY_GRANT']
+        self.update_file(self.package, grant, (ROOT / 'src/main/resources' / grant).read_text())
         before = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
         calls = []
 
@@ -201,6 +224,7 @@ class UpgradeTest(unittest.TestCase):
             self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
             upgrade['upgrade'](self.root, self.package)
         self.assertEqual(self.record(self.root), self.new)
+        self.assertEqual((self.root / grant).read_bytes(), upgrade['REGISTRY_GRANT_SQL'])
         self.assertIn(('rm', 'old'), calls)
         self.assertIn('image: database', (self.root / 'compose.yaml').read_text())
         for name, checksum in upgrade['checksums'](self.root).items():

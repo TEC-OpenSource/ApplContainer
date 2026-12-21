@@ -22,6 +22,11 @@ button:hover:not(:disabled), .button:hover { background: #edf5f3; border-color: 
 button.primary { background: var(--accent); border-color: var(--accent); color: white; }
 button.primary:hover:not(:disabled) { background: #0b544b; }
 button.danger { color: #9d352e; }
+#drop-dialog { width: min(520px,94vw); line-height: 1.55; overflow-wrap: anywhere; }
+#drop-statement { padding: 10px 12px; background: var(--base); border-radius: 5px; }
+#drop-warning { color: #9d352e; font-weight: 650; }
+#drop-apply { background: #a22c26; border-color: #a22c26; color: white; }
+#drop-apply:hover:not(:disabled) { background: #82211c; }
 button:disabled, input:disabled, select:disabled { opacity: .55; cursor: default; }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid #35a598; outline-offset: 2px; }
 select, input, textarea { min-height: 36px; padding: .48rem .65rem; max-width: 100%; }
@@ -85,6 +90,16 @@ td button { border: 0; padding: 0; color: var(--accent); background: transparent
 tr.chosen td { background: #edf6f3; }
 .editor { height: clamp(170px,22dvh,240px); margin: 0 1px 6px; }
 .editor.tall { height: max(250px,38dvh); }
+.sql-tab-hint .editorPlaceholder::after {
+    content: "Tab";
+    margin-left: 10px;
+    padding: 0 5px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--base);
+    color: var(--muted);
+    font: 12px system-ui, sans-serif;
+}
 .permission-form { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; padding: 16px; }
 .permission-form label, .login-panel label { display: grid; gap: 7px; }
 .permission-form { padding-block: 12px 0; }

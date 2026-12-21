@@ -228,13 +228,25 @@ class DeploymentTest(unittest.TestCase):
     def test_packaged_guides(self):
         self.prepare()
         docs = self.package / 'docs'
+        examples = self.package / 'example'
+        index = (examples / 'README.md').read_text()
+        for folder in examples.iterdir():
+            if not folder.is_dir():
+                continue
+            self.assertIn(f'({folder.name}/README.md)', index)
+            guide = (folder / 'README.md').read_text()
+            self.assertTrue(list(folder.glob('*.sql')), folder.name)
+            for file in folder.iterdir():
+                if file.name != 'README.md':
+                    self.assertIn(f'({file.name})', guide, str(file))
         self.assertEqual({p.name for p in docs.iterdir()},
                          {'installation', 'database', 'operations', 'migration', 'usage'})
         readme = (self.package / 'README.txt').read_text()
         for engine in ('mysql', 'postgres'):
             for role in ('full', 'application'):
                 self.assertIn('select-install.py ' + engine + ' ' + role, readme)
-        for path in [self.package / 'README.txt', *docs.rglob('*.txt'), *docs.rglob('*.md')]:
+        for path in [self.package / 'README.txt', *docs.rglob('*.txt'), *docs.rglob('*.md'),
+                     *examples.rglob('*.md')]:
             self.assertNotIn('SPLIT-INSTALL', path.name + path.read_text())
             if path.suffix == '.md':
                 for link in re.findall(r'\]\(([^)]+)\)', path.read_text()):

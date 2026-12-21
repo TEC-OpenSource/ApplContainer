@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Upgrade the WAS and its host tools without restarting or changing the DB."""
+"""Upgrade the WAS and its host tools without restarting the DB."""
 import fcntl
 import hashlib
 import json
@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 
 ARCHIVE = 'archives/application.oci.tar'
+REGISTRY_GRANT = 'db/migration/postgresql/V15__drop_registration.sql'
+REGISTRY_GRANT_SQL = b'GRANT DELETE ON "${policies}".table_registry TO ddl_user;\n'
 TAG = re.compile(r'localhost/applcontainer:([0-9]+\.[0-9]+\.[0-9]+)-(amd64|arm64)')
 ENTRYPOINT = ['/bin/sh', '/opt/appl-scripts/start-service.sh', 'application']
 # start-service.sh is shared with the DB container and checked by compatible().
@@ -78,13 +80,24 @@ def version(tag):
 def compatible(root, package, installed, incoming, engine):
     directory = 'db/migration/' + ('postgresql' if engine == 'postgres' else 'mysql') + '/'
     sql = {k: v for k, v in installed.items() if k.startswith(directory)}
-    if not sql or sql != {k: v for k, v in incoming.items() if k.startswith(directory)}:
+    expected = {k: v for k, v in incoming.items() if k.startswith(directory)}
+    additions = []
+    # FULL runs this additive grant via Flyway. Application leaves grants to the DBA.
+    if engine == 'postgres' and REGISTRY_GRANT not in sql and REGISTRY_GRANT in expected:
+        verify(package, incoming, REGISTRY_GRANT)
+        if (package / REGISTRY_GRANT).read_bytes() == REGISTRY_GRANT_SQL:
+            if (root / REGISTRY_GRANT).exists() or (root / REGISTRY_GRANT).is_symlink():
+                raise ValueError('기존 DB 설치 파일을 확인하세요: ' + REGISTRY_GRANT)
+            expected.pop(REGISTRY_GRANT)
+            additions.append(REGISTRY_GRANT)
+    if not sql or sql != expected:
         raise ValueError('DB 설치 SQL이 달라 WAS만 교체할 수 없습니다. DB 변경 절차를 확인하세요.')
     for name in ('scripts/start-service.sh', *sql):
         if name not in installed or installed[name] != incoming.get(name):
             raise ValueError('컨테이너 기동 방식이 다릅니다. 해당 버전의 설치 안내를 확인하세요.')
         verify(root, installed, name)
         verify(package, incoming, name)
+    return additions
 
 
 def tool_changes(root, package, installed, incoming):
@@ -290,8 +303,8 @@ def upgrade(root, package):
     stage = root / '.was-upgrade'
     if stage.exists() or stage.is_symlink():
         raise ValueError('이전 작업 파일이 남아 있습니다. .was-upgrade와 컨테이너 상태를 확인하세요.')
-    compatible(root, package, installed, incoming, engine)
-    tools = tool_changes(root, package, installed, incoming)
+    additions = compatible(root, package, installed, incoming, engine)
+    tools = tool_changes(root, package, installed, incoming) + additions
     if not replace_was and not tools:
         print('이미 같은 WAS 이미지와 운영 스크립트가 설치되어 있습니다.')
         return

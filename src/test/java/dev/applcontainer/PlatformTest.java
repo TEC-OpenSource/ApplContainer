@@ -260,9 +260,40 @@ class PlatformTest extends DatabaseContract {
     }
 
     @Test
+    void dropPreservesDependenciesAndRollsBackWhenAuditFails() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE drop_atomic(id INT PRIMARY KEY)");
+        admin.api("POST", "/tables/" + id + "/rows", Map.of("version", 1, "values", Map.of("id", "7")), 200);
+        String path = "/admin/tables/" + id + "/drop";
+        var token = admin.api("POST", path + "/preview", null, 200).get("token");
+        var body = Map.of("confirmation", "drop_atomic", "token", token);
+        try (var c = bootstrap(); var sql = c.createStatement()) {
+            sql.execute("CREATE VIEW table_data.drop_ref AS SELECT * FROM table_data.drop_atomic");
+            try {
+                assertEquals("DB_DEPENDENCY", admin.api("POST", path, body, 400).get("code").asString());
+                try (var r = sql.executeQuery("SELECT id FROM table_data.drop_ref")) {
+                    assertTrue(r.next());
+                    assertEquals(7, r.getInt(1));
+                }
+            } finally {
+                sql.execute("DROP VIEW table_data.drop_ref");
+            }
+            sql.execute("REVOKE INSERT ON log_data.audit_log FROM ddl_user");
+            try {
+                assertEquals("AUDIT_INSERT", admin.api("POST", path, body, 400).get("stage").asString());
+            } finally {
+                sql.execute("GRANT INSERT ON log_data.audit_log TO ddl_user");
+            }
+            assertTrue(admin.visibleTables().contains(id));
+            assertEquals("7", admin.api("GET", "/tables/" + id + "/rows", null, 200).at("/rows/0/values/id").asString());
+        }
+    }
+
+    @Test
     void replacingPhysicalTableInvalidatesPreviousRegistryId() throws Exception {
         var admin = new Browser("admin", "admin");
         long id = admin.create("CREATE TABLE qa_replaced (a INT,b TEXT,PRIMARY KEY(a,b))");
+        assertTrue(admin.visibleTables().contains(id));
         assertFalse(
                 admin.api("GET", "/tables/" + id, null, 200)
                         .get("readOnlyReason")
@@ -279,6 +310,7 @@ class PlatformTest extends DatabaseContract {
             s.execute("ALTER TABLE table_data.qa_replaced RENAME TO qa_old");
             s.execute("CREATE TABLE table_data.qa_replaced(k text PRIMARY KEY)");
         }
+        assertFalse(admin.visibleTables().contains(id));
         admin.api("GET", "/tables/" + id, null, 409);
         long replacement =
                 admin.api("POST", "/admin/register", Map.of("name", "qa_replaced"), 200)

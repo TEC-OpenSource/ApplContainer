@@ -7,6 +7,7 @@ const operations = {
     UNDO_BULK_UPDATE: '일괄 수정 되돌리기 결과', UNDO_BULK_UPDATE_ROW: '일괄 수정 되돌린 행',
     BULK_UPDATE: '일괄 수정 결과', BULK_UPDATE_ROW: '일괄 수정한 행',
     EXCEL_IMPORT: 'Excel 등록', CSV_IMPORT: 'CSV 등록', CREATE_TABLE: '테이블 생성',
+    DROP_PREVIEW: '테이블 삭제 미리보기', DROP_TABLE: '테이블 삭제', DROP_RECOVERY: '테이블 삭제 결과 확인',
     REGISTER: '테이블 등록', ALTER_RECOVERY: '테이블 구조 복구', ALTER_PREVIEW: '테이블 구조 변경 미리보기', ALTER_TABLE: '테이블 구조 변경', TABLE_RESET: '테이블 데이터 초기화',
     GRANT: '조회 권한 부여', REVOKE: '조회 권한 해제', READ_POLICY: '공개 조회 설정',
     EDIT_POLICY: '수정 권한 방식 변경', GRANT_ROW_EDIT: '행 권한 부여', REVOKE_ROW_EDIT: '행 권한 해제',
@@ -19,6 +20,8 @@ const stages = {
     TABLE_ACCESS_CRUD: 'CRUD 계정 조회 확인', TABLE_ACCESS_QUERY: 'QUERY 계정 조회 확인',
     TABLE_IDENTITY: '테이블 식별 정보 조회', ALTER_VALIDATION: '구조 변경 조건 확인',
     ALTER_PENDING: '구조 변경 시작', ALTER_TABLE: '구조 변경 실행', ALTER_RECONCILE: '구조 변경 결과 대조',
+    DROP_VALIDATION: '삭제 대상 확인', DROP_PENDING: '테이블 삭제 시작', DROP_TABLE: '테이블 삭제 실행',
+    DROP_REGISTRY: '삭제한 테이블 등록 정보 정리', DROP_RECONCILE: '테이블 삭제 결과 대조',
     ALTER_PERMISSIONS: '구조 변경 후 권한 갱신', ALTER_REGISTRY: '구조 버전 갱신',
     REGISTRATION_LOCK: '등록 잠금 획득', REFERENCE_CHECK: '참조 관계 확인', ROW_TRIGGERS: '행 변경 추적 트리거 생성',
     GRANT: 'DB 권한 부여', REGISTRY_INSERT: '관리 대상 등록', AUDIT_INSERT: '감사 이력 저장',
@@ -104,20 +107,23 @@ async function loadRecovery() {
     section.replaceChildren();
     section.hidden = !items.length;
     for (const item of items) {
+        const drop = item.operation === 'DROP_TABLE';
         const title = document.createElement('h2');
-        title.textContent = item.table + ' · 구조 변경 확인 필요';
+        title.textContent = item.table + (drop ? ' · 삭제 결과 확인 필요' : ' · 구조 변경 확인 필요');
         const info = document.createElement('p');
-        info.textContent = '확인이 끝날 때까지 이 테이블은 사용할 수 없습니다. 복구는 실제 구조에 맞춰 등록 정보와 권한을 정리합니다. 삭제한 값은 복원되지 않습니다.';
+        info.textContent = drop
+            ? 'DB의 삭제 결과를 확인하고 등록 정보를 정리합니다. 삭제 명령은 다시 실행하지 않습니다. 삭제한 데이터는 복원되지 않습니다.'
+            : '확인이 끝날 때까지 이 테이블은 사용할 수 없습니다. 복구는 실제 구조에 맞춰 등록 정보와 권한을 정리합니다. 삭제한 값은 복원되지 않습니다.';
         const details = document.createElement('details');
         const summary = document.createElement('summary');
-        summary.textContent = '변경 전 · 예상 · 현재 구조 비교';
+        summary.textContent = drop ? '삭제 전 구조와 현재 상태' : '변경 전 · 예상 · 현재 구조 비교';
         const comparison = document.createElement('pre');
         comparison.textContent = ['변경 전 · ' + item.count + '행', describeStructure(item.before),
-            '예상', describeStructure(item.expected), '현재', describeStructure(item.actual)].join('\n');
+            ...(drop ? [] : ['예상', describeStructure(item.expected)]), '현재', describeStructure(item.actual)].join('\n');
         details.append(summary, comparison);
         const button = document.createElement('button');
         button.type = 'button';
-        button.textContent = '구조 확인 및 복구';
+        button.textContent = drop ? '삭제 결과 확인 및 정리' : '구조 확인 및 복구';
         button.onclick = async () => {
             button.disabled = true;
             try {
@@ -147,7 +153,7 @@ function resetForm() {
 }
 
 function actorName(event) {
-    if (event.actorId === '0' && event.operation.startsWith('ALTER_')) return 'WAS 자동 복구';
+    if (event.actorId === '0' && /^(ALTER|DROP)_/.test(event.operation)) return 'WAS 자동 복구';
     return event.actorId === '0' && event.operation.startsWith('IM_') ? 'IM 자동 동기화' : event.username ?? '#' + event.actorId;
 }
 

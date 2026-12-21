@@ -57,7 +57,9 @@ DBA가 단일 스키마와 접속 계정을 준비한 경우의 설치 방법입
    - 업무 테이블은 별도 트리거와 외래 키 연결이 없는 전용 테이블만 사용합니다.
      TRIGGER 권한이 없으면 기존 트리거가 WAS에 보이지 않습니다. DBA가 직접 만든 테이블은 등록 전에
      외부 트리거나 다른 스키마에서 참조하는 외래 키가 없는지 DBA가 확인합니다.
-     이 구성에서는 웹에서 업무 테이블을 관리할 때 TRIGGER, EXECUTE, DROP, LOCK TABLES를 요구하지 않습니다.
+     테이블 생성과 구조 변경에는 TRIGGER, EXECUTE, DROP, LOCK TABLES 권한이 필요하지 않습니다.
+     테이블 삭제를 허용할 경우에만 DDL_USER 또는 기본 ROLE에 대상 업무 테이블의 DROP 권한을 부여합니다.
+     단일 스키마 전체에 DROP을 부여하면 같은 스키마의 시스템 테이블까지 삭제할 수 있습니다.
      https://dev.mysql.com/doc/refman/8.4/en/information-schema-triggers-table.html
 
    DB_USE_TRIGGERS를 생략하거나 true로 두면 아래의 기존 트리거 방식으로 동작합니다.

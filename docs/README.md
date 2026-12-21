@@ -29,7 +29,7 @@ ApplContainer를 처음 설치할 때는 WAS 담당자가 `db.properties`에서 
 | 데이터베이스 | [테이블 정의서](database/DB-TABLES.md) · [스키마·테이블 명명 규칙](database/DB-NAMING.md) · [TLS 설정](database/DB-TLS.txt) · [MySQL 구성](database/MYSQL.md) |
 | 운영 | [정지·재기동과 설정 변경](operations/OPERATIONS.txt) · [WAS와 운영 스크립트 업그레이드](operations/UPGRADE.txt) · [DB 접속 정보 변경](operations/DB-ACCOUNTS.txt) · [오류 확인](operations/TROUBLESHOOTING.txt) |
 | 서버 이관 | [PostgreSQL](migration/SERVER-MIGRATION.txt) · [MySQL](migration/MYSQL-SERVER-MIGRATION.txt) |
-| 사용법 | [화면별 사용법](usage/USAGE.md) · [업무 데이터 예제](../example/README.md) |
+| 사용법 | [화면별 사용법](usage/USAGE.md) · [기능별 테스트 예제와 SQL](../example/README.md) |
 | 개발 | [시스템 구성](development/ARCHITECTURE.md) · [개발 환경](development/DEVELOPMENT.md) · [테스트](test/TEST.md) |
 | 빌드 | [폐쇄망 반입 파일 생성](build/BUILD.md) |
 

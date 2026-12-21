@@ -11,6 +11,9 @@ import tools.jackson.databind.*;
 
 import java.net.*;
 import java.net.http.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.*;
 import java.util.*;
 import java.util.regex.Pattern;
@@ -105,6 +108,10 @@ abstract class DatabaseContract {
         long create(String ddl) throws Exception {
             return api("POST", "/admin/tables", Map.of("sql", ddl), 200).get("id").longValue();
         }
+
+        List<Long> visibleTables() throws Exception {
+            return api("GET", "/tables", null, 200).valueStream().map(t -> t.get("id").asLong()).toList();
+        }
     }
 
     HttpResponse<String> login(HttpClient client, String name, String password) throws Exception {
@@ -135,6 +142,65 @@ abstract class DatabaseContract {
         assertFalse(response.body().contains("Whitelabel"));
         assertFalse(response.body().toLowerCase(java.util.Locale.ROOT).contains(";jsessionid="));
         assertFalse(response.body().contains("dev.applcontainer"));
+    }
+
+    @Test
+    void dropRequiresFreshAdminPreviewAndRemovesOnlyTheSelectedTable() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long uid = fixture("drop_reader");
+        var member = new Browser("drop_reader", "fixture");
+        String name = "drop_sample";
+        long id = admin.create("CREATE TABLE drop_sample (id INT PRIMARY KEY, label VARCHAR(40))");
+        long other = admin.create("CREATE TABLE drop_keep (id INT PRIMARY KEY)");
+        String target = "/admin/tables/" + id, drop = target + "/drop", rows = "/tables/" + id + "/rows";
+        var row = admin.api("POST", rows, Map.of("version", 1, "values", Map.of("id", "1", "label", "first")), 200);
+        var first = admin.api("POST", drop + "/preview", null, 200);
+        assertEquals(1, first.get("count").asLong());
+        assertEquals(name, first.get("table").asString());
+        String token = first.get("token").asString();
+        admin.api("POST", drop, Map.of("confirmation", name.toUpperCase(), "token", token), 400);
+        admin.api("POST", drop, Map.of("confirmation", name), 409);
+        admin.api("POST", "/admin/tables/" + other + "/drop", Map.of("confirmation", "drop_keep", "token", token), 409);
+        admin.api("POST", "/admin/tables", Map.of("sql", "DROP TABLE drop_sample"), 400);
+        admin.api("POST", "/query", Map.of("sql", "DROP TABLE drop_sample"), 400);
+        admin.api("POST", rows + "/sql/preview", Map.of("version", 1, "sql", "DROP TABLE drop_sample"), 400);
+        admin.api("PATCH", rows + "?undoable=true", patch(row, Map.of("label", "updated")), 200);
+        admin.api("POST", drop, Map.of("confirmation", name, "token", token), 409);
+        var second = admin.api("POST", drop + "/preview", null, 200);
+        admin.api("PUT", target + "/permissions", Map.of("userId", uid, "enabled", true), 204);
+        admin.api("POST", drop, Map.of("confirmation", name, "token", second.get("token")), 409);
+        admin.api("PUT", target + "/edit-mode", Map.of("previous", "ATTRIBUTE", "mode", "ROW"), 200);
+        admin.api("PUT", target + "/row-grants", Map.of("userId", uid, "key", "1", "version", 1), 200);
+        var preview = admin.api("POST", drop + "/preview", null, 200);
+        assertEquals(1, preview.get("readers").asInt());
+        assertEquals(1, preview.get("rowGrants").asInt());
+        var body = Map.of("confirmation", name, "token", preview.get("token"));
+        member.api("POST", drop + "/preview", null, 403);
+        member.api("POST", drop, body, 403);
+        assertTrue(member.visibleTables().contains(id));
+        admin.api("POST", drop, body, 204);
+        admin.api("POST", drop, body, 403);
+        assertFalse(admin.visibleTables().contains(id));
+        assertTrue(admin.visibleTables().contains(other));
+        assertFalse(member.visibleTables().contains(id));
+        assertFalse(admin.api("GET", "/admin/tables", null, 200).valueStream()
+                .anyMatch(t -> t.at("/metadata/name").asString().equals(name)));
+        var events = admin.api("GET", "/admin/history?table=" + name, null, 200).get("events");
+        for (String action : List.of("INSERT", "UPDATE", "DROP_TABLE"))
+            assertTrue(events.valueStream().anyMatch(e -> e.get("operation").asString().equals(action)
+                    && e.get("result").asString().equals("SUCCESS")), action);
+        try (var c = bootstrap(); var sql = c.createStatement()) {
+            for (String table : List.of("policy_data.table_permissions", "policy_data.row_edit_grants",
+                    "policy_data.attribute_mappings", "log_data.update_undo"))
+                try (var r = sql.executeQuery("SELECT count(*) FROM " + table + " WHERE table_id=" + id)) {
+                    assertTrue(r.next());
+                    assertEquals(0, r.getInt(1), table);
+                }
+        }
+        long fresh = admin.create("CREATE TABLE drop_sample (id INT PRIMARY KEY)");
+        assertNotEquals(id, fresh);
+        assertFalse(member.visibleTables().contains(fresh));
+        admin.api("POST", "/admin/tables/" + fresh + "/drop", body, 409);
     }
 
     @Test
@@ -194,6 +260,36 @@ abstract class DatabaseContract {
     }
 
     @Test
+    void browserReusesVersionedAssetsButChecksPagesAndPermissionsOnEveryRequest() throws Exception {
+        var admin = new Browser("admin", "admin");
+        String prefix = null;
+        for (String path : List.of("/", "/query", "/crud", "/tables", "/users", "/history", "/api/tables")) {
+            var response = admin.http.send(HttpRequest.newBuilder(url(path)).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, response.statusCode(), path);
+            assertTrue(response.headers().firstValue("Cache-Control").orElseThrow().contains("no-store"), path);
+            if (path.startsWith("/api/")) continue;
+            var script = Pattern.compile("src=\"(/assets/[0-9a-f]{64})/js/app[.]js\"").matcher(response.body());
+            assertTrue(script.find(), path);
+            if (prefix == null) prefix = script.group(1);
+            assertEquals(prefix, script.group(1));
+            assertTrue(response.body().contains(prefix + "/css/workspace.css"));
+        }
+        for (String file : List.of("/css/workspace.css", "/js/app.js", "/js/query-screen.js",
+                "/vendor/grid/ag-grid-community.min.js", "/vendor/grid/main.esm.min.mjs", "/vendor/monaco/min/vs/loader.js")) {
+            var response = admin.http.send(HttpRequest.newBuilder(url(prefix + file)).build(), HttpResponse.BodyHandlers.discarding());
+            assertEquals(200, response.statusCode(), file);
+            String policy = response.headers().firstValue("Cache-Control").orElseThrow();
+            assertTrue(policy.contains("private") && policy.contains("immutable") && policy.contains("max-age="), file);
+            assertFalse(policy.contains("no-store"), file);
+        }
+        try (var guest = HttpClient.newHttpClient()) {
+            var response = guest.send(HttpRequest.newBuilder(url(prefix + "/js/app.js")).build(), HttpResponse.BodyHandlers.discarding());
+            assertEquals(404, response.statusCode());
+            assertTrue(response.headers().firstValue("Cache-Control").orElseThrow().contains("no-store"));
+        }
+    }
+
+    @Test
     void faviconIsAvailableBeforeAndAfterLogin() throws Exception {
         var icon = HttpRequest.newBuilder(url("/favicon.ico")).GET().build();
         try (var guest = HttpClient.newHttpClient()) {
@@ -201,6 +297,7 @@ abstract class DatabaseContract {
             assertTrue(login.body().contains("rel=\"icon\" href=\"/favicon.ico"));
             var response = guest.send(icon, HttpResponse.BodyHandlers.ofByteArray());
             assertEquals(200, response.statusCode());
+            assertTrue(response.headers().firstValue("Cache-Control").orElseThrow().contains("max-age=3600"));
             assertTrue(response.headers().firstValue("Content-Type").orElseThrow().startsWith("image/"));
             assertArrayEquals(new byte[] {0, 0, 1, 0}, Arrays.copyOf(response.body(), 4));
 
@@ -1238,6 +1335,9 @@ abstract class DatabaseContract {
         admin.api("PUT", policy + "/permissions", Map.of("userId", uid, "enabled", true), 204);
         admin.api("PUT", policy + "/visibility", Map.of("enabled", true), 200);
         admin.api("PUT", policy + "/visibility", Map.of("enabled", false), 200);
+        var visible = user.visibleTables();
+        assertTrue(visible.contains(a));
+        assertFalse(visible.contains(b));
         var row =
                 admin.api(
                         "POST",
@@ -1284,44 +1384,171 @@ abstract class DatabaseContract {
         admin.api("PUT", who, account(admin, uid, "ADMIN", true, Map.of()), 200);
         user.api("GET", "/admin/users", null, 200);
         user.api("GET", "/tables/" + b, null, 200);
+        assertTrue(user.visibleTables().contains(b));
         long main = admin.api("GET", "/admin/users", null, 200).get(0).get("id").asLong();
         admin.api(
                 "PUT", "/admin/users/" + main, account(admin, main, "USER", false, Map.of()), 403);
         admin.api("PUT", who, account(admin, uid, "USER", true, Map.of()), 200);
         user.api("GET", "/admin/users", null, 403);
+        assertFalse(user.visibleTables().contains(b));
         admin.api("PUT", who, account(admin, uid, "USER", false, Map.of()), 200);
         user.api("GET", rows, null, 403);
     }
 
     private JsonNode uploadCsv(Browser browser, long id, String target, String csv, int status)
             throws Exception {
-        String body =
+        return uploadCsv(browser, id, target, csv.getBytes(StandardCharsets.UTF_8), status);
+    }
+
+    private JsonNode uploadCsv(Browser browser, long id, String target, byte[] csv, int status)
+            throws Exception {
+        String header =
                 "--csv-boundary\r\nContent-Disposition: form-data; name=\"file\";"
-                        + " filename=\"sample.CSV\"\r\nContent-Type: text/csv\r\n\r\n"
-                        + csv
-                        + "\r\n--csv-boundary--\r\n";
+                        + " filename=\"sample.CSV\"\r\nContent-Type: text/csv\r\n\r\n";
         var req =
                 HttpRequest.newBuilder(url("/api/admin/tables/" + id + "/excel" + target))
                         .header("X-CSRF-TOKEN", browser.csrf)
                         .header("Content-Type", "multipart/form-data; boundary=csv-boundary")
-                        .POST(HttpRequest.BodyPublishers.ofString(body))
+                        .POST(HttpRequest.BodyPublishers.concat(
+                                HttpRequest.BodyPublishers.ofString(header),
+                                HttpRequest.BodyPublishers.ofByteArray(csv),
+                                HttpRequest.BodyPublishers.ofString("\r\n--csv-boundary--\r\n")))
                         .build();
         return json.readTree(browser.send(req, status));
+    }
+
+    private JsonNode exampleQuery(Browser browser, Path file) throws Exception {
+        return browser.api("POST", "/query", Map.of("sql", Files.readString(file)), 200);
+    }
+
+    private void insertExamples(Browser browser, long id, Path file) throws Exception {
+        String rows = "/tables/" + id + "/rows";
+        long version = browser.api("GET", "/tables/" + id, null, 200).get("version").longValue();
+        for (String sql : Files.readAllLines(file)) {
+            var preview = browser.api("POST", rows + "/sql/preview", Map.of("version", version, "sql", sql), 200);
+            assertEquals("INSERT", preview.get("operation").asString());
+            browser.api("POST", rows, preview.get("change"), 200);
+        }
+    }
+
+    @Test
+    void firstTableAndExcelSqlExamples() throws Exception {
+        var admin = new Browser("admin", "admin");
+        var basic = Path.of("example", "first-table");
+        long id = admin.create(Files.readString(basic.resolve("create.sql")));
+        insertExamples(admin, id, basic.resolve("insert.sql"));
+        var row = exampleQuery(admin, basic.resolve("select.sql")).at("/rows/0");
+        assertEquals("ABC", row.get(1).asString());
+        assertEquals("1.25", row.get(2).asString());
+        var invalid = Map.of("sql", Files.readString(basic.resolve("invalid-id.sql")));
+        assertTrue(admin.api("POST", "/query", invalid, 400).get("message").asString().contains("정수"));
+
+        var excel = Path.of("example", "excel");
+        long sheet = admin.create(Files.readString(excel.resolve("create.sql")));
+        insertExamples(admin, sheet, excel.resolve("insert.sql"));
+        insertExamples(admin, sheet, excel.resolve("insert-rows.sql"));
+        var result = exampleQuery(admin, excel.resolve("select.sql"));
+        assertEquals(Math.min(3, queryLimit), result.get("rows").size());
+        assertEquals("2024-02-29", result.at("/rows/1/4").asString());
+        assertEquals(3, admin.api("GET", "/tables/" + sheet + "/rows", null, 200).get("rows").size());
+    }
+
+    @Test
+    void standaloneJoinExamples() throws Exception {
+        var admin = new Browser("admin", "admin");
+        var folder = Path.of("example", "join");
+        for (String table : List.of("groups", "rows")) {
+            long id = admin.create(Files.readString(folder.resolve("create-" + table + ".sql")));
+            insertExamples(admin, id, folder.resolve("insert-" + table + ".sql"));
+        }
+        var counts = Map.of("inner", 2, "left", 3, "right", 3, "full-outer", 4, "cross", 9, "self", 2);
+        for (var entry : counts.entrySet()) {
+            var query = exampleQuery(admin, folder.resolve(entry.getKey() + ".sql"));
+            assertEquals(Math.min(queryLimit, entry.getValue()), query.get("rows").size(), entry.getKey());
+            assertEquals(entry.getValue() > queryLimit, query.get("limited").asBoolean());
+        }
+    }
+
+    @Test
+    void alterTableExamplesPreserveExistingRows() throws Exception {
+        var admin = new Browser("admin", "admin");
+        var folder = Path.of("example", "alter-table");
+        long id = admin.create(Files.readString(folder.resolve("create.sql")));
+        insertExamples(admin, id, folder.resolve("insert.sql"));
+        String path = "/admin/tables/" + id + "/alter";
+        for (String step : List.of("add", "rename", "type", "required", "default", "unique")) {
+            var sql = Files.readString(folder.resolve(step + ".sql"));
+            var preview = admin.api("POST", path + "/preview", Map.of("sql", sql), 200);
+            assertFalse(preview.get("requiresConfirmation").asBoolean());
+            admin.api("POST", path, Map.of("sql", sql, "token", preview.get("token").asString()), 200);
+        }
+        insertExamples(admin, id, folder.resolve("insert-after.sql"));
+        var rows = exampleQuery(admin, folder.resolve("select.sql")).get("rows");
+        assertEquals("변경 전", rows.at("/0/1").asString());
+        assertEquals("NEW", rows.at("/0/2").asString());
+        assertEquals("READY", rows.at("/1/2").asString());
+    }
+
+    @Test
+    void dataEditorCsvAndInsertExamples() throws Exception {
+        var admin = new Browser("admin", "admin");
+        var example = Path.of("example", "data-editor");
+        long id = admin.create(Files.readString(example.resolve("create.sql")));
+        String rows = "/tables/" + id + "/rows";
+        String preview = "/preview?version=1";
+        byte[] broken = "code,note\r\nC000,정상\r\nC001,비공개".getBytes(StandardCharsets.UTF_8);
+        broken[broken.length - 1] = (byte) 0xff;
+        var error = uploadCsv(admin, id, preview, broken, 400).get("message").asString();
+        assertTrue(error.contains("3번째 줄") && error.contains((broken.length - 2) + "번째 바이트"));
+        assertFalse(error.contains("C001"));
+        uploadCsv(admin, id, "?version=1&requestId=" + UUID.randomUUID(), broken, 400);
+        assertTrue(admin.api("GET", rows, null, 200).get("rows").isEmpty());
+
+        for (String file : List.of("ascii.csv", "korean.csv")) {
+            byte[] csv = Files.readAllBytes(example.resolve(file));
+            var sample = uploadCsv(admin, id, preview, csv, 200);
+            assertTrue(sample.get("errors").isEmpty());
+            assertEquals(2, sample.get("count").asInt());
+            var result = uploadCsv(admin, id, "?version=1&requestId=" + UUID.randomUUID(), csv, 200);
+            assertEquals(2, result.get("count").asInt());
+        }
+        insertExamples(admin, id, example.resolve("insert.sql"));
+        var saved = admin.api("GET", rows, null, 200).get("rows");
+        assertEquals(5, saved.size());
+        assertEquals("한글 테스트", saved.at("/2/values/note").asString());
+        assertEquals("쉼표, \"큰따옴표\"", saved.at("/3/values/note").asString());
+        assertEquals("SQL 입력", saved.at("/4/values/note").asString());
+        var result = exampleQuery(admin, example.resolve("select.sql"));
+        assertEquals(Math.min(5, queryLimit), result.get("rows").size());
+        assertEquals("A, B", result.at("/rows/1/1").asString());
+        assertTrue(result.at("/rows/1/2").isNull());
+
+        var single = example.resolve("select-one.sql");
+        var update = Map.of("version", 1, "sql", Files.readString(example.resolve("update.sql")));
+        var change = admin.api("POST", rows + "/sql/preview", update, 200).get("change");
+        var receipt = admin.api("PATCH", rows + "?undoable=true", change, 200).get("undo");
+        assertEquals("수정 확인", exampleQuery(admin, single).at("/rows/0/1").asString());
+        admin.api("POST", rows + "/undo", receipt, 200);
+        assertEquals("SQL 입력", exampleQuery(admin, single).at("/rows/0/1").asString());
+        var delete = Map.of("version", 1, "sql", Files.readString(example.resolve("delete.sql")));
+        var removal = admin.api("POST", rows + "/sql/preview", delete, 200);
+        admin.api("DELETE", rows, removal.get("change"), 204);
+        assertTrue(exampleQuery(admin, single).get("rows").isEmpty());
     }
 
     @Test
     void exampleFilesAndJoinPermissions() throws Exception {
         var admin = new Browser("admin", "admin");
         var reader = fixture("example_reader");
-        var example = java.nio.file.Path.of("example");
+        var example = Path.of("example", "bulk");
         var ids = new ArrayList<Long>();
         for (String name : List.of("test_groups", "test_rows")) {
-            String ddl = java.nio.file.Files.readString(example.resolve(name + ".sql"));
+            String ddl = Files.readString(example.resolve(name + ".sql"));
             var invalid = admin.api("POST", "/admin/tables", Map.of("sql", "CREATE TABLE " + ddl), 400);
             assertTrue(invalid.get("message").asString().contains("두 번"));
             long id = admin.create(ddl);
             ids.add(id);
-            var csv = java.nio.file.Files.readString(example.resolve(name + ".csv"));
+            var csv = Files.readAllBytes(example.resolve(name + ".csv"));
             assertEquals(
                     name.equals("test_groups") ? 4 : 3000,
                     uploadCsv(admin, id, "?version=1&requestId=" + UUID.randomUUID(), csv, 200)
@@ -1346,12 +1573,9 @@ abstract class DatabaseContract {
         assertEquals(
                 "30",
                 member.api("POST", "/query", Map.of("sql", join), 200).at("/rows/0/0").asString());
-        var queries =
-                Pattern.compile("(?s)```sql\\s*(.*?)```")
-                        .matcher(java.nio.file.Files.readString(example.resolve("README.md")));
         int total = 0;
-        while (queries.find()) {
-            var result = member.api("POST", "/query", Map.of("sql", queries.group(1)), 200);
+        for (String file : List.of("count", "where", "inner-join", "missing-group", "group-count", "self-join")) {
+            var result = exampleQuery(member, example.resolve(file + ".sql"));
             int expected = List.of(1, 1, 10, 30, 4, 3).get(total);
             assertEquals(Math.min(expected, queryLimit), result.get("rows").size());
             assertEquals(expected > queryLimit, result.get("limited").asBoolean());
@@ -1367,7 +1591,13 @@ abstract class DatabaseContract {
                 case 5 -> assertEquals("그룹 A", result.at("/rows/0/1").asString());
             }
         }
-        assertEquals(6, total);
+        String path = "/tables/" + ids.getLast() + "/rows/sql";
+        String sql = Files.readString(example.resolve("update.sql"));
+        var apply = confirmBulk(admin, path, sql);
+        var applied = admin.api("POST", path + "/apply", apply, 200);
+        assertEquals(990, applied.get("count").asInt());
+        var undone = admin.api("POST", path + "/undo", applied.get("undo"), 200);
+        assertEquals(990, undone.get("count").asInt());
         var quoted = member.api("POST", "/query", Map.of("sql",
                 "SELECT text_value, date_value FROM test_rows WHERE row_code = 'R0003'"), 200);
         assertEquals("테스트 \"0003\"", quoted.at("/rows/0/0").asString());

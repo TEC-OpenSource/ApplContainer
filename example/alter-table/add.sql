@@ -1,0 +1,1 @@
+ALTER TABLE test_alter ADD COLUMN state_code VARCHAR(10) DEFAULT 'NEW';

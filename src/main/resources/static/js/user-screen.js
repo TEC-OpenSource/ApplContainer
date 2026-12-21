@@ -78,7 +78,6 @@ async function refresh() {
 }
 
 export async function start() {
-    if (byId('open-eai')) await integrations(refresh);
     action('refresh',refresh);
     action('edit-attributes',()=>openDialog(null));
     action('account-cancel',()=>byId('account-dialog').close());
@@ -112,5 +111,5 @@ export async function start() {
         await refresh();
         showMessage(selected ? '사용자 정보를 저장했습니다.' : '전체 사용자 목록에 속성 설정을 적용했습니다.');
     });
-    await refresh();
+    await Promise.all([refresh(), byId('open-eai') && integrations(refresh)]);
 }

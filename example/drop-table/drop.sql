@@ -1,0 +1,2 @@
+-- 화면의 실행문과 비교하는 예시입니다. 삭제는 Table Management에서 진행합니다.
+-- DROP TABLE test_drop;

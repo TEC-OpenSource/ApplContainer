@@ -23,6 +23,12 @@ public class MetadataRepository {
         if (!ddl.names().businessTable(name)) throw Problem.denied();
     }
 
+    public Map<String, Long> relations(List<String> tables) {
+        if (tables.isEmpty()) return Map.of();
+        tables.forEach(this::businessName);
+        return dialect.relations(ddl.sql(), tables);
+    }
+
     public List<String> names() {
         return Jdbc.connection(
                 ddl.pool(),

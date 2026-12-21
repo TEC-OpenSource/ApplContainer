@@ -1,0 +1,1 @@
+ALTER TABLE test_alter ALTER COLUMN state_code SET DEFAULT 'READY';

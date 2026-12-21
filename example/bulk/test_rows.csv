@@ -1,4 +1,4 @@
-row_code,text_value,group_code,bool_value,num_value,date_value,timestamp_value
+﻿row_code,text_value,group_code,bool_value,num_value,date_value,timestamp_value
 R0001,테스트 0001,G01,true,-0.25,2024-02-27,2024-02-27T00:02:17
 R0002,"테스트, 0002",G02,false,0.00,2024-02-28,2024-02-28T00:04:34
 R0003,"테스트 ""0003""",G03,true,0.25,2024-02-29,2024-02-29T00:06:51

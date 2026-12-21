@@ -64,5 +64,6 @@ ApplContainer 설치·인수 점검표
    [ ] IM·EAI 사용 시 일반 사용자가 허용된 테이블만 조회하고 허용된 행만 수정할 수 있습니다.
        EAI를 사용하지 않으면 메인 관리자만 로그인할 수 있습니다.
 
-   별도 테스트 환경에서는 example/README.md에 따라 테스트 데이터 3,000건과 그룹 4개로 JOIN을 확인할 수 있습니다.
+   별도 테스트 환경에서는 example/README.md에서 점검할 기능을 선택합니다. JOIN은 example/join/README.md,
+   3,000행 등록과 일괄 수정은 example/bulk/README.md를 따릅니다.
    실패 항목이 있으면 작업 시각, 구성, 오류 문구와 조치 결과를 기록하고 docs/operations/TROUBLESHOOTING.txt를 참고합니다.

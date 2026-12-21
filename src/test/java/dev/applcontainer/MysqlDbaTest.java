@@ -135,12 +135,22 @@ class MysqlDbaTest {
                     assertEquals(List.of("Existing", "Lots"), inventory.stream().map(t -> t.metadata().name()).toList());
                     assertThrows(Problem.class, () -> schema.register("NonTransactional"));
                     assertTrue(schema.register("Existing") > 0);
+                    assertEquals(List.of("Existing", "Lots"), context.getBean(TableService.class).list().stream()
+                            .map(e -> e.name()).toList());
                     try (var r = sql.executeQuery("SELECT table_comment FROM information_schema.tables"
                             + " WHERE table_schema='LAB01' AND table_name='Existing'")) {
                         assertTrue(r.next());
                         assertEquals("Keep this", r.getString(1));
                     }
                     assertThrows(Problem.class, () -> schema.register("SiteUsers"));
+                    long scratch = schema.create("CREATE TABLE LAB01.DropCheck(id INT PRIMARY KEY)");
+                    var drop = schema.previewDrop(scratch);
+                    assertEquals("DROP TABLE `LAB01`.`DropCheck`;", drop.sql());
+                    var confirm = new SchemaService.DropRequest(drop.table(), drop.token());
+                    assertThrows(DataAccessException.class, () -> schema.drop(scratch, confirm));
+                    sql.execute("GRANT DROP ON LAB01.DropCheck TO SiteBuilder");
+                    schema.drop(scratch, confirm);
+                    assertThrows(Problem.class, () -> schema.previewDrop(scratch));
                     var row = data.change(id, "INSERT", new Change(1, null, null, Map.of("id","1","label","old")));
                     permissions.change(id, new PermissionService.Grant(2, null, true));
                     permissions.editMode(id, new PermissionService.ModeChange(EditMode.ATTRIBUTE, EditMode.ROW));
@@ -231,8 +241,11 @@ class MysqlDbaTest {
                         assertTrue(r.next());
                         assertEquals(1, r.getInt(1));
                     }
+                    var tables = context.getBean(TableService.class);
+                    assertTrue(tables.list().stream().anyMatch(e -> e.name().equals("Lots")));
                     sql.execute("DROP TABLE LAB01.Lots");
                     sql.execute("CREATE TABLE LAB01.Lots(lot_id INT PRIMARY KEY, label VARCHAR(41), note VARCHAR(64))");
+                    assertFalse(tables.list().stream().anyMatch(e -> e.name().equals("Lots")));
                     assertThrows(Problem.class, () -> query.run("SELECT * FROM Lots"));
                 } finally {
                     SecurityContextHolder.clearContext();
@@ -394,9 +407,9 @@ class MysqlDbaTest {
             var mvc = MockMvcBuilders.webAppContextSetup((WebApplicationContext) context).apply(springSecurity()).build();
             String html = mvc.perform(get("/tables").servletPath("/tables").with(user("admin"))).andExpect(status().isOk())
                     .andReturn().getResponse().getContentAsString();
-            assertFalse(html.contains("ddl-tab") || html.contains("alter-panel"));
+            assertFalse(html.contains("ddl-tab") || html.contains("alter-panel") || html.contains("drop-table"));
             assertTrue(html.contains("id=\"register\""));
-            for (String suffix : List.of("", "/1/alter", "/1/alter/preview"))
+            for (String suffix : List.of("", "/1/alter", "/1/alter/preview", "/1/drop", "/1/drop/preview"))
                 mvc.perform(post("/api/admin/tables" + suffix).with(user("admin")).with(csrf())
                         .contentType("application/json").content("{\"sql\":\"CREATE TABLE blocked (id INT)\"}"))
                         .andExpect(status().isForbidden());

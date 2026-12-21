@@ -88,7 +88,7 @@ export function readSql(editor, message) {
 export async function createSqlEditor(element) {
     editorLibrary ??= loadEditor();
     const monaco = await editorLibrary;
-    return monaco.editor.create(element, {
+    const editor = monaco.editor.create(element, {
         language: 'sql',
         placeholder: element.dataset.placeholder,
         automaticLayout: true,
@@ -98,4 +98,31 @@ export async function createSqlEditor(element) {
         lineNumbersMinChars: 3,
         padding: {top: 10}
     });
+    const {placeholder, readOnly, tabFocusMode} = monaco.editor.EditorOption;
+    const canComplete = editor.createContextKey('canCompleteSqlHint', false);
+    function updateHint() {
+        const enabled = editor.getModel().getValueLength() === 0 && Boolean(editor.getOption(placeholder))
+            && !editor.getOption(readOnly) && !editor.getOption(tabFocusMode);
+        canComplete.set(enabled);
+        element.classList.toggle('sql-tab-hint', enabled);
+    }
+    updateHint();
+    editor.onDidChangeModelContent(updateHint);
+    editor.onDidChangeConfiguration(event => {
+        if (event.hasChanged(placeholder) || event.hasChanged(readOnly) || event.hasChanged(tabFocusMode)) updateHint();
+    });
+    const completion = editor.addAction({
+        id: 'completeSqlHint',
+        label: 'SQL 힌트 입력',
+        precondition: 'canCompleteSqlHint',
+        keybindings: [monaco.KeyCode.Tab],
+        keybindingContext: 'editorTextFocus && !suggestWidgetVisible && !inlineSuggestionVisible && !inSnippetMode',
+        run() {
+            editor.pushUndoStop();
+            editor.executeEdits('completeSqlHint', [{range: editor.getSelection(), text: editor.getOption(placeholder)}]);
+            editor.pushUndoStop();
+        }
+    });
+    editor.onDidDispose(() => completion.dispose());
+    return editor;
 }

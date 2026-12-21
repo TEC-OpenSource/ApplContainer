@@ -786,6 +786,8 @@ update_undo=undo_log
             self.assertIn("ON `events`.`changes` TO 'Corp.App'@'%'", grants)
             self.assertNotIn('migration_user', sql)
             self.assertNotIn('GRANT ALL ON', grants)
+            self.assertNotRegex(grants, r'GRANT [^;]*\bDROP\b[^;]* ON ')
+            self.assertIn('GRANT CREATE,ALTER,TRIGGER,SELECT,INSERT ON ', grants)
             self.assertEqual(check.count('AS object_name'), 15)
 
     def test_mysql_shared_schema_dba_grants_only_to_default_roles(self):
@@ -797,6 +799,7 @@ update_undo=undo_log
             for forbidden in ('appl_table_access', '@appl_access', 'WITH GRANT OPTION', 'PREPARE '):
                 self.assertNotIn(forbidden, sql)
             grants = files[2]
+            self.assertNotRegex(grants, r'GRANT [^;]*\bDROP\b[^;]* ON ')
             for role, login in [('app', 'employee'), ('crud', 'writer'), ('query', 'reader'), ('ddl', 'builder')]:
                 self.assertIn(f"SET DEFAULT ROLE '{role}_role'@'%' TO '{login}'@'%';", grants)
                 self.assertNotIn(f".* TO '{login}'", grants)

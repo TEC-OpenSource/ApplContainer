@@ -22,6 +22,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
     private boolean existingDatabase;
 
     private final MysqlSchemaChanges mysqlChanges;
+    private final Store app;
     private final Store ddl;
     private final Store crud;
     private final Store reader;
@@ -33,6 +34,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
 
     public SchemaService(
             MysqlSchemaChanges mysqlChanges,
+            Store app,
             Store ddl,
             Store crud,
             Store reader,
@@ -42,6 +44,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
             Audit audit,
             ObjectMapper json) {
         this.mysqlChanges = mysqlChanges;
+        this.app = app;
         this.json = json;
         this.ddl = ddl;
         this.crud = crud;
@@ -95,7 +98,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
 
     private void requireSchemaChanges() {
         if (dialect.objectsByDba())
-            throw new Problem(org.springframework.http.HttpStatus.FORBIDDEN, "이 설치에서는 DBA가 테이블을 생성하고 구조를 변경합니다.");
+            throw new Problem(org.springframework.http.HttpStatus.FORBIDDEN, "이 설치에서는 DBA가 테이블 생성·변경·삭제를 담당합니다.");
     }
 
     public long register(String name) {
@@ -165,6 +168,88 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
         audit.record(ddl, actor.id(), id, null, "REGISTER", null, Map.of("table", name));
         EventContext.stage("REGISTRATION_COMMIT");
         return id;
+    }
+
+    public record DropRequest(String confirmation, String token) {}
+
+    public record DropPreview(String table, String sql, long count, boolean publicRead,
+            long readers, long mappings, long rowGrants, String token) {}
+
+    private record DropImpact(long readers, long mappings, long rowGrants, long lastChange) {}
+    private record DropPlan(DropPreview preview, Operation operation) {}
+
+    public DropPreview previewDrop(long id) {
+        return drop(id, null, false);
+    }
+
+    public void drop(long id, DropRequest request) {
+        drop(id, request, true);
+    }
+
+    private DropPreview drop(long id, DropRequest request, boolean apply) {
+        requireSchemaChanges();
+        access.fence(apply);
+        var actor = access.actor();
+        actor.requireAdmin();
+        var entry = access.entry(actor, id, false);
+        String name = entry.name();
+        metadata.businessName(name);
+        return audit.attempt(actor.id(), id, name, apply ? "DROP_TABLE" : "DROP_PREVIEW", () -> {
+            EventContext.stage("DROP_VALIDATION");
+            if (apply && (request == null || !name.equals(request.confirmation())))
+                throw Problem.invalid("삭제할 테이블 이름을 정확히 입력하세요.");
+            // A same-size UPDATE or a permission change also invalidates the preview.
+            var impact = app.statement("""
+                    SELECT (SELECT COUNT(*) FROM {policies}.table_permissions WHERE table_id=?),
+                           (SELECT COUNT(*) FROM {policies}.attribute_mappings WHERE table_id=?),
+                           (SELECT COUNT(*) FROM {policies}.row_edit_grants WHERE table_id=?),
+                           (SELECT COALESCE(MAX(id),0) FROM {logs}.audit_log
+                            WHERE table_id=? AND result IN ('SUCCESS','RECOVERED'))
+                    """).params(id, id, id, id)
+                    .query((r, i) -> new DropImpact(r.getLong(1), r.getLong(2), r.getLong(3), r.getLong(4))).single();
+            String sql = "DROP TABLE " + dialect.table(name);
+            var plan = ddl.transaction(c -> {
+                if (apply && !dialect.mysql()) {
+                    try (var s = c.createStatement()) {
+                        s.execute("LOCK TABLE " + dialect.rows(name) + " IN ACCESS EXCLUSIVE MODE");
+                    }
+                }
+                var table = metadata.inspect(c, name);
+                if (table.relation() != entry.relation()) throw Problem.conflict();
+                if (dialect instanceof Mysql mysql) mysql.checkRowReferences(c, name);
+                var current = new SchemaPlan(dialect, c, table);
+                var before = current.inspect();
+                long count = current.rowCount();
+                String token = dev.applcontainer.data.Records.digest(json.writeValueAsBytes(
+                        List.of(actor.id(), entry, sql, before, count, impact)));
+                var preview = new DropPreview(name, sql + ";", count, entry.publicRead(),
+                        impact.readers(), impact.mappings(), impact.rowGrants(), token);
+                var op = new Operation(UUID.randomUUID(), id, name, entry.version(), entry.relation(),
+                        before, null, List.of(), true, Math.toIntExact(impact.rowGrants()), count, 0);
+                if (apply) {
+                    if (!token.equals(request.token())) throw Problem.conflict();
+                    if (dialect.mysql()) {
+                        mysqlChanges.begin(actor.id(), op);
+                    } else {
+                        EventContext.stage("DROP_TABLE");
+                        try (var s = c.createStatement()) {
+                            s.execute(sql);
+                        }
+                        op.removeRegistration(ddl, false);
+                        EventContext.stage("AUDIT_INSERT");
+                        ddl.statement("""
+                                INSERT INTO {logs}.audit_log(actor_id,table_id,target_name,operation,
+                                    request_id,actor_role,operation_id,before_value,after_value)
+                                VALUES (?,?,?,'DROP_TABLE',?,'ADMIN',?,?,?)
+                                """).params(actor.id(), id, name, EventContext.id(), op.id(),
+                                        json.writeValueAsString(before), json.writeValueAsString(op.dropResult())).update();
+                    }
+                }
+                return new DropPlan(preview, op);
+            });
+            if (apply && dialect.mysql()) mysqlChanges.execute(actor.id(), plan.operation(), sql);
+            return plan.preview();
+        });
     }
 
     public record AlterRequest(String sql, Boolean reset, String confirmation, String token) {}
@@ -257,6 +342,24 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
     record Operation(UUID id, long tableId, String table, long version, long relation, SchemaPlan.Shape before,
             SchemaPlan.Shape expected, List<Access.Mapping> invalid, boolean clearGrants, int removedRowGrants,
             long count, long discardedValues) {
+        // Only DROP has no expected table shape. Existing ALTER recovery records retain both shapes.
+        String action() {
+            return expected == null ? "DROP_TABLE" : "ALTER_TABLE";
+        }
+
+        Map<String, ?> dropResult() {
+            return Map.of("deletedRows", count, "removedRowGrants", removedRowGrants, "dropped", true);
+        }
+
+        void removeRegistration(Store ddl, boolean pending) {
+            EventContext.stage("DROP_REGISTRY");
+            if (ddl.statement("""
+                    DELETE FROM {policies}.table_registry
+                    WHERE id=? AND table_name=? AND relation_id=? AND metadata_version=?
+                    """).params(tableId, table, relation, pending ? -version : version).update() != 1)
+                throw Problem.conflict();
+        }
+
         void complete(Store ddl, long actualRelation, boolean pending) {
             EventContext.stage("ALTER_PERMISSIONS");
             if (clearGrants)

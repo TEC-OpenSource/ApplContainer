@@ -10,6 +10,18 @@ WAS 버전과 이미지 ID가 모두 같으면 WAS를 중지하지 않고 변경
    작업 중 다른 설치, 재기동, 초기화, DB 계정 변경을 실행하지 않습니다.
    설치 경로에 새 WAS 이미지 파일을 복사할 여유 공간과 Podman 이미지 저장 공간을 확보합니다.
 
+   v2.0에서 v2.1로 올릴 때는 2번의 새 배포본 스크립트를 사용합니다.
+   v2.0 스크립트는 PostgreSQL 설치 SQL이 추가된 것을 감지하면 교체 전에 중단합니다.
+   기존 DB에 최초 설치 SQL을 다시 실행하지 않습니다.
+
+   PostgreSQL FULL     새 WAS가 기동할 때 Flyway V15가 ddl_user에 policy_data.table_registry의
+                       DELETE 권한을 추가합니다. WAS를 복구해도 이 권한과 적용 기록은 유지됩니다.
+   PostgreSQL 외부 DB  웹에서 테이블을 삭제하려면 DDL 계정의 업무 테이블 소유권과 등록 테이블의
+                       DELETE 권한을 확인합니다. docs/installation/DBA-POSTGRES.txt 4번을 참고합니다.
+   기존 MySQL          FULL과 Application 모두 기존 DB 권한을 자동으로 바꾸지 않습니다.
+                       삭제 기능을 쓸 때만 DDL 계정 또는 기본 ROLE에 대상 업무 테이블의 DROP 권한과
+                       등록 테이블의 DELETE 권한이 있는지 확인합니다. docs/installation/DBA-MYSQL.txt 4번을 참고합니다.
+
    v1.8에서 v2.0으로 변경할 때는 DB 설치 SQL을 다시 실행하지 않습니다.
    기존 MySQL 트리거와 DB 권한은 자동으로 변경되지 않습니다. 단일 스키마의 Application 설치에서
    트리거 없이 새 테이블을 관리하려면 업그레이드를 마친 뒤 docs/installation/MYSQL-DBA-OBJECTS.txt의
@@ -52,7 +64,8 @@ WAS 버전과 이미지 ID가 모두 같으면 WAS를 중지하지 않고 변경
 
    v1.5와 v1.5.1에 포함된 기존 upgrade.sh는 WAS만 교체합니다. 처음에는 반드시 위와 같이
    운영 파일 자동 갱신 기능이 포함된 새 배포본의 upgrade.sh를 실행합니다.
-   이 기능이 적용된 이후부터는 아래처럼 기존 설치 폴더에서 새 배포본 경로를 지정할 수도 있습니다.
+   두 버전의 DB 설치 SQL이 같고 운영 파일 자동 갱신 기능이 이미 적용됐다면
+   아래처럼 기존 설치 폴더에서 새 배포본 경로를 지정할 수도 있습니다.
 
      sh scripts/upgrade.sh ../new/applcontainer
 
@@ -64,6 +77,7 @@ WAS 버전과 이미지 ID가 모두 같으면 WAS를 중지하지 않고 변경
    다르면 해당 파일 이름을 표시하고 교체 전에 중단합니다. 수정 내용을 별도로 보관하고 비교한 뒤
    기존 배포본의 원본 파일로 복원하고 다시 실행합니다. 별도로 추가한 스크립트는 그대로 둡니다.
    사용 중인 DB 종류의 마이그레이션 SQL이나 컨테이너 진입 스크립트가 달라지면 교체 전에 중단합니다.
+   v2.1은 PostgreSQL의 V15__drop_registration.sql이 원본 그대로 추가된 경우만 예외로 허용합니다.
    DB 변경이 필요한 버전은 해당 버전의 별도 설치 안내를 따릅니다.
 
 3. 확인

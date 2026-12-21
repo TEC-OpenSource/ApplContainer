@@ -1,4 +1,4 @@
-import {action, byId, describeStructure, fillSelector, request, searchOptionKey, showEmpty, showError, showMessage, showNote} from './common.js';
+import {action, byId, comma, describeStructure, fillSelector, request, searchOptionKey, showEmpty, showError, showMessage, showNote} from './common.js';
 import {renderColumnList} from './fields.js';
 import {createSqlEditor, readSql, sqlTableName} from './widgets.js';
 
@@ -162,8 +162,6 @@ async function selectAlterTable(name, version) {
 
 async function selectTable(name) {
     const version = ++generation;
-    if (selected?.metadata.name !== name) {
-    }
     closeUserOptions();
     readUser = null;
     byId('user-search').value = '';
@@ -171,6 +169,7 @@ async function selectTable(name) {
     byId('row-key').value = '';
     byId('row-options').replaceChildren();
     selected = inventory.find(t => t.metadata.name === name);
+    if (byId('drop-table')) byId('drop-table').hidden = selected?.id == null;
     permissions = null;
     const listing = activeTab === 'inventory', altering = activeTab === 'alter';
     if (byId('alter-panel')) byId('alter-panel').hidden = !altering || selected?.id == null;
@@ -261,7 +260,55 @@ async function suggestKeys() {
         byId('row-options').replaceChildren(...page.rows.map(r => new Option(r.key, r.key)));
 }
 
+function setupDrop() {
+    const dialog = byId('drop-dialog'), input = byId('drop-name'), apply = byId('drop-apply');
+    if (!dialog) return;
+    let pending;
+    action('drop-table', async () => {
+        const version = generation, id = selected.id;
+        const preview = await request('/api/admin/tables/' + id + '/drop/preview', 'POST');
+        if (version !== generation || activeTab !== 'inventory') return;
+        pending = {id, version, preview};
+        byId('drop-statement').textContent = preview.sql;
+        byId('drop-impact').textContent = [
+            '데이터 ' + comma(preview.count) + '행',
+            preview.publicRead ? '모든 활성 사용자 조회 허용' : '개별 조회',
+            '조회 권한 ' + comma(preview.readers) + '명',
+            '속성 매핑 ' + comma(preview.mappings) + '건',
+            '행 지정 ' + comma(preview.rowGrants) + '건'
+        ].join(' · ');
+        byId('drop-label').textContent = '삭제하려면 테이블 이름을 입력하세요 (' + preview.table + ')';
+        input.value = '';
+        apply.disabled = true;
+        dialog.showModal();
+    });
+    input.oninput = () => { apply.disabled = input.value !== pending?.preview.table; };
+    dialog.onclose = () => { pending = null; };
+    action('drop-cancel', () => dialog.close());
+    action('drop-apply', async () => {
+        if (!pending || input.value !== pending.preview.table) return;
+        const {id, version, preview} = pending;
+        const confirmation = input.value;
+        apply.disabled = true;
+        dialog.close();
+        if (version !== generation || id !== selected?.id) throw new Error('삭제할 테이블을 다시 선택하세요.');
+        byId('drop-table').disabled = true;
+        try {
+            await request('/api/admin/tables/' + id + '/drop', 'POST', {token: preview.token, confirmation});
+            try {
+                await refresh();
+                showMessage(preview.table + ' 테이블을 삭제했습니다.');
+            } catch (error) {
+                showError(error, byId('feedback'), '테이블은 삭제됐지만 목록을 불러오지 못했습니다. ');
+            }
+        } finally {
+            byId('drop-table').disabled = false;
+        }
+    });
+}
+
 export async function start() {
+    setupDrop();
     byId('table-selector').onchange = e => selectTable(e.target.value).catch(showError);
     const search = byId('user-search');
     search.onfocus = search.onclick = readCandidates;

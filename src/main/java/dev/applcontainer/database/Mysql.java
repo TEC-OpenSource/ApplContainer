@@ -3,12 +3,17 @@ package dev.applcontainer.database;
 import dev.applcontainer.audit.EventContext;
 import dev.applcontainer.metadata.TableInfo;
 import dev.applcontainer.schema.TableDefinition;
+import dev.applcontainer.schema.TableDefinition.Action;
 import dev.applcontainer.web.Problem;
 
+import org.springframework.jdbc.core.simple.JdbcClient;
+
 import java.sql.*;
-import java.util.Locale;
-import dev.applcontainer.schema.TableDefinition.Action;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 public final class Mysql extends SqlDialect {
@@ -156,6 +161,43 @@ public final class Mysql extends SqlDialect {
         }
     }
 
+    public Map<String, Long> relations(JdbcClient sql, List<String> tables) {
+        var ids = new HashMap<String, Long>();
+        var unmarked = new ArrayList<String>();
+        String identity = identityFunction == null ? "-1"
+                : "COALESCE(" + names.qualified("policy_data", identityFunction) + "(table_name),-1)";
+        sql.sql("SELECT table_name,table_comment," + identity + " FROM information_schema.tables"
+                        + " WHERE BINARY table_schema=BINARY :schema AND BINARY table_name IN (:tables)"
+                        + " AND table_type='BASE TABLE'" + (was ? " AND engine='InnoDB'" : ""))
+                .param("schema", schema()).param("tables", tables)
+                .query(r -> {
+                    String name = r.getString(1);
+                    long id = r.getLong(3);
+                    if (was) {
+                        var marker = MARKER.matcher(r.getString(2));
+                        if (marker.find()) id = Long.parseLong(marker.group(1), 16);
+                        else if (id < 0) unmarked.add(name);
+                    }
+                    if (id >= 0) ids.put(name, id);
+                });
+        // Unmarked WAS-managed tables use the same ordered column signature as relation().
+        if (!unmarked.isEmpty()) {
+            var shapes = new HashMap<String, StringBuilder>();
+            sql.sql("""
+                    SELECT column_name,column_type,is_nullable,column_key,extra,table_name
+                      FROM information_schema.columns
+                     WHERE BINARY table_schema=BINARY :schema AND BINARY table_name IN (:tables)
+                     ORDER BY table_name,ordinal_position
+                    """).param("schema", schema()).param("tables", unmarked)
+                    .query(r -> {
+                        var shape = shapes.computeIfAbsent(r.getString(6), this::structure);
+                        appendColumn(shape, r);
+                    });
+            shapes.forEach((name, shape) -> ids.put(name, structureId(shape)));
+        }
+        return ids;
+    }
+
     private String comment(Connection c, String name) throws SQLException {
         try (var p = c.prepareStatement("SELECT table_comment FROM information_schema.tables"
                 + " WHERE table_schema=? AND BINARY table_name=BINARY ? AND table_type='BASE TABLE' AND engine='InnoDB'")) {
@@ -181,8 +223,12 @@ public final class Mysql extends SqlDialect {
     }
 
     // Keep reading existing markers, but never modify the DBA's table comment on registration.
+    private StringBuilder structure(String name) {
+        return new StringBuilder(schema()).append('.').append(name);
+    }
+
     private long structureId(Connection c, String name) throws SQLException {
-        StringBuilder shape = new StringBuilder(schema()).append('.').append(name);
+        var shape = structure(name);
         try (var p = c.prepareStatement("""
                 SELECT column_name,column_type,is_nullable,column_key,extra
                   FROM information_schema.columns WHERE table_schema=? AND BINARY table_name=BINARY ?
@@ -193,10 +239,18 @@ public final class Mysql extends SqlDialect {
             try (var r = p.executeQuery()) {
                 if (!r.next()) throw Problem.conflict();
                 do {
-                    for (int i = 1; i <= 5; i++) shape.append((char) 0).append(r.getString(i));
+                    appendColumn(shape, r);
                 } while (r.next());
             }
         }
+        return structureId(shape);
+    }
+
+    private void appendColumn(StringBuilder shape, ResultSet r) throws SQLException {
+        for (int i = 1; i <= 5; i++) shape.append((char) 0).append(r.getString(i));
+    }
+
+    private long structureId(StringBuilder shape) {
         String hash = dev.applcontainer.data.Records.digest(shape.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         return WAS_ID | Long.parseLong(hash.substring(0, 13), 16);
     }
@@ -302,6 +356,17 @@ public final class Mysql extends SqlDialect {
     public void lockRegistration(Connection c, String name) throws SQLException {
         try (var s = c.createStatement()) {
             s.executeQuery("SELECT * FROM " + table(name) + " LIMIT 0").close();
+        }
+    }
+
+    public boolean missingTable(Connection c, String name) throws SQLException {
+        // A missing metadata row could also mean insufficient privileges.
+        try {
+            lockRegistration(c, name);
+            return false;
+        } catch (SQLException failure) {
+            if (failure.getErrorCode() == 1146 && "42S02".equals(failure.getSQLState())) return true;
+            throw failure;
         }
     }
 

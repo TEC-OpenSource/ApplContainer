@@ -23,6 +23,66 @@ export TESTCONTAINERS_RYUK_DISABLED=true
 
 Linux Rootless Podman은 사용자 소켓을 활성화한 뒤 `DOCKER_HOST=unix://${XDG_RUNTIME_DIR}/podman/podman.sock`으로 설정할 수 있습니다. 테스트는 실제 PostgreSQL과 MySQL 컨테이너를 사용합니다. 최초 실행 전에 두 DB 이미지가 필요합니다. [Testcontainers 런타임 문서](https://java.testcontainers.org/supported_docker_environment/)
 
+## v2.1.0 폐쇄망 배포본 검증
+
+2026-12-21에 macOS ARM64, Rootless Podman 6.1.4, podman-compose 1.0.6에서 확인했습니다. 별도 디렉터리에서 PostgreSQL 18.7과 MySQL 9.7.4.1로 Maven 테스트 148건을 실행했습니다. Python 테스트 97건도 모두 통과했습니다.
+
+- AMD64와 ARM64 tar의 SHA-256, 내부 파일 각 140개의 체크섬과 세 OCI 이미지의 태그, 아키텍처, 이미지 ID와 레이어를 확인했습니다. 두 WAS의 JAR에서 클래스, 리소스, 의존성 등 412개 항목이 별도 빌드와 일치했습니다.
+- ARM64 PostgreSQL과 MySQL에서 v2.0 FULL로 테이블을 만들고 1행을 등록한 뒤 v2.1의 `upgrade.sh`를 실행했습니다. DB 컨테이너 ID와 기동 시각, 설정 파일, 키와 암호화된 접속 정보가 유지됐습니다. Whale로 다시 로그인해 기존 행을 확인하고 업그레이드를 재실행하면 교체를 건너뛰는지 확인했습니다.
+- PostgreSQL에서는 삭제 취소, 이름 확인, 실제 삭제와 감사 이력 조회를 확인했습니다. 설치 폴더를 옮기고 `.install-state.json`이 없는 상태에서 `relocate.sh --check`와 `relocate.sh`를 차례로 실행했습니다. 재로그인 후 기존 감사 이력이 유지됐습니다.
+- 기존 MySQL에서는 DROP 권한이 없을 때 삭제가 차단됐고 기존 행을 다시 조회할 수 있었습니다. 테스트 테이블 한 개에만 DROP을 부여한 뒤 삭제와 감사 이력 조회에 성공했습니다.
+- AMD64 MySQL FULL은 x86_64 에뮬레이션으로 새로 설치했습니다. Whale에서 네 편집기의 Tab 자동완성, 테이블 생성과 삭제, 행 등록, 조회, 삭제 이력을 확인했습니다. 배포본의 `example/bulk`에서 CSV 두 개를 올려 4행과 3,000행을 등록했습니다. `count.sql`로 3,000행을 확인하고 `inner-join.sql`로 10행을 조회했습니다.
+- ARM64 Application은 별도 MySQL 8.4.7과 같은 테스트 네트워크에 연결했습니다. 단일 스키마, 대문자 사용자 테이블 이름, 기존 접속 계정 4개와 `DB_USE_TRIGGERS=false`를 설정했습니다. 생성한 DBA SQL을 적용하고 최초 관리자 로그인, 업무 테이블 생성, 행 등록과 조회를 확인했습니다. 트리거가 없는 상태에서 대상 테이블에만 DROP 권한을 부여하고 삭제 및 이력 조회를 확인했습니다.
+
+네이티브 AMD64 서버, Podman 4.4.1과 위에 명시하지 않은 설치 조합은 이번 배포본으로 확인하지 않았습니다.
+
+## SQL 힌트 자동완성
+
+빌드한 화면을 Whale에서 열고 테스트용 API 응답으로 확인했습니다.
+
+- SQL Query, Data Editor의 SQL 직접 입력, 테이블 생성과 구조 변경 화면에서 확인했습니다. 빈 편집기에서 **Tab**을 누르면 보이는 예시만 입력됩니다. 실행 취소 한 번으로 입력 전 상태로 돌아갑니다.
+- 테이블을 바꾸면 빈 편집기의 예시에 새 이름이 반영됩니다. 이미 작성한 SQL은 유지됩니다.
+- 작성 중에는 **Tab**으로 들여쓰기와 추천 항목 선택이 가능합니다. 포커스 이동 모드에서는 다음 항목으로 이동합니다.
+- **Tab**을 눌러도 서버로 SQL을 보내지 않습니다. SQL Query에서 **SQL 실행**을 눌렀을 때만 완성한 문장을 전송했습니다.
+
+## 테이블 삭제
+
+PostgreSQL 18.7과 MySQL 8.4.7, PostgreSQL 18.7과 MySQL 9.7.4.1 조합에서 각각 Maven 테스트 148건이 통과했습니다.
+
+- 두 DB에서 일반 사용자의 API 호출, 잘못된 이름, 다른 테이블의 확인 값, 데이터와 권한이 바뀐 뒤의 삭제 요청을 차단했습니다. 삭제한 테이블의 이전 이력을 이름으로 검색하고 같은 이름의 새 테이블이 기존 권한을 물려받지 않는지 확인했습니다.
+- PostgreSQL에서 참조하는 뷰가 있거나 감사 이력 저장에 실패해도 기존 테이블과 데이터가 유지됐습니다.
+- MySQL에서 DROP 권한을 회수하면 기존 테이블을 계속 사용할 수 있었습니다. 삭제 후 등록 정보 정리에 실패한 경우에는 같은 이름으로 다시 만든 테이블을 건드리지 않고 복구를 중단했습니다. 단일 스키마에서는 대상 테이블에만 DROP 권한을 부여해 삭제했습니다.
+- Whale과 MySQL 8.4.7에서 [삭제 예제](../../example/drop-table/README.md) 순서대로 테이블 생성, 행 등록, 취소 후 조회, 이름 확인과 삭제를 진행했습니다. 테이블 목록과 SQL Query에서 대상만 사라지고 History Management에 삭제 이력이 표시됐습니다.
+
+## 화면 전환
+
+로컬 MySQL 9.7.4.1에 예제 테이블 8개를 등록하고 Whale에서 관리자 메뉴 6개를 같은 순서로 이동했습니다. 브라우저에서 지연 시간 30ms와 다운로드 속도 30Mbps를 설정했습니다. 각 화면의 첫 방문을 제외하고 4회 측정한 중앙값입니다.
+
+| 화면 | 표시 기준 | 변경 전 | 변경 후 |
+| --- | --- | ---: | ---: |
+| Table Explorer | 첫 테이블의 빈 그리드 | 1,491ms | 140ms |
+| SQL Query | SQL 편집기와 컬럼 목록 | 2,656ms | 165ms |
+| Data Editor | 첫 테이블의 빈 그리드 | 1,483ms | 133ms |
+| Table Management | 테이블 목록 | 232ms | 98ms |
+| User Management | 사용자 목록 | 265ms | 99ms |
+| History Management | 이력 목록 | 206ms | 99ms |
+
+메뉴를 다시 열 때 개발자 도구의 Network에서 브라우저 캐시 사용을 허용하고 확인합니다. 같은 빌드의 CSS, JavaScript, AG Grid와 Monaco Editor는 다시 내려받지 않습니다. HTML과 API는 매번 서버에 요청합니다. 화면 파일이 바뀌면 다음 빌드에서 파일 주소도 바뀝니다.
+
+위 시간에는 3,000행을 불러오는 작업이 포함되지 않습니다. 별도로 Table Explorer와 Data Editor에서 `test_rows`를 선택하고 새로고침한 뒤 3,000행을 확인했습니다. SQL Query의 `SELECT COUNT(*) FROM test_rows;` 결과도 3,000건입니다.
+
+## 기능별 SQL 예제
+
+[화면용 예제](../../example/README.md)는 PostgreSQL과 MySQL에서 같은 파일을 사용합니다. `DatabaseContract`는 화면에서 사용하는 API로 CREATE, INSERT, WHERE, JOIN 6종, UPDATE, 되돌리기, DELETE와 ALTER를 점검합니다. `ExampleSqlTest`는 두 DB의 SQL 파서로 각 INSERT를 읽고 CSV와 Excel용 탭 구분 데이터의 값을 비교합니다.
+
+별도 테스트 DB에서 [그룹 4행](../../example/bulk/insert-groups.sql)과 [데이터 3,000행](../../example/bulk/insert-rows.sql)의 SQL을 모두 실행했습니다. 두 DB에서 G01, G02, G03이 각각 990행, G04가 0행이고 소속 그룹이 없는 행은 30행입니다. 이 검증은 JDBC로 실행했습니다. Data Editor는 한 번에 한 문장만 받습니다.
+
+## CSV 업로드와 SQL INSERT
+
+- v2.0.0 AMD64와 ARM64 배포본의 `test_groups.csv`, `test_rows.csv`는 동일한 UTF-8 파일입니다. BOM이 없는 배포본 원본을 ARM64 PostgreSQL FULL에서 Whale로 미리 보고 각각 4행과 3,000행을 등록했습니다. 원본 파일의 UTF-8 오류는 재현되지 않았습니다.
+- 같은 화면에서 BOM을 추가한 두 파일을 미리 보고 [Data Editor 예제](../../example/data-editor/README.md)의 영문 2행과 한글 2행을 등록했습니다. SQL 직접 입력으로 1행을 추가하고 5행의 값과 NULL을 조회했습니다.
+- PostgreSQL과 MySQL의 `DatabaseContract` 테스트는 CSV를 문자열로 변환하지 않고 파일의 바이트를 그대로 전송합니다. 잘못된 UTF-8을 보냈을 때 미리보기에서 오류 위치를 확인하고 실제 등록 요청에서도 일부 행이 남지 않는지 검사합니다.
+
 ## v2.0.0 폐쇄망 배포본 검증
 
 2026-12-21에 macOS ARM64, Rootless Podman 6.1.4, podman-compose 1.0.6에서 확인했습니다. Maven 테스트 129건과 Python 테스트 94건이 통과했습니다.
@@ -175,7 +235,7 @@ AMD64와 Podman 4.4.1에서는 이번 업그레이드 스크립트를 실행하�
 
 PostgreSQL과 MySQL에서 단일·분리 스키마를 각각 확인합니다. 01부터 05까지 파일 순서대로 실행합니다.
 03 직후에는 연동 설정과 MySQL 잠금 테이블이 비어 있고 04 이후에는 각 id=1 행이 하나씩 있어야 합니다.
-두 DB에서 `example/test_groups.sql`과 `example/test_rows.sql`을 각각 실행해 테이블 생성과 조회를 확인합니다.
+두 DB에서 `example/bulk/test_groups.sql`과 `example/bulk/test_rows.sql`을 각각 실행해 테이블 생성과 조회를 확인합니다.
 
 테이블 생성 API에 `CREATE TABLE`을 중복해서 보내면 400을 반환하고 운영 로그에 요청 ID와
 `event=CREATE_TABLE`, `result=INVALID_SQL`을 기록합니다. 같은 요청 ID로 400 응답 로그를 대조합니다.
@@ -254,9 +314,17 @@ ARM64에서 PostgreSQL과 MySQL을 각각 별도 컨테이너로 실행하고 �
 | 구조 변경 | 컬럼·키 변경, 미리보기, 컬럼 삭제 전 테이블 이름 확인, PostgreSQL 감사 실패 시 데이터와 구조 유지, 변경된 속성 매핑 비활성화 |
 | 브라우저 | Chromium 기반 Whale에서 로그인·로그아웃, 폼 CRUD·셀 편집, SQL 실행, 관리자 화면과 권한 토글, 구조 변경, 일반 사용자 3,000행 검색·정렬·필터·CSV |
 
-Whale의 화면 너비를 390px, 768px, 1360px로 바꿔 Excel 파일 선택 버튼과 파일명의 클릭 영역, 등록 미리보기, 권한·초기화 체크박스와 사용자 수정 창을 확인했습니다. SQL 편집기에서 참조 테이블을 바꿔도 입력문이 유지됐습니다. 일반 사용자에게는 조회 권한이 있는 테이블의 컬럼만 표시됐습니다. [JOIN 예제](../../example/fixtures/join-queries.txt) 여섯 문장을 SQL Query에서 실행해 결과값과 NULL 표시를 확인했습니다.
+Whale의 화면 너비를 390px, 768px, 1360px로 바꿔 Excel 파일 선택 버튼과 파일명의 클릭 영역, 등록 미리보기, 권한·초기화 체크박스와 사용자 수정 창을 확인했습니다. SQL 편집기에서 참조 테이블을 바꿔도 입력문이 유지됐습니다. 일반 사용자에게는 조회 권한이 있는 테이블의 컬럼만 표시됐습니다. [JOIN 예제](../../example/join/README.md) 여섯 문장을 SQL Query에서 실행해 결과값과 NULL 표시를 확인했습니다.
 
 ## 설치 경로 이동
+
+### Podman에서 프로젝트 이름 조회
+
+v2.0 ARM64 배포본과 수정한 `scripts/relocate.py`로 확인했습니다. Podman 6.1.4와 podman-compose 1.0.6을 사용했습니다. Podman 4.4.1은 직접 실행하지 않았습니다.
+
+- `podman ps`에서 `.Label` 형식을 거부하도록 테스트 환경을 구성했습니다. 설치 기록이 없을 때 기존 스크립트에서 `containers.psReporter` 오류를 재현했습니다. 수정 후 실행 중인 WAS와 중지된 WAS 모두 컨테이너 ID로 프로젝트 이름을 확인했습니다.
+- PostgreSQL FULL에서 폴더를 이미 옮긴 경우와 빈 폴더로 `--from`을 사용한 경우를 확인했습니다. `--check`는 설치 기록을 생성하지 않았습니다. 적용 후 기존 볼륨의 행을 조회했고 `--from`은 원본 폴더를 유지했습니다.
+- MySQL Application에서 새 WAS를 테스트용 외부 DB 네트워크에 다시 연결했습니다. 이동 전후 DB 컨테이너 ID와 기동 시각이 같았습니다. 두 설치 방식 모두 설정 파일, 키와 암호문의 체크섬이 일치했고 로그인과 기존 행 조회가 성공했습니다.
 
 ### 설치 기록이 없는 경우
 

@@ -350,15 +350,56 @@ class MysqlPlatformTest extends DatabaseContract {
     }
 
     @Test
+    void dropFailureRestoresAccessOrReconcilesCommittedDdlWithoutReplayingIt() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE drop_reconcile(id INT PRIMARY KEY)");
+        String path = "/admin/tables/" + id + "/drop";
+        var token = admin.api("POST", path + "/preview", null, 200).get("token");
+        var body = Map.of("confirmation", "drop_reconcile", "token", token);
+        try (var c = bootstrap(); var sql = c.createStatement()) {
+            sql.execute("REVOKE DROP ON `table\\_data`.* FROM ddl_user");
+            try {
+                assertEquals("DROP_TABLE", admin.api("POST", path, body, 400).get("stage").asString());
+                assertTrue(admin.visibleTables().contains(id));
+            } finally {
+                sql.execute("GRANT DROP ON `table\\_data`.* TO ddl_user");
+            }
+            sql.execute("REVOKE DELETE ON policy_data.table_registry FROM ddl_user");
+            try {
+                assertEquals("DROP_REGISTRY", admin.api("POST", path, body, 400).get("stage").asString());
+                assertFalse(admin.visibleTables().contains(id));
+            } finally {
+                sql.execute("GRANT DELETE ON policy_data.table_registry TO ddl_user");
+            }
+            String recovery = "/admin/history/recovery";
+            var pending = admin.api("GET", recovery, null, 200).valueStream()
+                    .filter(e -> e.get("table").asString().equals("drop_reconcile")).findFirst().orElseThrow();
+            assertEquals("DROP_TABLE", pending.get("operation").asString());
+            String retry = recovery + "/" + pending.get("id").asString();
+            sql.execute("CREATE TABLE table_data.drop_reconcile(new_id INT PRIMARY KEY)");
+            admin.api("POST", retry, null, 409);
+            sql.executeQuery("SELECT new_id FROM table_data.drop_reconcile").close();
+            sql.execute("DROP TABLE table_data.drop_reconcile");
+            admin.api("POST", retry, null, 204);
+            admin.api("POST", retry, null, 409);
+            assertEquals(1, admin.api("GET", "/admin/history?table=drop_reconcile&operation=DROP_TABLE&result=RECOVERED",
+                    null, 200).get("events").size());
+            assertNotEquals(id, admin.create("CREATE TABLE drop_reconcile(id INT PRIMARY KEY)"));
+        }
+    }
+
+    @Test
     void unregisteredReplacementDoesNotInheritGrants() throws Exception {
         var admin = new Browser("admin", "admin");
         long id = admin.create("CREATE TABLE physical_guard(id int PRIMARY KEY)");
+        assertTrue(admin.visibleTables().contains(id));
         admin.api("PUT", "/admin/tables/" + id + "/visibility", Map.of("enabled", true), 200);
         try (var c = DriverManager.getConnection(url(mysql), "root", "test-root");
                 var s = c.createStatement()) {
             s.execute("DROP TABLE table_data.physical_guard");
             s.execute("CREATE TABLE table_data.physical_guard(id int PRIMARY KEY)");
         }
+        assertFalse(admin.visibleTables().contains(id));
         admin.api("GET", "/tables/" + id, null, 409);
         admin.api("POST", "/query", Map.of("sql", "SELECT * FROM physical_guard"), 409);
         long fresh =

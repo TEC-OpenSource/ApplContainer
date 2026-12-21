@@ -7,7 +7,7 @@ ApplContainer 설치 및 기본 운영
    빈 디렉터리에 tar와 .tar.sha256을 두고 실제 파일명으로 아래 명령을 실행합니다.
    두 번의 체크섬 검사가 모두 성공한 뒤 설정을 수정합니다.
 
-   archive=applcontainer-2.0.0-linux-amd64.tar
+   archive=applcontainer-2.1.0-linux-amd64.tar
    sha256sum -c "$archive.sha256"
    tar -xf "$archive"
    cd applcontainer
@@ -90,6 +90,9 @@ ApplContainer 설치 및 기본 운영
    http://서버주소:웹포트/login 에서 메인 관리자 계정으로 로그인합니다.
    예를 들어 웹 포트가 9090이면 http://서버주소:9090/login 으로 접속합니다.
 
+   테스트 환경에서 기능을 점검하려면 example/README.md를 엽니다. 테이블 생성과 한 행 등록은
+   example/first-table/README.md, 파일 등록과 SQL 수정·삭제는 example/data-editor/README.md를 따릅니다.
+
 4. 종료 및 재기동
 
    설치에 사용한 계정으로 이 README.txt가 있는 디렉터리에서 실행합니다.
@@ -121,3 +124,30 @@ ApplContainer 설치 및 기본 운영
    FULL에서 DB 로그를 확인하려면 application 대신 postgres 또는 mysql을 사용합니다.
    기동 오류는 docs/operations/TROUBLESHOOTING.txt를 확인합니다.
    업그레이드는 서비스를 실행한 상태에서 docs/operations/UPGRADE.txt를 따릅니다.
+
+6. 설치 폴더 이동
+
+   같은 서버에서 설치 경로를 변경할 때 기존 운영 계정으로 새 폴더에서 실행합니다.
+   기존 컨테이너를 삭제하지 않습니다. --check는 서비스와 설정을 변경하지 않습니다.
+
+   이미 폴더 전체를 옮겼고 이전 경로가 없는 경우
+
+     cd /app/applcontainer
+     sh scripts/relocate.sh --check
+
+   .keys와 .vault도 함께 옮겨야 합니다. .install-state.json이 없으면 기존 WAS 컨테이너에서
+   설치 정보를 찾습니다. 프로젝트 이름과 경로가 일치하면 sh scripts/relocate.sh를 실행합니다.
+
+   기존 폴더가 남아 있는 경우
+
+     mkdir -p /app/applcontainer
+     cd /app/applcontainer
+     sh /home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer --check
+
+   /home/user/applcontainer는 기존 폴더, /app/applcontainer는 비어 있는 새 폴더입니다.
+   점검 후 아래 명령으로 설치 파일을 복사합니다. 기존 폴더는 보존합니다.
+
+     sh /home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer
+
+   적용 중에는 접속이 끊깁니다. FULL은 기존 DB 볼륨을 연결하고 Application은 WAS만 다시 만듭니다.
+   기동이 끝나면 새 폴더에서만 운영합니다. 이동 오류는 docs/operations/TROUBLESHOOTING.txt 11번을 확인합니다.

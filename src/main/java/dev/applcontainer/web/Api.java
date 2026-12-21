@@ -202,6 +202,17 @@ public class Api {
         return schemas.alter(id, request, true);
     }
 
+    @PostMapping("/admin/tables/{id}/drop/preview")
+    SchemaService.DropPreview previewDrop(@PathVariable long id) {
+        return schemas.previewDrop(id);
+    }
+
+    @PostMapping("/admin/tables/{id}/drop")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void drop(@PathVariable long id, @RequestBody SchemaService.DropRequest request) {
+        schemas.drop(id, request);
+    }
+
     @GetMapping("/admin/users")
     List<UserService.Account> users() {
         return users.list();

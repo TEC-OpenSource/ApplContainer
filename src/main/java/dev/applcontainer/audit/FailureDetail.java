@@ -24,6 +24,16 @@ public record FailureDetail(String code, String message, String hint, String sta
         Reason reason = classify(error, sql, state == null ? "" : state, vendor, database, stage);
         if ("MySQL".equals(database) && "DB_PRIVILEGE".equals(reason.code))
             reason = mysqlPrivilege(stage, vendor, reason);
+        if ("DROP_TABLE".equals(stage) && "DB_PRIVILEGE".equals(reason.code))
+            reason = new Reason(reason.code, "테이블을 삭제할 권한이 없습니다.", "MySQL".equals(database)
+                    ? "DDL_USER의 대상 업무 테이블 DROP 권한과 기본 ROLE을 확인하세요."
+                    : "DDL_USER가 대상 업무 테이블의 소유자인지 확인하세요.");
+        if ("DROP_REGISTRY".equals(stage) && "DB_PRIVILEGE".equals(reason.code))
+            reason = new Reason(reason.code, "테이블 등록 정보를 정리할 수 없습니다.",
+                    "DDL_USER의 table_registry DELETE 권한을 확인하세요. MySQL은 History Management에서 삭제 결과를 확인하세요.");
+        if ("DROP_TABLE".equals(stage) && ("2BP01".equals(state) || vendor == 3730))
+            reason = new Reason("DB_DEPENDENCY", "다른 객체에서 참조 중인 테이블입니다.",
+                    "이 테이블을 참조하는 외래 키나 뷰를 DBA에게 확인하세요.");
         if ("VALIDATION".equals(reason.code) && ("SQL_VALIDATION".equals(stage) || "QUERY_VALIDATION".equals(stage)))
             reason = new Reason("INVALID_SQL", "SQL 검사를 통과하지 못했습니다.", "테이블·컬럼 이름, 조건의 자료형과 지원 문법을 확인하세요.");
         if ("DB_TIMEOUT".equals(reason.code) && "QUERY_METADATA".equals(stage))

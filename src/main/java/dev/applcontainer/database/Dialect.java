@@ -3,8 +3,12 @@ package dev.applcontainer.database;
 import dev.applcontainer.metadata.TableInfo;
 import dev.applcontainer.schema.TableDefinition;
 
+import org.springframework.jdbc.core.simple.JdbcClient;
+
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.List;
+import java.util.Map;
 
 public interface Dialect {
     String schema();
@@ -53,10 +57,12 @@ public interface Dialect {
 
     String create(TableDefinition table);
 
-    java.util.Map<String, String> constraints(Connection connection, String name)
+    Map<String, String> constraints(Connection connection, String name)
             throws SQLException;
 
     long relation(Connection connection, String name) throws SQLException;
+
+    Map<String, Long> relations(JdbcClient sql, List<String> tables);
 
     void lockRegistration(Connection connection, String name) throws SQLException;
 
