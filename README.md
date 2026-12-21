@@ -78,6 +78,8 @@ Linux AMD64와 ARM64용 폐쇄망 배포 파일을 제공함. 서버 CPU에 맞�
 
 설치 방식을 선택하면 최상위에 `env.properties`와 `db.properties`가 생성됨. 기존 파일은 유지함. `env.properties`에서 웹 주소와 포트, 관리자 ID를 설정함
 
+운영 명령은 `scripts/`가 보이는 설치 폴더에서 실행함. v2.1 이하 배포본은 실행 권한이 없으므로 각 폴더에서 한 번씩 `chmod u+x scripts/*.sh`를 실행함
+
 ### FULL 설치
 
 [반입 파일 확인](docs/installation/README.txt)을 마친 뒤 설치 디렉터리에서 사용할 DB에 맞는 명령 **하나만** 실행함
@@ -88,7 +90,7 @@ Linux AMD64와 ARM64용 폐쇄망 배포 파일을 제공함. 서버 CPU에 맞�
 | MySQL | `python3 scripts/select-install.py mysql full` |
 
 ```sh
-sh scripts/start.sh
+./scripts/start.sh
 ```
 
 첫 기동 시 웹 포트, 내부 DB 포트와 메인 관리자 비밀번호를 입력함. DB 계정과 시스템 테이블은 자동으로 생성됨. 다음 기동부터 기존 설정과 DB를 사용함
@@ -123,7 +125,7 @@ MySQL 단일 스키마와 기존 계정을 사용하면 아래 1~3단계 대신 
 DB 준비가 끝나면 `db.properties`에 DB 접속 정보와 비밀번호를 입력하고 실제 스키마·테이블 이름을 확인함. TLS를 사용할 때는 `db/tls/`에 [CA 인증서](docs/database/DB-TLS.txt)를 등록함
 
 ```sh
-sh scripts/start.sh
+./scripts/start.sh
 ```
 
 기동 시 WAS가 DB 접속 정보를 암호화해 저장함. 사용자 테이블이 비어 있으면 메인 관리자 비밀번호를 두 번 입력함
@@ -135,8 +137,8 @@ sh scripts/start.sh
 ### 기동 및 상태 확인
 
 ```sh
-sh scripts/start.sh
-sh scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" ps
+./scripts/start.sh
+./scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" ps
 ```
 
 `start.sh`는 설치 방식을 자동으로 확인하고 WAS가 요청을 받을 수 있을 때까지 기다림. 기존 설치에서는 `select-install.py`를 다시 실행할 필요가 없음
@@ -146,7 +148,7 @@ sh scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" ps
 ### 종료 및 재기동
 
 ```sh
-sh scripts/stop.sh
+./scripts/stop.sh
 ```
 
 | 설치 방식 | 종료 범위 |
@@ -154,31 +156,33 @@ sh scripts/stop.sh
 | FULL | WAS와 함께 설치한 DB를 중지함 |
 | Application | WAS만 중지함. 별도로 운영 중인 DB에는 영향이 없음 |
 
-`stop.sh`는 컨테이너, DB 볼륨, 설정 파일과 암호화 키를 유지함. 다시 기동할 때는 같은 디렉터리에서 `sh scripts/start.sh`를 실행함
+`stop.sh`는 컨테이너, DB 볼륨, 설정 파일과 암호화 키를 유지함. 다시 기동할 때는 같은 디렉터리에서 `./scripts/start.sh`를 실행함
 
 **DB를 계속 실행하면서 WAS만 재시작**할 때는 설정을 변경하지 않은 경우에 한해 아래 명령을 사용함
 
 ```sh
-sh scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" restart application
+./scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" restart application
 ```
 
 ### 설정 변경 및 로그 확인
 
-- **포트·조회 한도 변경** · `sh scripts/stop.sh`로 중지하고 `env.properties`에서 `APP_PORT`, `GRID_LIMIT` 등을 수정한 뒤 `sh scripts/start.sh`를 실행함. 단순 재시작으로는 변경한 환경변수가 반영되지 않음
+- **포트·조회 한도 변경** · `./scripts/stop.sh`로 중지하고 `env.properties`에서 `APP_PORT`, `GRID_LIMIT` 등을 수정한 뒤 `./scripts/start.sh`를 실행함. 단순 재시작으로는 변경한 환경변수가 반영되지 않음
 - **DB 접속 정보 변경** · [설치 방식별 변경 절차](docs/operations/DB-ACCOUNTS.txt)에 따라 `db.properties`를 변경함
 - **기동 오류 확인** · 아래 명령으로 WAS 로그를 확인함. FULL에서 DB 로그를 볼 때는 `application` 대신 `postgres` 또는 `mysql`을 사용함
 
 ```sh
-sh scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" logs application
+./scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" logs application
 ```
 
 DBA가 직접 생성한 신규 테이블은 **Table Management → 테이블 목록 → 테이블 선택 → 관리 대상 등록**을 거쳐야 SQL Query와 Data Editor에 표시됨. MySQL 구조 변경 도중 오류가 발생하면 SQL을 다시 실행하기 전에 [History Management에서 복구 상태](docs/database/MYSQL.md#테이블-구조-변경)를 확인함
 
-FULL에서 [컨테이너만 초기화](docs/operations/OPERATIONS.txt)할 때는 `sh scripts/reset.sh`를 사용함. 컨테이너를 삭제하므로 평소 종료할 때는 `stop.sh`를 사용함
+FULL에서 [컨테이너만 초기화](docs/operations/OPERATIONS.txt)할 때는 `./scripts/reset.sh`를 사용함. 컨테이너를 삭제하므로 평소 종료할 때는 `stop.sh`를 사용함
 
 ### 설치 폴더 이동
 
 같은 서버에서 설치 경로를 변경할 때 [`relocate.sh`](docs/operations/OPERATIONS.txt)를 사용함. **기존 운영 계정으로 새 폴더에서** 실행함. 실행 중이거나 중지된 컨테이너를 확인하므로 이동 전에 컨테이너를 삭제하지 않음
+
+이동하면 WAS 버전은 유지됨. 경로와 버전을 함께 변경하려면 기존 경로에서 먼저 업그레이드한 뒤 빈 폴더로 이동함. 새 tar를 푼 폴더는 이동 대상에서 제외함
 
 `--check`는 서비스를 중지하거나 설정을 변경하지 않음. 출력된 프로젝트 이름, 설치 방식과 이동 경로를 확인한 뒤 적용함. **적용 중에는 접속이 끊김**
 
@@ -188,10 +192,10 @@ FULL에서 [컨테이너만 초기화](docs/operations/OPERATIONS.txt)할 때는
 
 ```sh
 cd /app/applcontainer
-sh scripts/relocate.sh --check
+./scripts/relocate.sh --check
 ```
 
-점검 결과가 기존 설치와 일치하면 같은 폴더에서 `sh scripts/relocate.sh`를 실행함
+점검 결과가 기존 설치와 일치하면 같은 폴더에서 `./scripts/relocate.sh`를 실행함
 
 #### 기존 폴더가 남아 있는 경우
 
@@ -200,13 +204,13 @@ sh scripts/relocate.sh --check
 ```sh
 mkdir -p /app/applcontainer
 cd /app/applcontainer
-sh /home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer --check
+/home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer --check
 ```
 
 점검 후 아래 명령으로 숨김 파일을 포함한 설치 폴더 전체를 복사함. 원본은 보존함
 
 ```sh
-sh /home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer
+/home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer
 ```
 
 두 방식 모두 새 경로에서 컨테이너를 다시 만들고 기동함. FULL은 기존 DB 볼륨을 사용하고 Application은 WAS만 다시 만듦. 완료 후 새 폴더에서만 운영함
@@ -215,15 +219,23 @@ sh /home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer
 
 ### WAS와 운영 스크립트 업그레이드
 
-새 배포본을 **별도 디렉터리**에 풀고 체크섬을 확인함. 기존 서비스를 실행한 상태에서 기존 설치 디렉터리로 이동해 아래 명령을 실행함. `../new/applcontainer`는 새 배포본을 푼 경로임
+새 배포본을 **별도 디렉터리**에 풀고 체크섬을 확인함. 새 폴더에서는 설치 방식 선택과 최초 기동을 생략함. 기존 WAS가 실행 중일 때 **기존 설치 폴더에서 새 배포본의 스크립트**를 실행함
 
 ```sh
-sh ../new/applcontainer/scripts/upgrade.sh
+cd /app/applcontainer
+/app/new/applcontainer/scripts/upgrade.sh --check
+/app/new/applcontainer/scripts/upgrade.sh
+grep '^localhost/applcontainer:' IMAGES.txt
+podman ps --format '{{.Names}} {{.Image}} {{.Status}}'
 ```
+
+v2.1.1부터 새 배포본 폴더에서 `./scripts/upgrade.sh`를 실행해도 됨. 안내에 따라 기존 설치 경로를 입력함. `--check`는 교체 전 점검만 수행함
 
 FULL과 Application을 자동으로 구분해 WAS와 운영 스크립트를 함께 갱신함. 기존 데이터와 설정은 유지함. 같은 WAS 이미지면 변경된 운영 파일만 반영함. 교체에 실패하면 이전 WAS와 운영 파일을 복구함
 
-v2.0에서 v2.1로 올릴 때는 위와 같이 **새 배포본의 스크립트**를 사용함. PostgreSQL FULL은 테이블 삭제에 필요한 등록 정보 정리 권한을 자동으로 추가함. 기존 MySQL과 외부 DB에서 테이블 삭제를 사용하려면 [업그레이드 안내](docs/operations/UPGRADE.txt)에서 필요한 권한을 확인함
+v1.7에서 v2.1.1로 바로 올릴 때도 같은 순서를 사용함. 기존 실행 파일에도 권한이 없으면 설치 폴더에서 `chmod u+x scripts/*.sh`를 실행함. PostgreSQL FULL은 테이블 삭제에 필요한 등록 정보 정리 권한을 자동으로 추가함. 기존 MySQL과 외부 DB에서 테이블 삭제를 사용하려면 [업그레이드 안내](docs/operations/UPGRADE.txt)에서 필요한 권한을 확인함
+
+**Application에서 이전 버전이 계속 실행되면** [현재 버전 확인과 WAS만 다시 설치하는 방법](docs/operations/UPGRADE.txt) 5~6번을 확인함. 외부 DB에 최초 설치 SQL을 다시 실행하지 않음
 
 ## 관련 문서
 

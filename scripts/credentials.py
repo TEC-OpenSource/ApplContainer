@@ -577,7 +577,7 @@ def initial_admin_password(image, engine, values):
     if state != b'empty':
         raise ValueError('사용자 테이블 상태를 확인할 수 없습니다.')
     if not sys.stdin.isatty():
-        raise ValueError('사용자 테이블이 비어 있습니다. 터미널에서 sh scripts/start.sh를 실행하세요.')
+        raise ValueError('사용자 테이블이 비어 있습니다. 터미널에서 ./scripts/start.sh를 실행하세요.')
     print('사용자 테이블이 비어 있습니다. 메인 관리자 계정을 생성합니다.')
     with warnings.catch_warnings():
         warnings.simplefilter('error', getpass.GetPassWarning)
@@ -794,7 +794,7 @@ def main():
         check_full_properties(engine)
         check_port('APP_PORT', read_settings({'APP_PORT'}).get('APP_PORT', '8080'))
     if marker.exists() and target == 'application' and args.action in ('init', 'connection'):
-        raise ValueError('Application은 db.properties를 수정한 뒤 sh scripts/start.sh를 실행하세요.')
+        raise ValueError('Application은 db.properties를 수정한 뒤 ./scripts/start.sh를 실행하세요.')
     if args.action == 'apply-file' and groups != ['application']:
         raise ValueError('db.properties is for an external DB on the WAS host')
     if args.action in ('was-accounts', 'update-was-account'):

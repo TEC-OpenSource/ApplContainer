@@ -5,7 +5,7 @@ ApplContainer 오류 확인
 
    export COMPOSE_PROJECT_NAME=applcontainer
    cat deployment-engine deployment-target
-   sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" ps
+   ./scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" ps
    podman volume ls
 
 1. Existing database volume
@@ -15,8 +15,8 @@ ApplContainer 오류 확인
 
    기존 데이터로 다시 시작
      원래 설치 디렉터리에서 env.properties, .keys와 .vault가 해당 DB의 설정인지 확인합니다.
-     컨테이너가 중지 상태면 sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" start를 실행합니다.
-     컨테이너가 없으면 sh scripts/start.sh를 실행합니다.
+     컨테이너가 중지 상태면 ./scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" start를 실행합니다.
+     컨테이너가 없으면 ./scripts/start.sh를 실행합니다.
      기존 설정을 잃어버렸다면 4번을 먼저 확인합니다.
 
    기존 DB를 유지하면서 독립 설치
@@ -25,7 +25,7 @@ ApplContainer 오류 확인
        export COMPOSE_PROJECT_NAME=appltest
 
      podman volume ls로 새 이름의 볼륨이 없는지 확인합니다. env.properties의 APP_PORT도 비어 있는 포트로 바꿉니다.
-     새 프로젝트 이름으로 sh scripts/start.sh를 실행하고 이후 명령에서도 같은 이름을 사용합니다.
+     새 프로젝트 이름으로 ./scripts/start.sh를 실행하고 이후 명령에서도 같은 이름을 사용합니다.
      이 구성은 빈 DB로 시작합니다. 기존 데이터를 사용하려고 프로젝트 이름을 바꾸면 안 됩니다.
 
 2. Select the installation mode in a fresh directory / This directory already has another installation mode
@@ -49,7 +49,7 @@ ApplContainer 오류 확인
 4. Initialize credentials first / Restore the missing private key / Credential verification failed
 
    신규 설치라면 구성에 맞는 최초 설정을 완료했는지 확인합니다.
-   두 설치 방식 모두 sh scripts/start.sh로 기동합니다. 최초 관리자 비밀번호는 터미널에서 입력합니다.
+   두 설치 방식 모두 ./scripts/start.sh로 기동합니다. 최초 관리자 비밀번호는 터미널에서 입력합니다.
    기존 DB에 WAS만 연결한다면 docs/installation/EXTERNAL-DB.txt를 따릅니다.
 
    사용 중인 설치라면 .vault/ready와 서비스별 .keys, .vault가 같은 설치에서 나온 것인지 확인합니다.
@@ -69,14 +69,14 @@ ApplContainer 오류 확인
 
    설치한 서비스에 해당하는 명령만 실행합니다.
 
-     sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" logs application
-     sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" logs postgres
-     sh scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" logs mysql
+     ./scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" logs application
+     ./scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" logs postgres
+     ./scripts/compose.sh -p "$COMPOSE_PROJECT_NAME" logs mysql
 
    DB가 먼저 기동됐는지, 마운트한 스크립트와 인증서를 읽을 수 있는지 확인합니다.
    SELinux 사용 시 마운트 경로의 레이블을 확인합니다. 권한 오류를 해결하려고 개인 키를 공개하지 않습니다.
    WAS 상태가 UP이면 서비스 주소, APP_BIND, APP_PORT, 방화벽과 프록시 설정을 확인합니다.
-   Application은 sh scripts/start.sh 실행 시 사용자 테이블을 조회합니다. 기본 위치는 hr_data.users입니다.
+   Application은 ./scripts/start.sh 실행 시 사용자 테이블을 조회합니다. 기본 위치는 hr_data.users입니다.
    DB_SCHEMA, hr_data, users를 변경했다면 실제 이름을 사용합니다. 기존 DB에 연결했는데 관리자 비밀번호를
    새로 묻는다면 Ctrl+C로 취소한 뒤 접속 대상과 테이블 매핑을 확인합니다.
    사용자 테이블에 행이 있는데 main_admin이 참인 사용자가 없으면 기동을 중단합니다.
@@ -192,14 +192,14 @@ ApplContainer 오류 확인
    오류에 나온 이름에서 _postgres_1 또는 _mysql_1 앞부분과 프로젝트 이름을 대조합니다.
    기존 DB가 있다면 원래 볼륨, .keys와 .vault가 모두 있어야 합니다. init을 다시 실행하거나 볼륨을 지우지 않습니다.
 
-   컨테이너 한쪽만 남아 있다면 sh scripts/stop.sh로 중지하고 sh scripts/start.sh로 다시 기동합니다.
+   컨테이너 한쪽만 남아 있다면 ./scripts/stop.sh로 중지하고 ./scripts/start.sh로 다시 기동합니다.
    기존 볼륨을 연결해 컨테이너를 다시 만듭니다. 포트 변경도 같은 순서로 적용합니다.
    처음 컨테이너를 만들 때부터 실패한다면 podman create 또는 podman run 직후의 첫 Error를 확인합니다.
    컨테이너가 생성되기 전의 오류는 podman logs에 남지 않습니다.
 
 11. 설치 폴더 이동 후 이전 경로의 private.pem을 찾거나 자동 재생성이 중단되는 경우
 
-   새 폴더에서 sh scripts/relocate.sh --check를 실행합니다. 기존 설치가 원래 경로에 남아 있다면
+   새 폴더에서 ./scripts/relocate.sh --check를 실행합니다. 기존 설치가 원래 경로에 남아 있다면
    OPERATIONS.txt의 설치 폴더 이동 A 절차를 따릅니다.
 
    .install-state.json이 없을 때 아래 오류가 발생할 수 있습니다.
@@ -233,7 +233,7 @@ ApplContainer 오류 확인
    확인할 수 없으면 중단합니다. 파일을 임의로 만들거나 연결 계정을 새로 생성하지 않습니다.
 
    Podman은 컨테이너 생성 시점의 절대 경로를 기억합니다. restart만으로는 경로가 바뀌지 않습니다.
-   새 폴더에서 같은 운영 계정과 프로젝트 이름으로 sh scripts/start.sh를 실행합니다.
+   새 폴더에서 같은 운영 계정과 프로젝트 이름으로 ./scripts/start.sh를 실행합니다.
    기존 경로가 남아 있거나 설치 정보가 일치하지 않으면 자동 교체를 진행하지 않습니다.
 
      cat deployment-target deployment-engine
@@ -279,3 +279,10 @@ ApplContainer 오류 확인
    존재하지 않는 주소는 전용 404 화면으로 연결됩니다. /api/ 요청은 JSON으로 응답합니다.
    응답의 X-Request-ID와 화면의 요청 ID를 대조합니다. 애플리케이션에 직접 접속했을 때만 정상이라면
    앞단 서버가 오류 응답을 교체하는지 확인합니다. 기존 이미지로 기동한 경우 실행 중인 WAS 버전도 확인합니다.
+
+14. 스크립트가 실행되지 않거나 이전 버전이 다시 기동될 때
+
+   설치 폴더에서 ls -l scripts/*.sh로 확인합니다. v2.1 이하 tar는 실행 권한이 없어
+   chmod u+x scripts/*.sh를 한 번 실행합니다. 명령은 ./scripts/start.sh 형태입니다.
+   실행 권한이 있어도 noexec로 마운트된 경로라면 운영 정책에 따라 실행 가능한 경로를 사용합니다.
+   기존 WAS 버전 확인과 Application 재설치 순서는 UPGRADE.txt 5~6번을 따릅니다.

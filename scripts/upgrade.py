@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Upgrade the WAS and its host tools without restarting the DB."""
+import argparse
 import fcntl
 import hashlib
 import json
@@ -77,6 +78,21 @@ def version(tag):
     return tuple(map(int, TAG.fullmatch(tag)[1].split('.')))
 
 
+def check_was_image(root, expected, app):
+    tags = re.findall(r'(?m)^[ \t]+image:[ \t]+(localhost/applcontainer:[^\s]+)[ \t]*$',
+                      (root / 'compose.yaml').read_text())
+    if tags != [expected[0]]:
+        raise ValueError(f'WAS 버전 불일치: IMAGES.txt={expected[0]}, compose.yaml={", ".join(tags) or "확인 불가"}. '
+                         '기존 설치 폴더에 새 tar를 덮어썼는지 확인하세요. 설치 파일을 복구한 뒤 업그레이드하세요.')
+    if not app:
+        return
+    actual = app.get('Image', '').replace('sha256:', '', 1)
+    if actual != expected[1] or app.get('ImageName', expected[0]) != expected[0]:
+        raise ValueError(f'WAS 이미지 불일치: 설치 기록={expected[0]} ({expected[1][:12]}), '
+                         f'컨테이너={app.get("ImageName", "확인 불가")} ({actual[:12]}). '
+                         '기존 컨테이너를 삭제하지 말고 설치 폴더와 업그레이드 기록을 확인하세요.')
+
+
 def compatible(root, package, installed, incoming, engine):
     directory = 'db/migration/' + ('postgresql' if engine == 'postgres' else 'mysql') + '/'
     sql = {k: v for k, v in installed.items() if k.startswith(directory)}
@@ -111,7 +127,8 @@ def tool_changes(root, package, installed, incoming):
         # v1.5 operators may have already copied the new files by hand.
         if actual and actual not in (installed.get(name), incoming[name]):
             raise ValueError('직접 수정한 운영 파일입니다. 변경 내용을 먼저 확인하세요: ' + name)
-        if actual != incoming[name] or installed.get(name) != incoming[name]:
+        needs_execute = path.suffix == '.sh' and actual and not (path.stat().st_mode & 0o100)
+        if actual != incoming[name] or installed.get(name) != incoming[name] or needs_execute:
             changes.append(name)
     return changes
 
@@ -122,7 +139,7 @@ def stage_tools(package, staged, incoming, tools):
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(package / name, path)
         verify(staged, incoming, name)
-        path.chmod(0o644)
+        path.chmod(0o755 if path.suffix == '.sh' else 0o644)
         if path.suffix == '.py':
             try:
                 compile(path.read_bytes(), name, 'exec')
@@ -150,7 +167,12 @@ def active_was(root, mode, engine):
             raise ValueError('WAS의 설정 경로와 설치 디렉터리가 다릅니다.')
         apps.append(item)
     if len(apps) != 1 or not apps[0]['State']['Running']:
-        raise ValueError('이 설치 경로에 실행 중인 WAS 한 개가 필요합니다. 먼저 start.sh로 기동하세요.')
+        if not apps:
+            raise ValueError(f'{root}에 연결된 WAS가 없습니다. 설치 폴더를 옮겼다면 새 경로에서 '
+                             'relocate.sh --check로 먼저 확인하세요. 기존 설치와 같은 Podman 계정을 사용하세요.')
+        if len(apps) > 1:
+            raise ValueError('같은 설치 경로에 WAS가 여러 개 있습니다. podman ps -a로 확인하세요.')
+        raise ValueError('기존 WAS가 중지돼 있습니다. 먼저 기존 설치 폴더에서 ./scripts/start.sh로 기동하세요.')
     app = apps[0]
     labels = app['Config']['Labels']
     project = labels.get('io.podman.compose.project') or labels.get('com.docker.compose.project')
@@ -245,6 +267,8 @@ def stage_files(root, package, stage, installed, incoming, old, new, tools):
             saved.parent.mkdir(parents=True, exist_ok=True)
             os.link(path, saved)
             shutil.copymode(path, staged / name)
+            if name in HOST_TOOLS and path.suffix == '.sh':
+                (staged / name).chmod((path.stat().st_mode & 0o777) | 0o100)
     return names
 
 
@@ -282,7 +306,7 @@ def prepare_image(stage, new):
         raise ValueError('새 WAS 이미지 ID 또는 CPU가 배포 기록과 다릅니다.')
 
 
-def upgrade(root, package):
+def upgrade(root, package, check=False):
     mode = (root / 'deployment-target').read_text().strip()
     engine = (root / 'deployment-engine').read_text().strip()
     if mode not in ('full', 'application') or engine not in ('postgres', 'mysql') or root == package:
@@ -295,8 +319,7 @@ def upgrade(root, package):
     if old[2] != new[2]:
         raise ValueError('기존 WAS와 새 배포본의 CPU가 다릅니다.')
     app = active_was(root, mode, engine)
-    if app['Image'].replace('sha256:', '', 1) != old[1]:
-        raise ValueError('실행 중인 WAS와 설치 기록의 이미지 ID가 다릅니다.')
+    check_was_image(root, old, app)
     replace_was = old[:2] != new[:2]
     if replace_was and version(new[0]) <= version(old[0]):
         raise ValueError('기존 WAS보다 높은 버전의 배포본을 지정하세요.')
@@ -314,6 +337,13 @@ def upgrade(root, package):
     previous, name = app['Id'], app['Name'].lstrip('/')
     if not healthy(previous):
         raise ValueError('기존 WAS 상태를 먼저 확인하세요.')
+    if check:
+        if replace_was:
+            creation_args(app, old[0], new[0])
+            verify(package, incoming, ARCHIVE)
+            replace_tag((root / 'compose.yaml').read_text(), old[0], new[0])
+        print('업그레이드 사전 점검 완료. 기존 WAS와 설치 파일을 변경하지 않았습니다.')
+        return
     stage.mkdir(mode=0o700)
     cleanup = True
     try:
@@ -368,18 +398,41 @@ def interrupt(signum, frame):
     raise KeyboardInterrupt()
 
 
+def directories(home, current, other):
+    installed = (home / 'deployment-target').is_file()
+    if not other and not installed and (current / 'deployment-target').is_file():
+        return current, home
+    if not other:
+        prompt = '새 배포본' if installed else '기존 설치'
+        if not sys.stdin.isatty():
+            raise ValueError(prompt + ' 폴더를 지정하세요. ./scripts/upgrade.sh --help')
+        other = input(prompt + ' 폴더 경로: ').strip()
+        if not other:
+            raise ValueError('폴더를 지정하지 않아 취소했습니다.')
+    path = Path(other).expanduser().resolve(strict=True)
+    root, package = (home, path) if installed else (path, home)
+    if root == package or (package / 'deployment-target').exists():
+        raise ValueError('새 tar를 기존 설치 폴더와 별도의 빈 폴더에 풀고 새 스크립트를 실행하세요.')
+    return root, package
+
+
 if __name__ == '__main__':
     os.umask(0o077)
     signal.signal(signal.SIGTERM, interrupt)
+    parser = argparse.ArgumentParser(prog='./scripts/upgrade.sh', description='기존 WAS와 운영 스크립트를 새 버전으로 교체합니다.')
+    parser.add_argument('directory', nargs='?', help='새 배포본에서 실행하면 기존 설치 폴더, 기존 설치에서 실행하면 새 배포본 폴더')
+    parser.add_argument('--check', action='store_true', help='교체하지 않고 설치 상태와 새 배포본을 점검')
+    args = parser.parse_args()
     try:
-        root, package = (Path(p).resolve(strict=True) for p in sys.argv[1:])
+        root, package = directories(Path(__file__).resolve().parent.parent, Path.cwd(), args.directory)
         if not (root / '.vault/ready').is_file():
-            raise ValueError('기존 설치 디렉터리에서 실행하세요.')
+            raise ValueError(f'{root}에 .vault/ready가 없습니다. 기존 설치 폴더와 숨김 파일을 확인하세요.')
+        print(f'기존 설치: {root}\n새 배포본: {package}', flush=True)
         with (root / '.install.lock').open('a') as install, (root / '.vault/.lock').open('a') as vault:
             for lock in (install, vault):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            upgrade(root, package)
+            upgrade(root, package, args.check)
     except BlockingIOError:
         sys.exit('다른 설치 또는 설정 작업이 진행 중입니다.')
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, EOFError) as error:
         sys.exit(str(error))

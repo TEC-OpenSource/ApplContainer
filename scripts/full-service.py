@@ -99,6 +99,13 @@ def containers(project, engine):
     return current
 
 
+def check_version(current):
+    from upgrade import application, check_was_image, checksums
+    expected = application(ROOT, checksums(ROOT))
+    check_was_image(ROOT, expected, current.get('application'))
+    return expected[0]
+
+
 def installation(project, engine, root):
     return {'project': project, 'target': 'full' if engine else 'application',
             'database': (ROOT / 'deployment-engine').read_text().strip(), 'directory': str(root)}
@@ -142,10 +149,10 @@ def startup_project(project, engine, preflight=False):
     ready = VAULT / 'ready'
     if set(current) != set(groups):
         raise ValueError(f'설치에 필요한 컨테이너: {groups}, 확인된 컨테이너: {sorted(current)}. '
-                         '새 폴더에서 sh scripts/relocate.sh --check를 실행하세요.')
+                         '새 폴더에서 ./scripts/relocate.sh --check를 실행하세요.')
     if not ready.is_file() or ready.read_text().splitlines() != groups:
         raise ValueError(f'.vault/ready가 없거나 설치 구성과 다릅니다. 필요한 항목: {groups}. '
-                         '새 폴더에서 sh scripts/relocate.sh --check를 실행하세요.')
+                         '새 폴더에서 ./scripts/relocate.sh --check를 실행하세요.')
     # v1.5 installations predate the local record. Require the original Compose
     # working directory and the exact packaged images, not just a project name.
     images = {line.split()[0]: line.split()[1] for line in (ROOT / 'IMAGES.txt').read_text().splitlines()
@@ -213,7 +220,7 @@ def stop(project, engine, reset=False):
     stop_containers(current, engine)
     if reset:
         remove_containers(current, engine)
-        print(f'{project} 컨테이너 초기화 완료. DB와 설정은 유지했습니다. sh scripts/start.sh로 다시 기동하세요.')
+        print(f'{project} 컨테이너 초기화 완료. DB와 설정은 유지했습니다. ./scripts/start.sh로 다시 기동하세요.')
 
 
 def start_application(project):
@@ -225,7 +232,7 @@ def start_application(project):
         stop_containers(current, None)
     elif changed:
         if current['application']['State']['Running']:
-            raise ValueError('WAS 설정이 변경됐습니다. sh scripts/stop.sh 후 sh scripts/start.sh를 실행하세요.')
+            raise ValueError('WAS 설정이 변경됐습니다. ./scripts/stop.sh 후 ./scripts/start.sh를 실행하세요.')
         print('WAS 컨테이너를 다시 생성합니다. 변경 항목: ' + ', '.join(changed), flush=True)
     if moved or changed:
         remove_containers(current, None)
@@ -251,7 +258,7 @@ def start(project, engine):
             if moved:
                 stop_containers(current, engine)
             elif any(c['State']['Running'] for c in current.values()):
-                raise ValueError('컨테이너 구성이나 포트가 변경됐습니다. sh scripts/stop.sh 후 sh scripts/start.sh를 실행하세요.')
+                raise ValueError('컨테이너 구성이나 포트가 변경됐습니다. ./scripts/stop.sh 후 ./scripts/start.sh를 실행하세요.')
             # podman-compose 1.0.6 cannot reconcile partial projects on newer Podman.
             # Only remove stopped containers from this installation, never their volumes.
             print('컨테이너를 다시 생성합니다. 기존 DB 볼륨과 암호화 키는 유지합니다.', flush=True)
@@ -299,7 +306,8 @@ if __name__ == '__main__':
         with (ROOT / '.install.lock').open('a') as installation_lock:
             fcntl.flock(installation_lock, fcntl.LOCK_EX)
             if sys.argv[1] == 'check':
-                startup_project(sys.argv[2], engine, preflight=True)
+                current, _ = startup_project(sys.argv[2], engine, preflight=True)
+                print('기동할 WAS: ' + check_version(current), flush=True)
             elif sys.argv[1] in ('stop', 'reset') and engine:
                 stop(sys.argv[2], engine, reset=sys.argv[1] == 'reset')
             elif sys.argv[1] == 'start':
@@ -309,6 +317,7 @@ if __name__ == '__main__':
                         start(sys.argv[2], engine)
                     else:
                         start_application(sys.argv[2])
+                    check_version(containers(sys.argv[2], engine))
                     remember_installation(sys.argv[2], engine)
             else:
                 raise ValueError('설치 방식과 실행 명령을 확인하세요.')

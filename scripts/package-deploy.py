@@ -110,6 +110,8 @@ def copy_files(package):
         dst = package / name
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, dst)
+        if name.startswith('scripts/') and dst.suffix == '.sh':
+            dst.chmod(0o755)
     shutil.copyfile(ROOT / 'deploy/application/env.properties.example', package / 'env.properties.example')
     shutil.copytree(ROOT / 'src/main/resources/db/migration', package / 'db/migration')
     shutil.copytree(ROOT / 'example', package / 'example', ignore=shutil.ignore_patterns('.*'))

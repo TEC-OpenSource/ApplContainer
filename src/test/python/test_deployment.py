@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -34,10 +35,22 @@ class DeploymentTest(unittest.TestCase):
         (self.package / 'IMAGES.txt').write_text(''.join(
             f'{tag} sha256:123 linux/{arch}\n' for tag in tags.values()))
 
+    def installed_was(self):
+        tag = 'localhost/applcontainer:1.7.0-arm64'
+        image = 'a' * 64
+        manifest = self.package / 'IMAGES.txt'
+        manifest.write_text(f'{tag}  {image}  linux/arm64\n')
+        checksum = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        (self.package / 'SHA256SUMS').write_text(checksum + '  IMAGES.txt\n')
+        (self.package / 'compose.yaml').write_text(f'services:\n  application:\n    image: {tag}\n')
+        return dict(ImageName=tag, Image=image)
+
     def test_installation_layout(self):
         for arch in ('arm64', 'amd64'):
             self.package = self.base / arch
             self.prepare(arch)
+            for shell in (self.package / 'scripts').glob('*.sh'):
+                self.assertEqual(shell.stat().st_mode & 0o777, 0o755)
             directory = self.package / 'compose'
             self.assertFalse((self.package / 'profiles').exists())
             self.assertFalse((self.package / 'db-names.properties.example').exists())
@@ -438,6 +451,7 @@ class DeploymentTest(unittest.TestCase):
 
     def test_application_checks_existing_mounts_before_applying_credentials(self):
         self.prepare()
+        image = self.installed_was()
         for name, value in [('deployment-target', 'application'), ('deployment-engine', 'mysql'),
                             ('db.properties', '')]:
             (self.package / name).write_text(value)
@@ -456,7 +470,7 @@ class DeploymentTest(unittest.TestCase):
             mounts = [{'Destination': dest, 'Source': str(
                 (self.base / 'previous' if dest == changed else self.package) / path)}
                       for dest, path in paths.items()]
-            item = {'Config': {'Labels': {'com.docker.compose.service': 'application'}}, 'Mounts': mounts}
+            item = {'Config': {'Labels': {'com.docker.compose.service': 'application'}}, 'Mounts': mounts, **image}
             (self.package / 'inspect.json').write_text(json.dumps([item]))
             if changed is None:
                 subprocess.run([sys.executable, 'scripts/full-service.py', 'check', 'trial'], check=True, **options)
@@ -557,7 +571,7 @@ class DeploymentTest(unittest.TestCase):
             ('/run/appl-key.pem', '.keys/application/private.pem'),
             ('/run/appl-vault', '.vault/application'), ('/opt/appl-scripts', 'scripts')]]
         service = runpy.run_path(str(ROOT / 'scripts/full-service.py'))
-        item = dict(self.was_container(service['WAS_DEFAULTS']), Mounts=mounts)
+        item = dict(self.was_container(service['WAS_DEFAULTS']), Mounts=mounts, **self.installed_was())
         (self.package/'inspect.json').write_text(json.dumps([item]))
         for name, body in {
             'python3': f'if [ "$1" != scripts/credentials.py ]; then exec "{sys.executable}" "$@"; fi',
@@ -572,8 +586,15 @@ class DeploymentTest(unittest.TestCase):
                        env=dict(os.environ, PATH=str(self.base) + os.pathsep + os.environ['PATH'],
                                 COMPOSE_PROJECT_NAME='trial'))
         for expected in ('up --no-build -d', 'start'):
-            subprocess.run(['sh', 'scripts/start.sh'], check=True, timeout=5, **options)
+            subprocess.run(['./scripts/start.sh'], check=True, timeout=5, **options)
             self.assertEqual((self.package/'commands').read_text().strip(), '--env-file env.properties -p trial -f compose.yaml ' + expected)
+        (self.package / 'commands').unlink()
+        item['ImageName'] = 'localhost/applcontainer:1.6.0-arm64'
+        (self.package / 'inspect.json').write_text(json.dumps([item]))
+        result = subprocess.run(['./scripts/start.sh'], timeout=5, **options)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('1.6.0-arm64', result.stderr)
+        self.assertFalse((self.package / 'commands').exists())
 
     def test_compose_and_credentials_use_the_same_settings(self):
         import credentials

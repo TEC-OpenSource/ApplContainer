@@ -199,6 +199,9 @@ def validate(root, destination, service, credentials):
     for name in ('compose.yaml', 'IMAGES.txt', 'db.properties', 'scripts/start.sh', 'scripts/start-service.sh',
                  'scripts/compose.sh', 'scripts/WasDbProbe.java'):
         required(root, name)
+    # Earlier installations can be moved with a newer standalone relocate.py.
+    if 'check_version' in service:
+        print('이동 후에도 같은 WAS를 사용합니다: ' + service['check_version'](current), flush=True)
     env = required(root, credentials.env_path(root).name)
     updated = paths(root, old, destination, env)
     if engine:
@@ -240,7 +243,8 @@ def check_containers(root, current, project, old, engine):
                 or Path(labels['com.docker.compose.project.working_dir']).resolve() != old):
             raise ValueError(name + '의 Compose 프로젝트와 기존 설치 경로를 확인하세요.')
         if images.get(item['ImageName'], '').replace('sha256:', '') != item['Image'].replace('sha256:', ''):
-            raise ValueError(name + ' 이미지가 설치 기록과 다릅니다.')
+            raise ValueError(f'{name} 이미지({item["ImageName"]})가 IMAGES.txt와 다릅니다. '
+                             '기존 설치와 새 배포본을 섞지 말고 같은 버전으로 이동한 뒤 업그레이드하세요.')
         dependencies = [current[engine]['Id']] if engine in current and name == 'application' else []
         if item.get('Dependencies') and item['Dependencies'] != dependencies:
             raise ValueError('다른 컨테이너가 연결돼 있습니다.')
@@ -311,7 +315,7 @@ def relocate(source, destination, check):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='새 설치 경로에서 실행합니다.')
+    parser = argparse.ArgumentParser(prog='./scripts/relocate.sh', description='설치 경로를 변경합니다. WAS 버전은 유지됩니다.')
     parser.add_argument('--from', dest='source', type=Path, help='빈 현재 폴더로 가져올 기존 설치 경로')
     parser.add_argument('--check', action='store_true', help='기동하거나 설정을 변경하지 않고 점검')
     args = parser.parse_args()
@@ -320,6 +324,12 @@ if __name__ == '__main__':
     try:
         destination = Path.cwd().resolve()
         source = args.source.resolve(strict=True) if args.source else None
+        if not source and destination == Path(__file__).resolve().parent and destination.name == 'scripts':
+            destination = destination.parent
+        if not source and not (destination / 'deployment-target').is_file():
+            raise ValueError('이미 옮겼다면 .keys와 .vault가 있는 설치 폴더에서 실행하세요. '
+                             '기존 폴더가 남아 있다면 빈 새 폴더에서 --from 기존설치경로 를 사용하세요. '
+                             '버전 변경은 upgrade.sh에서 진행합니다.')
         if source == destination:
             raise ValueError('새 폴더에서 실행하세요. 이미 옮겼다면 --from을 생략하세요.')
         relocate(source, destination, args.check)

@@ -10,7 +10,7 @@ WAS 버전과 이미지 ID가 모두 같으면 WAS를 중지하지 않고 변경
    작업 중 다른 설치, 재기동, 초기화, DB 계정 변경을 실행하지 않습니다.
    설치 경로에 새 WAS 이미지 파일을 복사할 여유 공간과 Podman 이미지 저장 공간을 확보합니다.
 
-   v2.0에서 v2.1로 올릴 때는 2번의 새 배포본 스크립트를 사용합니다.
+   v1.7에서 v2.1.1로 바로 올릴 때도 2번의 새 배포본 스크립트를 사용합니다.
    v2.0 스크립트는 PostgreSQL 설치 SQL이 추가된 것을 감지하면 교체 전에 중단합니다.
    기존 DB에 최초 설치 SQL을 다시 실행하지 않습니다.
 
@@ -60,14 +60,30 @@ WAS 버전과 이미지 ID가 모두 같으면 WAS를 중지하지 않고 변경
 
      cd ../applcontainer
      cat deployment-target deployment-engine
-     sh ../new/applcontainer/scripts/upgrade.sh
+     ../new/applcontainer/scripts/upgrade.sh --check
+     ../new/applcontainer/scripts/upgrade.sh
+
+   업그레이드 완료 후에도 기존 폴더가 운영 경로입니다. 기존 스크립트에 실행 권한이 없으면
+   기존 폴더에서도 chmod u+x scripts/*.sh를 실행합니다. 폴더 이름은 scripts입니다.
+
+   v2.1.1부터 아래 방법으로도 교체할 수 있습니다. 위에서 이미 교체했다면 생략합니다.
+   새 배포본 폴더에서 ./scripts/upgrade.sh를 실행하면 기존 설치 폴더 경로를 묻습니다.
+   기존 설치 폴더 경로를 인자로 지정하면 입력을 생략합니다. --check는 교체 전 상태만 점검합니다.
+
+     cd /app/new/applcontainer
+     ./scripts/upgrade.sh --check /app/applcontainer
+     ./scripts/upgrade.sh /app/applcontainer
+
+   v2.1 이하의 upgrade.sh에는 --check와 경로 입력 기능이 없습니다.
+   해당 배포본은 기존 설치 폴더에서 chmod u+x ../new/applcontainer/scripts/*.sh를 실행하고
+   ../new/applcontainer/scripts/upgrade.sh만 실행합니다.
 
    v1.5와 v1.5.1에 포함된 기존 upgrade.sh는 WAS만 교체합니다. 처음에는 반드시 위와 같이
    운영 파일 자동 갱신 기능이 포함된 새 배포본의 upgrade.sh를 실행합니다.
    두 버전의 DB 설치 SQL이 같고 운영 파일 자동 갱신 기능이 이미 적용됐다면
    아래처럼 기존 설치 폴더에서 새 배포본 경로를 지정할 수도 있습니다.
 
-     sh scripts/upgrade.sh ../new/applcontainer
+     ./scripts/upgrade.sh ../new/applcontainer
 
    설치 경로의 .vault를 사용하는 WAS와 Compose 프로젝트를 찾습니다. COMPOSE_PROJECT_NAME을 별도로
    지정했다면 기존 설치와 일치해야 합니다. 두 설치 방식 모두 DB 계정이나 포트를 다시 입력하지 않습니다.
@@ -77,7 +93,7 @@ WAS 버전과 이미지 ID가 모두 같으면 WAS를 중지하지 않고 변경
    다르면 해당 파일 이름을 표시하고 교체 전에 중단합니다. 수정 내용을 별도로 보관하고 비교한 뒤
    기존 배포본의 원본 파일로 복원하고 다시 실행합니다. 별도로 추가한 스크립트는 그대로 둡니다.
    사용 중인 DB 종류의 마이그레이션 SQL이나 컨테이너 진입 스크립트가 달라지면 교체 전에 중단합니다.
-   v2.1은 PostgreSQL의 V15__drop_registration.sql이 원본 그대로 추가된 경우만 예외로 허용합니다.
+   v2.1부터 PostgreSQL의 V15__drop_registration.sql이 원본 그대로 추가된 경우만 예외로 허용합니다.
    DB 변경이 필요한 버전은 해당 버전의 별도 설치 안내를 따릅니다.
 
 3. 확인
@@ -112,3 +128,80 @@ WAS 버전과 이미지 ID가 모두 같으면 WAS를 중지하지 않고 변경
    호스트 전원 차단, 강제 종료, Podman 장애로 복구가 중단되면 .was-upgrade와 기존 컨테이너를 유지합니다.
    podman ps -a로 이전 컨테이너와 신규 컨테이너 상태를 확인합니다. 두 버전을 동시에 기동하지 않습니다.
    복구가 끝나기 전에는 reset.sh를 실행하거나 .keys, .vault, DB 볼륨, .was-upgrade를 삭제하지 않습니다.
+
+5. 이전 버전이 계속 기동될 때
+
+   설치 때와 같은 운영 계정으로 기존 설치 폴더에서 확인합니다. 전체 podman inspect 출력에
+   환경변수가 들어갈 수 있으므로 아래에 지정한 항목만 확인합니다.
+
+     pwd
+     cat deployment-target deployment-engine
+     grep '^localhost/applcontainer:' IMAGES.txt
+     grep 'image: localhost/applcontainer:' compose.yaml
+     podman ps -a --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}'
+
+   예를 들어 세 곳이 모두 1.7이면 기존 설치가 유지된 상태입니다. 새 tar를 풀거나 이미지를
+   load해도 기존 컨테이너의 이미지는 바뀌지 않습니다. stop.sh와 start.sh는 기존 버전을 재사용하고
+   relocate.sh는 설치 경로만 바꿉니다. 업그레이드가 중단되거나 자동 복구된 경우에도 1.7이 실행됩니다.
+
+   - 기존 설치 디렉터리에서 실행하세요
+     새 tar를 푼 폴더에서 실행한 경우 기존 설치 폴더로 이동해 새 스크립트를 실행합니다.
+   - DB 설치 SQL이 달라 WAS만 교체할 수 없습니다
+     v1.7에서 v2.1.1로 올릴 때 기존 upgrade.sh가 PostgreSQL V15를 거부합니다. 2번을 따릅니다.
+   - 이 설치 경로에 실행 중인 WAS가 필요합니다
+     WAS가 중지된 상태라면 먼저 기존 폴더에서 기동합니다. 폴더를 이미 옮겼다면
+     OPERATIONS.txt의 설치 폴더 이동 절차를 먼저 완료합니다.
+   - 설치 기록과 컨테이너의 이미지가 다름
+     여러 설치가 있다면 브라우저 접속 포트와 아래 명령의 마운트 경로를 대조합니다.
+     WAS이름은 podman ps -a에서 확인한 실제 이름으로 바꿉니다.
+
+       podman inspect --format '{{range .Mounts}}{{if eq .Destination "/run/appl-vault"}}{{.Source}}{{end}}{{end}}' WAS이름
+       podman inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' WAS이름
+
+     기존 폴더에 다른 버전을 덮어썼다면 IMAGES.txt와 SHA256SUMS를 손으로 수정하지 않습니다.
+     원래 설치 파일을 복구하거나 Application에 한해 6번을 따릅니다.
+
+6. Application만 새로 설치해 기존 외부 DB에 연결하기
+
+   기존 WAS를 중지하고 별도 경로와 새 프로젝트 이름으로 교체합니다. FULL에는 적용하지 않습니다.
+   새 버전의 tar를 빈 폴더에 풀고 체크섬을 확인합니다. 기존 폴더와 기존 컨테이너는 보존합니다.
+   외부 DB의 스키마, 업무 데이터, 사용자와 권한을 유지하므로 DBA 설치 SQL을 다시 실행하지 않습니다.
+
+   아래 예시는 기존 설치가 /app/applcontainer, 새 배포본이 /app/new/applcontainer입니다.
+   기존 설치에서 사용한 COMPOSE_PROJECT_NAME을 확인한 뒤 시작합니다.
+
+     old=/app/applcontainer
+     new=/app/new/applcontainer
+     cd "$old"
+     cat deployment-target deployment-engine
+     podman ps -a --format '{{.Names}} {{.Image}} {{.Ports}}'
+
+   첫 줄이 application이고 DB 종류가 기존과 같은지 확인합니다. 다른 서비스와 겹치지 않는
+   프로젝트 이름을 사용합니다. 기존 이름이 기본값이 아니면 아래 첫 명령의 이름을 바꿉니다.
+
+     export COMPOSE_PROJECT_NAME=applcontainer
+     chmod u+x scripts/*.sh
+     ./scripts/stop.sh
+     cd "$new"
+     chmod u+x scripts/*.sh
+     python3 scripts/select-install.py "$(cat "$old/deployment-engine")" application
+     cp -p "$old/env.properties" "$old/db.properties" .
+     cp -Rp "$old/.keys" "$old/.vault" .
+     cp -Rp "$old/db/tls/." db/tls/
+
+   .keys와 .vault는 같은 설치의 한 쌍이어야 합니다. @vault는 암호문 참조이므로 db.properties만
+   복사하면 접속할 수 없습니다. 외부 인증서 경로 DB_TLS_DIR을 지정했다면 접근 가능한지 확인합니다.
+   compose.yaml, IMAGES.txt, .install-state.json, scripts, archives는 기존 폴더에서 복사하지 않습니다.
+   키를 사용할 수 없으면 복사를 생략하고 새 db.properties에 기존 계정, 비밀번호와 실제 스키마·테이블
+   이름을 다시 입력합니다. 기존 인증서와 DB_USE_TRIGGERS 등 운영 옵션도 확인합니다.
+
+     export COMPOSE_PROJECT_NAME=applcontainer_new
+     ./scripts/start.sh
+     podman ps --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}'
+
+   기존 계정으로 로그인해 업무 데이터, 권한과 이력을 확인합니다. 기존 사용자 테이블이 있는데
+   최초 관리자 비밀번호를 묻는다면 중단하고 DB 및 사용자 테이블 이름부터 확인합니다.
+   새 터미널에서도 새 프로젝트 이름을 지정합니다. 실패하면 새 프로젝트에서 먼저 stop.sh를 실행하고
+   이전 경로와 이전 프로젝트 이름으로 돌아가 start.sh를 실행합니다. 두 WAS를 동시에 기동하지 않습니다.
+   이전 WAS가 필요 없어지면 이미지, 이름과 마운트를 대조하고 중지된 이전 WAS만 podman rm으로 제거합니다.
+   DB, 볼륨, 키와 설정을 일괄 삭제하거나 podman system prune을 실행할 필요가 없습니다.

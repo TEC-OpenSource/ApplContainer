@@ -50,7 +50,7 @@ def select(engine, role):
         tls.mkdir()
         tls.chmod(0o755)
     if role == 'full':
-        print(f'{engine} / FULL 준비 완료. sh scripts/start.sh를 실행하세요.')
+        print(f'{engine} / FULL 준비 완료. ./scripts/start.sh를 실행하세요.')
         if not (ROOT / '.vault/ready').exists():
             print('첫 기동 시 웹 포트, 내부 DB 포트와 메인 관리자 비밀번호를 입력합니다.')
     else:

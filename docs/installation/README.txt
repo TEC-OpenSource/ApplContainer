@@ -7,11 +7,15 @@ ApplContainer 설치 및 기본 운영
    빈 디렉터리에 tar와 .tar.sha256을 두고 실제 파일명으로 아래 명령을 실행합니다.
    두 번의 체크섬 검사가 모두 성공한 뒤 설정을 수정합니다.
 
-   archive=applcontainer-2.1.0-linux-amd64.tar
+   archive=applcontainer-2.1.1-linux-amd64.tar
    sha256sum -c "$archive.sha256"
    tar -xf "$archive"
    cd applcontainer
    sha256sum -c SHA256SUMS
+
+   아래 명령은 scripts 폴더가 보이는 위치에서 실행합니다. 실행 권한이 없으면 chmod u+x scripts/*.sh를 한 번 실행합니다.
+   기존 설치의 버전을 올릴 때는 여기서 멈추고 docs/operations/UPGRADE.txt를 따릅니다.
+   설치 폴더만 옮길 때는 docs/operations/OPERATIONS.txt의 설치 폴더 이동 절차를 따릅니다.
 
 2. 설치 방식 선택
 
@@ -26,7 +30,7 @@ ApplContainer 설치 및 기본 운영
      PostgreSQL    python3 scripts/select-install.py postgres full
      MySQL         python3 scripts/select-install.py mysql full
 
-     sh scripts/start.sh
+     ./scripts/start.sh
 
      처음 기동할 때 아래 순서로 입력합니다. 포트는 Enter를 누르면 대괄호 안의 값을 사용합니다.
 
@@ -80,7 +84,7 @@ ApplContainer 설치 및 기본 운영
        db.properties에 DB 접속 주소, 계정명과 비밀번호를 입력하고 실제 스키마·테이블 이름을 확인합니다.
        TLS를 사용하면 docs/database/DB-TLS.txt에 따라 CA 인증서를 등록합니다.
 
-          sh scripts/start.sh
+          ./scripts/start.sh
 
        사용자 테이블이 비어 있으면 웹 로그인에 사용할 메인 관리자 비밀번호를 두 번 입력합니다.
        기존 계정이 있으면 그대로 로그인합니다. 상세 절차는 docs/installation/EXTERNAL-DB.txt를 참고합니다.
@@ -99,27 +103,27 @@ ApplContainer 설치 및 기본 운영
    COMPOSE_PROJECT_NAME을 별도로 지정했다면 기동할 때와 같은 값을 사용합니다.
 
    종료
-     sh scripts/stop.sh
+     ./scripts/stop.sh
 
    FULL은 WAS와 DB를 함께 중지합니다. Application은 WAS만 중지합니다.
    컨테이너, DB 볼륨, 설정과 암호화 키는 유지됩니다. 평소 종료할 때는 reset.sh를 사용하지 않습니다.
 
    다시 기동
-     sh scripts/start.sh
+     ./scripts/start.sh
 
    설치 방식과 DB는 자동으로 확인합니다. 2단계의 설치 명령은 다시 실행하지 않습니다.
    웹 포트나 조회 한도를 변경할 때는 종료 후 env.properties를 수정하고 다시 기동합니다.
 
    설정 변경 없이 WAS만 재시작
-     sh scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" restart application
+     ./scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" restart application
 
 5. 상태와 로그 확인
 
    컨테이너 상태
-     sh scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" ps
+     ./scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" ps
 
    WAS 로그
-     sh scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" logs application
+     ./scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" logs application
 
    FULL에서 DB 로그를 확인하려면 application 대신 postgres 또는 mysql을 사용합니다.
    기동 오류는 docs/operations/TROUBLESHOOTING.txt를 확인합니다.
@@ -133,21 +137,21 @@ ApplContainer 설치 및 기본 운영
    이미 폴더 전체를 옮겼고 이전 경로가 없는 경우
 
      cd /app/applcontainer
-     sh scripts/relocate.sh --check
+     ./scripts/relocate.sh --check
 
    .keys와 .vault도 함께 옮겨야 합니다. .install-state.json이 없으면 기존 WAS 컨테이너에서
-   설치 정보를 찾습니다. 프로젝트 이름과 경로가 일치하면 sh scripts/relocate.sh를 실행합니다.
+   설치 정보를 찾습니다. 프로젝트 이름과 경로가 일치하면 ./scripts/relocate.sh를 실행합니다.
 
    기존 폴더가 남아 있는 경우
 
      mkdir -p /app/applcontainer
      cd /app/applcontainer
-     sh /home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer --check
+     /home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer --check
 
    /home/user/applcontainer는 기존 폴더, /app/applcontainer는 비어 있는 새 폴더입니다.
    점검 후 아래 명령으로 설치 파일을 복사합니다. 기존 폴더는 보존합니다.
 
-     sh /home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer
+     /home/user/applcontainer/scripts/relocate.sh --from /home/user/applcontainer
 
    적용 중에는 접속이 끊깁니다. FULL은 기존 DB 볼륨을 연결하고 Application은 WAS만 다시 만듭니다.
    기동이 끝나면 새 폴더에서만 운영합니다. 이동 오류는 docs/operations/TROUBLESHOOTING.txt 11번을 확인합니다.

@@ -23,6 +23,17 @@ export TESTCONTAINERS_RYUK_DISABLED=true
 
 Linux Rootless Podman은 사용자 소켓을 활성화한 뒤 `DOCKER_HOST=unix://${XDG_RUNTIME_DIR}/podman/podman.sock`으로 설정할 수 있습니다. 테스트는 실제 PostgreSQL과 MySQL 컨테이너를 사용합니다. 최초 실행 전에 두 DB 이미지가 필요합니다. [Testcontainers 런타임 문서](https://java.testcontainers.org/supported_docker_environment/)
 
+## v2.1.1 폐쇄망 배포본 검증
+
+2026-12-21에 macOS ARM64, Rootless Podman 6.1.4, podman-compose 1.0.6에서 확인했습니다. Temurin JDK 25와 PostgreSQL 18.7, MySQL 9.7.4.1을 사용한 Maven 테스트 148건과 Python 테스트 99건이 모두 통과했습니다.
+
+- AMD64와 ARM64 배포본의 SHA-256과 내부 파일 각 140개의 체크섬을 확인했습니다. 배포본마다 셸 스크립트 7개의 실행 권한과 WAS, PostgreSQL, MySQL 이미지의 태그, CPU, 이미지 ID와 레이어를 확인했습니다. 두 WAS의 JAR에서 파일 519개의 내용이 별도 빌드와 일치했습니다.
+- **Application** · v1.7과 외부 MySQL을 사용했습니다. 새 배포본에서 `./scripts/upgrade.sh --check`를 실행하고 기존 설치 경로를 입력했습니다. 교체 후 `relocate.sh --from`으로 빈 폴더에 설치 파일을 복사했습니다. 새 경로에서 `./scripts/stop.sh`와 `./scripts/start.sh`를 실행한 뒤 v2.1.1 기동을 확인했습니다.
+- **FULL** · v2.1과 PostgreSQL을 사용했습니다. 기존 설치 폴더에서 새 배포본의 `upgrade.sh --check`와 `upgrade.sh`를 실행했습니다. 업그레이드한 설치 폴더에서 전체 서비스를 중지하고 다시 기동했습니다.
+- 두 구성 모두 사전 점검 중 WAS와 DB를 유지했습니다. WAS 교체 전후 DB 컨테이너 ID와 기동 시각, 설정 파일, 개인 키와 암호문이 같았습니다. 다시 업그레이드하면 교체를 건너뛰었습니다. 교체와 재기동 후 기존 관리자로 로그인하고 테스트 행을 조회했습니다.
+
+2GB Podman Machine에서 빌드와 설치 검증을 동시에 실행했을 때 메모리 부족으로 임시 MySQL이 종료됐습니다. 빌드를 마친 뒤 두 설치 구성을 하나씩 검증했습니다. 설치와 운영 명령은 ARM64에서 확인했습니다. AMD64는 에뮬레이션으로 WAS 이미지의 Java 버전까지 확인했습니다. 네이티브 AMD64 서버와 Podman 4.4.1에서는 확인하지 않았습니다.
+
 ## v2.1.0 폐쇄망 배포본 검증
 
 2026-12-21에 macOS ARM64, Rootless Podman 6.1.4, podman-compose 1.0.6에서 확인했습니다. 별도 디렉터리에서 PostgreSQL 18.7과 MySQL 9.7.4.1로 Maven 테스트 148건을 실행했습니다. Python 테스트 97건도 모두 통과했습니다.

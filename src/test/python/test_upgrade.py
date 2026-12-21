@@ -76,12 +76,37 @@ class UpgradeTest(unittest.TestCase):
                         healthy=lambda _: True, podman=self.fail), patch('builtins.print'):
             upgrade['upgrade'](self.root, self.package)
             self.assertEqual((self.root / 'scripts/full-service.py').stat().st_mode & 0o777, 0o750)
+            for name in upgrade['HOST_TOOLS']:
+                if name.endswith('.sh'):
+                    self.assertTrue(os.access(self.root / name, os.X_OK))
             self.assertEqual((self.root / 'scripts/custom.sh').read_text(), 'custom')
             self.assertEqual((self.root / 'db.properties').read_text(), 'DB_PORT=3333')
             self.assertEqual(upgrade['checksums'](self.root), upgrade['checksums'](self.package))
             with patch('os.replace') as replace:
                 upgrade['upgrade'](self.root, self.package)
                 replace.assert_not_called()
+
+    def test_directory_selection_from_either_side_and_prompt(self):
+        (self.package / 'deployment-target').unlink()
+        resolve = upgrade['directories']
+        pair = self.root, self.package
+        self.assertEqual(resolve(self.package, self.root, None), pair)
+        self.assertEqual(resolve(self.package, self.package, str(self.root)), pair)
+        self.assertEqual(resolve(self.root, self.root, str(self.package)), pair)
+        with patch('sys.stdin.isatty', return_value=True), patch('builtins.input', return_value=str(self.package)):
+            self.assertEqual(resolve(self.root, self.root, None), pair)
+        with self.assertRaisesRegex(ValueError, '별도의 빈 폴더'):
+            resolve(self.root, self.root, str(self.root))
+
+    def test_preflight_and_mixed_installation_do_not_stop_was(self):
+        before = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        with patch.dict(upgrade['upgrade'].__globals__, active_was=lambda *_: self.app,
+                        healthy=lambda _: True, podman=self.fail):
+            upgrade['upgrade'](self.root, self.package, check=True)
+            self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
+            (self.root / 'compose.yaml').write_text((self.package / 'compose.yaml').read_text())
+            with self.assertRaisesRegex(ValueError, 'compose.yaml'):
+                upgrade['upgrade'](self.root, self.package)
 
     def test_scripts_only_failure_reverts_files(self):
         self.package_files(self.package, '1.3.0')

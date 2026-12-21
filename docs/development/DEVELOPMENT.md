@@ -44,7 +44,7 @@ PostgreSQL의 데이터 디렉터리는 명명된 볼륨 `database`에 저장합
 1. `env.properties`가 없는 디렉터리에서 다음 명령을 실행합니다. TLS를 사용하면 `db/tls/`에 [DB 서버의 CA 인증서](../database/DB-TLS.txt)를 등록합니다.
 
 ```sh
-podman build -f Containerfile -t localhost/applcontainer:2.1.0 .
+podman build -f Containerfile -t localhost/applcontainer:2.1.1 .
 cp deploy/application/env.properties.example env.properties
 mkdir -p db/tls db-site
 umask 077
@@ -56,10 +56,10 @@ cp db.properties.example db.properties
 **기존 DB에 연결**하려면 [접속 정보와 실제 이름](../installation/EXTERNAL-DB.txt)을 `db.properties`에 입력한 뒤 실행합니다. 사용자 테이블이 비어 있으면 메인 관리자 비밀번호를 두 번 입력합니다.
 
 ```sh
-sh scripts/start.sh external postgres
+./scripts/start.sh external postgres
 ```
 
-**빈 DB에 처음 설치**할 때는 접속 계정명과 스키마·테이블 이름을 입력한 뒤 `python3 scripts/configure-db.py postgres`로 설치 SQL을 만듭니다. [DBA 설치 절차](../installation/NATIVE-DB.txt)에 따라 SQL을 실행하고 발급받은 비밀번호를 입력합니다. 위의 기동 명령을 실행합니다. 중지할 때는 `sh scripts/stop.sh external postgres`를 사용합니다.
+**빈 DB에 처음 설치**할 때는 접속 계정명과 스키마·테이블 이름을 입력한 뒤 `python3 scripts/configure-db.py postgres`로 설치 SQL을 만듭니다. [DBA 설치 절차](../installation/NATIVE-DB.txt)에 따라 SQL을 실행하고 발급받은 비밀번호를 입력합니다. 위의 기동 명령을 실행합니다. 중지할 때는 `./scripts/stop.sh external postgres`를 사용합니다.
 
 소스에서 Flyway와 DBA 직접 설치를 비교할 때는 `SharedSchemaTest`를 실행합니다. PostgreSQL과 MySQL 각각에 대해 단일 스키마와 네 개로 분리한 구성을 검증합니다. 배포본은 FULL에서 Flyway를 사용합니다.
 
