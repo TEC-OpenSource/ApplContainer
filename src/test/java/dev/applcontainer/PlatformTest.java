@@ -533,7 +533,7 @@ class PlatformTest extends DatabaseContract {
     }
 
     @Test
-    void alterPreviewResetAndAtomicRollback() throws Exception {
+    void directAlterConfirmationAndAtomicRollback() throws Exception {
         var admin = new Browser("admin", "admin");
         long id = admin.create("CREATE TABLE alter_fixture (id int PRIMARY KEY, label text)");
         String path = "/admin/tables/" + id + "/alter", rows = "/tables/" + id + "/rows";
@@ -545,7 +545,9 @@ class PlatformTest extends DatabaseContract {
         String sql = "ALTER TABLE alter_fixture DROP COLUMN label";
         var preview = admin.api("POST", path + "/preview", Map.of("sql", sql), 200);
         assertEquals(1, preview.get("count").asInt());
-        assertTrue(preview.get("resets").asBoolean());
+        assertTrue(preview.get("requiresConfirmation").asBoolean());
+        assertEquals(1, preview.get("discardedValues").asLong());
+        admin.api("POST", path + "/preview", Map.of("sql", sql, "reset", true), 400);
         assertEquals(1, preview.at("/after/columns").size());
         String token = preview.get("token").asString();
         admin.api(
@@ -563,10 +565,11 @@ class PlatformTest extends DatabaseContract {
                     "kept",
                     admin.api("GET", rows, null, 200).at("/rows/0/values/label").asString());
             admin.api("POST", path, confirm, 200);
+            assertEquals("1", admin.api("GET", rows, null, 200).at("/rows/0/values/id").asString());
             try (var r =
                     s.executeQuery(
-                            "SELECT after_value::jsonb->>'count' FROM log_data.audit_log WHERE"
-                                    + " operation='TABLE_RESET' AND table_id=" + id)) {
+                            "SELECT after_value::jsonb->>'discardedValues' FROM log_data.audit_log WHERE"
+                                    + " operation='ALTER_TABLE' AND result='SUCCESS' AND table_id=" + id)) {
                 assertTrue(r.next());
                 assertEquals("1", r.getString(1));
             }
@@ -574,7 +577,7 @@ class PlatformTest extends DatabaseContract {
         admin.api("POST", rows, Map.of("version", 1, "values", Map.of("id", "2")), 409);
         for (String clause :
                 List.of(
-                        "ADD COLUMN s varchar(30)",
+                        "ADD COLUMN s varchar(30) DEFAULT 'ok'",
                         "RENAME COLUMN s TO t",
                         "ALTER COLUMN t TYPE varchar(40)",
                         "ALTER COLUMN t SET DEFAULT 'x'",

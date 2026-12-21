@@ -13,6 +13,7 @@ import org.testcontainers.utility.MountableFile;
 import java.nio.file.Path;
 import java.sql.*;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 
 @SpringBootTest(
@@ -22,7 +23,7 @@ import java.util.Map;
 @Testcontainers
 class MysqlPlatformTest extends DatabaseContract {
     static GenericContainer<?> server() {
-        return new GenericContainer<>("mysql:9.7.4.1")
+        return new GenericContainer<>(System.getProperty("appl.test.mysql", "mysql:9.7.4.1"))
                 .withExposedPorts(3306)
                 .withEnv("MYSQL_ROOT_PASSWORD", "test-root")
                 .withEnv("MYSQL_ROOT_HOST", "%")
@@ -143,7 +144,7 @@ class MysqlPlatformTest extends DatabaseContract {
     }
 
     @Test
-    void schemaPreviewSwapResetAndFailure() throws Exception {
+    void directAlterBlocksAccessUntilPermissionsAreRecovered() throws Exception {
         var admin = new Browser("admin", "admin");
         long id =
                 admin.create(
@@ -165,46 +166,55 @@ class MysqlPlatformTest extends DatabaseContract {
         assertEquals(
                 "0001", admin.api("GET", rows, null, 200).at("/rows/0/values/holder").asString());
         sql = "ALTER TABLE mysql_alter ALTER COLUMN holder TYPE INTEGER";
-        preview = admin.api("POST", base + "/alter/preview", Map.of("sql", sql), 200);
-        var apply =
-                Map.of(
-                        "sql",
-                        sql,
-                        "token",
-                        preview.get("token").asString(),
-                        "confirmation",
-                        "mysql_alter");
-        admin.api(
-                "POST",
-                base + "/alter",
-                Map.of("sql", sql, "token", preview.get("token").asString()),
-                400);
+        admin.api("POST", base + "/alter/preview", Map.of("sql", sql), 400);
+        admin.api("POST", base + "/alter/preview", Map.of("sql",
+                "ALTER TABLE mysql_alter ALTER COLUMN holder TYPE VARCHAR(3)"), 400);
         try (var c = DriverManager.getConnection(url(mysql), "root", "test-root");
                 var st = c.createStatement()) {
+            st.execute("INSERT INTO policy_data.attribute_mappings(table_id,attribute_key,column_name,active)"
+                    + " VALUES(" + id + ",'code','holder',true)");
+            sql = "ALTER TABLE mysql_alter RENAME COLUMN holder TO assigned";
+            preview = admin.api("POST", base + "/alter/preview", Map.of("sql", sql), 200);
+            var apply = Map.of("sql", sql, "token", preview.get("token").asString());
             st.execute("REVOKE INSERT ON log_data.audit_log FROM ddl_user");
             try {
                 admin.api("POST", base + "/alter", apply, 400);
             } finally {
                 st.execute("GRANT INSERT ON log_data.audit_log TO ddl_user");
             }
-        }
-        assertEquals(
-                "0001", admin.api("GET", rows, null, 200).at("/rows/0/values/holder").asString());
-        admin.api("POST", base + "/alter", apply, 200);
-        assertEquals(0, admin.api("GET", rows, null, 200).get("rows").size());
-        try (var c = DriverManager.getConnection(url(mysql), "root", "test-root");
-                var st = c.createStatement();
-                var r =
-                        st.executeQuery(
-                                "SELECT json_unquote(json_extract(after_value,'$.count')) FROM"
-                                        + " log_data.audit_log WHERE operation='TABLE_RESET' AND"
-                                        + " table_id="
-                                        + id)) {
-            assertTrue(r.next());
-            assertEquals(1, r.getInt(1));
-            try (var check = c.createStatement();
-                    var tables = check.executeQuery("SHOW TABLES FROM table_data LIKE 'appl_work_%'")) {
-                assertFalse(tables.next());
+            assertEquals("0001", admin.api("GET", rows, null, 200).at("/rows/0/values/holder").asString());
+            st.execute("REVOKE UPDATE ON policy_data.attribute_mappings FROM ddl_user");
+            try {
+                admin.api("POST", base + "/alter", apply, 400);
+                try (var r = st.executeQuery("SELECT assigned FROM table_data.mysql_alter")) {
+                    assertTrue(r.next());
+                    assertEquals("0001", r.getString(1));
+                }
+                admin.api("GET", rows, null, 403);
+                admin.api("POST", "/query", Map.of("sql", "SELECT * FROM mysql_alter"), 403);
+                admin.api("POST", "/admin/register", Map.of("name", "mysql_alter"), 409);
+            } finally {
+                st.execute("GRANT UPDATE ON policy_data.attribute_mappings TO ddl_user");
+            }
+            var pending = admin.api("GET", "/admin/history/recovery", null, 200);
+            assertEquals(1, pending.size());
+            assertEquals("assigned", pending.at("/0/actual/columns/1/name").asString());
+            var retry = "/admin/history/recovery/" + pending.at("/0/id").asString();
+            st.execute("ALTER TABLE table_data.mysql_alter ADD unexpected INT");
+            admin.api("POST", retry, Map.of(), 409);
+            admin.api("GET", rows, null, 403);
+            st.execute("ALTER TABLE table_data.mysql_alter DROP unexpected");
+            admin.api("POST", retry, Map.of(), 204);
+            admin.api("POST", retry, Map.of(), 409);
+            assertTrue(admin.api("GET", "/admin/history/recovery", null, 200).isEmpty());
+            assertEquals("0001", admin.api("GET", rows, null, 200).at("/rows/0/values/assigned").asString());
+            try (var r = st.executeQuery("SELECT active FROM policy_data.attribute_mappings WHERE table_id=" + id)) {
+                assertTrue(r.next());
+                assertFalse(r.getBoolean(1));
+            }
+            for (var result : List.of("PENDING", "RECOVERY_REQUIRED", "RECOVERED")) {
+                var events = admin.api("GET", "/admin/history?result=" + result + "&table=mysql_alter", null, 200);
+                assertFalse(events.get("events").isEmpty());
             }
         }
     }
@@ -250,15 +260,20 @@ class MysqlPlatformTest extends DatabaseContract {
                     "ALTER COLUMN category SET DEFAULT 'new'",
                     "ALTER COLUMN checked SET DEFAULT FALSE",
                     "ADD CONSTRAINT one_category UNIQUE(category)",
-                    "DROP CONSTRAINT one_category"
+                    "DROP CONSTRAINT one_category",
+                    "ALTER COLUMN category TYPE VARCHAR(16)",
+                    "ALTER COLUMN category DROP DEFAULT",
+                    "ALTER COLUMN category SET DEFAULT 'new'",
+                    "ADD COLUMN delivery DATE DEFAULT '2025-01-01'",
+                    "ADD COLUMN units DECIMAL(8,2) DEFAULT 12.34",
+                    "ADD COLUMN flag BOOLEAN DEFAULT TRUE",
+                    "ADD COLUMN description TEXT DEFAULT 'memo'",
+                    "ADD COLUMN start_at TIMESTAMP DEFAULT '2025-01-01 12:34:56'"
                 }) {
             String sql = "ALTER TABLE mysql_types " + clause;
             var preview = admin.api("POST", base + "/alter/preview", Map.of("sql", sql), 200);
-            admin.api(
-                    "POST",
-                    base + "/alter",
-                    Map.of("sql", sql, "token", preview.get("token").asString()),
-                    200);
+            admin.api("POST", base + "/alter",
+                    Map.of("sql", sql, "token", preview.get("token").asString()), 200);
             version++;
         }
         var last =
@@ -269,12 +284,15 @@ class MysqlPlatformTest extends DatabaseContract {
                         200);
         assertTrue(last.at("/values/id").asLong() > second.at("/values/id").asLong());
         assertEquals("new", last.at("/values/category").asString());
+        assertEquals("memo", last.at("/values/description").asString());
+        assertEquals("12.34", last.at("/values/units").asString());
+        assertTrue(last.at("/values/flag").asBoolean());
         assertEquals("false", last.at("/values/checked").asString());
         admin.api("PATCH", rows, patch(first, Map.of("label", "stale")), 409);
     }
 
     @Test
-    void failedCreateRevokesTableGrants() throws Exception {
+    void failedRegistrationRetainsUnregisteredTable() throws Exception {
         var admin = new Browser("admin", "admin");
         try (var c = DriverManager.getConnection(url(mysql), "root", "test-root");
                 var st = c.createStatement()) {
@@ -288,19 +306,9 @@ class MysqlPlatformTest extends DatabaseContract {
             } finally {
                 st.execute("GRANT INSERT ON log_data.audit_log TO ddl_user");
             }
-            for (var sql :
-                    new String[] {
-                        "SELECT count(*) FROM information_schema.tables WHERE"
-                                + " table_schema='table_data' AND table_name='failed_registration'",
-                        "SELECT count(*) FROM policy_data.table_registry WHERE"
-                                + " table_name='failed_registration'",
-                        "SELECT count(*) FROM information_schema.table_privileges WHERE"
-                                + " table_schema='table_data' AND table_name='failed_registration'"
-                    })
-                try (var r = st.executeQuery(sql)) {
-                    assertTrue(r.next());
-                    assertEquals(0, r.getInt(1), sql);
-                }
+            admin.api("POST", "/query", Map.of("sql", "SELECT * FROM failed_registration"), 403);
+            admin.api("POST", "/admin/register", Map.of("name", "failed_registration"), 200);
+            admin.api("POST", "/query", Map.of("sql", "SELECT * FROM failed_registration"), 200);
         }
     }
 

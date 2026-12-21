@@ -50,6 +50,7 @@ export async function request(path, method = 'GET', body) {
         error.status = response.status;
         error.requestId = payload?.requestId || response.headers.get('X-Request-ID');
         if (payload?.hint && (payload.code?.startsWith('DB_') || payload.code === 'IM_DATABASE')) {
+            if (payload.database && payload.vendorCode != null) error.message += ' (' + payload.database + ' ' + payload.vendorCode + ')';
             error.message += ' ' + payload.hint;
         }
         error.code = payload?.code;
@@ -123,4 +124,13 @@ export function searchOptionKey(event, open, close) {
         search.setAttribute('aria-activedescendant', options[next].id);
         options[next].scrollIntoView({block: 'nearest'});
     }
+}
+
+export function describeStructure(shape) {
+    if (!shape) return '구조를 조회할 수 없습니다.';
+    const columns = shape.columns.map(c => [c.name, c.nativeType, c.nullable ? '' : 'NOT NULL',
+        c.defaultHash ? '기본값 있음' : '', c.primary ? 'PK' : '', c.autoIncrement ? '자동 증가' : '',
+        c.generated ? '자동 생성' : ''].filter(Boolean).join(' '));
+    const keys = Object.entries(shape.uniqueKeys).map(([key, columns]) => key + ' (' + columns.join(', ') + ')');
+    return [...columns, ...keys].join('\n');
 }

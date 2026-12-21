@@ -3,6 +3,8 @@
 # 아래 주소와 이름은 가상 예시입니다. 설치된 DB에는 초기 설치 SQL을 다시 실행하지 않습니다.
 # 웹 관리자의 테이블 생성과 구조 변경을 차단하려는 경우에만 true로 설정합니다.
 DB_OBJECTS_BY_DBA=false
+# 업무 데이터와 권한을 WAS에서만 변경할 때 아래 주석을 해제합니다.
+# DB_USE_TRIGGERS=false
 
 # 접속 주소 및 스키마
 DB_HOST=mysql.orchard.invalid

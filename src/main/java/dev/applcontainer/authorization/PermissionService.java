@@ -131,7 +131,7 @@ public class PermissionService {
                                         .params(id, change.userId(), Records.keyPrefix(pk), key)
                                         .update();
                     } else {
-                        key = rows.locked(c, table, key).get(pk.name());
+                        key = rows.forGrant(c, table, key).get(pk.name());
                         if (!dialect.mysql()) {
                             ddl.statement(
                                             "SELECT {policies}.attach_row_grant_triggers(CAST(? AS"

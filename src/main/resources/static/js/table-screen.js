@@ -1,4 +1,4 @@
-import {action, byId, fillSelector, request, searchOptionKey, showEmpty, showError, showMessage, showNote} from './common.js';
+import {action, byId, describeStructure, fillSelector, request, searchOptionKey, showEmpty, showError, showMessage, showNote} from './common.js';
 import {renderColumnList} from './fields.js';
 import {createSqlEditor, readSql, sqlTableName} from './widgets.js';
 
@@ -163,7 +163,6 @@ async function selectAlterTable(name, version) {
 async function selectTable(name) {
     const version = ++generation;
     if (selected?.metadata.name !== name) {
-        byId('reset-data').checked = false;
     }
     closeUserOptions();
     readUser = null;
@@ -298,14 +297,17 @@ export async function start() {
         const version = generation;
         const editor = await alterEditor;
         if (version !== generation || activeTab !== 'alter') return;
-        const id = selected.id, body = {sql: readSql(editor, 'ALTER TABLE 문을 입력하세요.'), reset: byId('reset-data').checked};
+        const id = selected.id, body = {sql: readSql(editor, 'ALTER TABLE 문을 입력하세요.')};
         const preview=await request('/api/admin/tables/'+id+'/alter/preview','POST',body);
         if (version !== generation || activeTab !== 'alter') return;
         pending={id,body:{...body,token:preview.token}};
-        const structure=t=>t.columns.map(c=>c.name+' '+c.nativeType+'('+c.precision+','+c.scale+')'+(c.nullable?'':' NOT NULL')+(c.defaultValue?' DEFAULT '+c.defaultValue:'')+(c.primary?' PK':'')).join('\n')+'\nUNIQUE '+JSON.stringify(t.uniqueKeys);
-        byId('alter-details').textContent=[preview.table+' · '+preview.count+'행',preview.resets?'기존 행 전체 삭제':'데이터 유지',
-            '해제될 개별 행 권한 '+preview.removedRowGrants+'건', '변경 전',structure(preview.before),'변경 후',structure(preview.after),'비활성화할 권한 매핑',...preview.invalidated.map(m=>m.attribute+' → '+m.column)].join('\n');
-        byId('confirm-label').hidden=!preview.resets;
+        const loss = preview.requiresConfirmation
+            ? '컬럼 삭제 · NULL을 제외한 값 ' + preview.discardedValues + '건이 영구 삭제됩니다.' : '기존 행 유지';
+        byId('alter-details').textContent = [preview.table + ' · ' + preview.count + '행', loss,
+            '해제될 개별 행 권한 ' + preview.removedRowGrants + '건', '변경 전', describeStructure(preview.before),
+            '변경 후 (예상)', describeStructure(preview.after), '비활성화할 권한 매핑',
+            ...preview.invalidated.map(m => m.attribute + ' → ' + m.column)].join('\n');
+        byId('confirm-label').hidden = !preview.requiresConfirmation;
         byId('confirm-name').value='';
         byId('alter-dialog').showModal();
     });

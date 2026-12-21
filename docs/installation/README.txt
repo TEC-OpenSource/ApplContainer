@@ -1,4 +1,4 @@
-ApplContainer 최초 기동
+ApplContainer 설치 및 기본 운영
 
 1. 배포 파일 확인
 
@@ -7,7 +7,7 @@ ApplContainer 최초 기동
    빈 디렉터리에 tar와 .tar.sha256을 두고 실제 파일명으로 아래 명령을 실행합니다.
    두 번의 체크섬 검사가 모두 성공한 뒤 설정을 수정합니다.
 
-   archive=applcontainer-1.8.0-linux-amd64.tar
+   archive=applcontainer-2.0.0-linux-amd64.tar
    sha256sum -c "$archive.sha256"
    tar -xf "$archive"
    cd applcontainer
@@ -45,6 +45,7 @@ ApplContainer 최초 기동
 
      MySQL에서 DBA가 준비한 단일 스키마와 계정을 그대로 사용해 처음 설치하는 경우에는
      아래 A 대신 docs/installation/MYSQL-DBA-OBJECTS.txt를 따릅니다.
+     데이터 변경을 WAS에서만 처리한다면 해당 문서의 DB_USE_TRIGGERS=false 설정을 사용할 수 있습니다.
 
      Application은 WAS만 설치합니다. DB 서버가 이미 있어도 ApplContainer를 처음 설치한다면
      아래 A부터 진행합니다. 설치 방식을 선택하면 인증서 폴더 db/tls/가 생성됩니다.
@@ -88,3 +89,35 @@ ApplContainer 최초 기동
 
    http://서버주소:웹포트/login 에서 메인 관리자 계정으로 로그인합니다.
    예를 들어 웹 포트가 9090이면 http://서버주소:9090/login 으로 접속합니다.
+
+4. 종료 및 재기동
+
+   설치에 사용한 계정으로 이 README.txt가 있는 디렉터리에서 실행합니다.
+   COMPOSE_PROJECT_NAME을 별도로 지정했다면 기동할 때와 같은 값을 사용합니다.
+
+   종료
+     sh scripts/stop.sh
+
+   FULL은 WAS와 DB를 함께 중지합니다. Application은 WAS만 중지합니다.
+   컨테이너, DB 볼륨, 설정과 암호화 키는 유지됩니다. 평소 종료할 때는 reset.sh를 사용하지 않습니다.
+
+   다시 기동
+     sh scripts/start.sh
+
+   설치 방식과 DB는 자동으로 확인합니다. 2단계의 설치 명령은 다시 실행하지 않습니다.
+   웹 포트나 조회 한도를 변경할 때는 종료 후 env.properties를 수정하고 다시 기동합니다.
+
+   설정 변경 없이 WAS만 재시작
+     sh scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" restart application
+
+5. 상태와 로그 확인
+
+   컨테이너 상태
+     sh scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" ps
+
+   WAS 로그
+     sh scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" logs application
+
+   FULL에서 DB 로그를 확인하려면 application 대신 postgres 또는 mysql을 사용합니다.
+   기동 오류는 docs/operations/TROUBLESHOOTING.txt를 확인합니다.
+   업그레이드는 서비스를 실행한 상태에서 docs/operations/UPGRADE.txt를 따릅니다.

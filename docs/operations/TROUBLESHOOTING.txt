@@ -131,8 +131,32 @@ ApplContainer 오류 확인
    event=DATABASE에서 operation은 요청 작업, stage는 실패 단계입니다. exception과 source는
    예외 종류와 앱 코드 위치입니다. 예외 원문, SQL과 입력값을 기록하지 않습니다.
 
+   요청 ID를 모르면 최근 테이블 생성 실패 기록에서 vendorCode와 source를 확인합니다.
+
+     podman logs <WAS컨테이너명> 2>&1 | grep -F 'operation=CREATE_TABLE' | grep -F 'result=FAILURE' | tail -5
+
    - CREATE_TABLE에서 DB_TABLE_EXISTS이면 같은 이름의 테이블이 있습니다. 목록을 새로고침합니다.
    - METADATA는 컬럼·키 조회, ROW_TRIGGERS는 MySQL 행 변경 추적 트리거 생성 단계입니다.
+   - MySQL에서 스키마 전체 권한이 있어도 테이블 생성이나 구조 변경이 거부되면 오류 번호를 확인합니다.
+     v1.8에서는 트리거 생성 실패도 CREATE_TABLE, DB_PRIVILEGE로 표시될 수 있습니다.
+     이전 버전에서 source에 Mysql.rowTriggers 또는 Mysql.prepareWorkTable이 나오면 트리거를 준비하던 단계입니다.
+     vendorCode=1419이면 MySQL이 바이너리 로그 정책에 따라 함수나 트리거 생성을 거부한 경우입니다.
+     DBA가 WAS와 같은 MySQL 서버에서 다음 값을 조회합니다. SQL Query 화면에서는 실행할 수 없습니다.
+
+       SELECT @@GLOBAL.log_bin, @@GLOBAL.log_bin_trust_function_creators;
+
+     결과가 1, 0이면 스키마에 ALL PRIVILEGES가 있어도 트리거 생성이 제한될 수 있습니다.
+     WAS에 서버 관리자 권한을 추가하거나 서버 설정을 임의로 바꾸지 않습니다.
+     MySQL Application 단일 스키마에서 WAS만 데이터를 변경한다면 DB_USE_TRIGGERS=false를 사용할 수 있습니다.
+     적용 조건과 기존 설치 전환 절차는 docs/installation/MYSQL-DBA-OBJECTS.txt의 첫 항목을 확인합니다.
+     기존 계정으로 설치했고 appl_managed_id를 사용한다면 DBA가 업무 테이블과 트리거를 먼저 만든 뒤
+     Table Management에서 등록할 수 있습니다. docs/installation/MYSQL-DBA-OBJECTS.txt의 4번을 따릅니다.
+   - MySQL 1142는 거부된 작업을 확인합니다. CREATE_TABLE과 ROW_TRIGGERS는 DDL_USER의 CREATE와
+     TRIGGER 권한을 각각 확인합니다. TABLE_ACCESS_CRUD와 TABLE_ACCESS_QUERY는 CRUD_USER와
+     QUERY_USER가 생성한 테이블을 조회할 수 있는지 확인합니다.
+   - TABLE_IDENTITY에서 MySQL 1370이 발생하면 DDL_USER가 설치된 식별 함수를 실행할 수 있는지 확인합니다.
+   - MySQL에서 CREATE는 성공하고 등록만 실패하면 테이블은 DB에 남습니다. 같은 CREATE를 반복하지 않습니다.
+     접속 계정 권한과 필요한 트리거를 확인한 뒤 테이블 목록에서 새로고침하고 등록합니다.
    - TABLE_ACCESS에서 실패하면 CRUD·QUERY 계정의 업무 테이블 접근 권한과 DDL 계정 권한을 확인합니다.
      MySQL은 각 계정으로 새로 접속해 SHOW GRANTS와 SELECT CURRENT_ROLE()을 확인합니다.
      계정에 직접 부여한 권한이 있으면 ROLE이 NONE일 수 있습니다. WAS에는 GRANT OPTION이 필요 없습니다.
@@ -176,12 +200,27 @@ ApplContainer 오류 확인
 11. 설치 폴더 이동 후 이전 경로의 private.pem을 찾거나 자동 재생성이 중단되는 경우
 
    새 폴더에서 sh scripts/relocate.sh --check를 실행합니다. 기존 설치가 원래 경로에 남아 있다면
-   OPERATIONS.txt의 설치 폴더 이동 A 절차를 따릅니다. v1.7에서는 relocate.py 한 파일을 반입해
-   python3 /tmp/relocate.py --check로 점검할 수 있습니다.
+   OPERATIONS.txt의 설치 폴더 이동 A 절차를 따릅니다.
+
+   v1.8 배포본에서 ‘기존 설치 파일을 확인하세요’와 함께 .install-state.json이 표시되는 경우
+   수정된 relocate.py를 설치 폴더 밖에 반입합니다. 아래 명령은 이미 옮긴 설치 폴더에서 실행합니다.
+
+     python3 /tmp/relocate.py --check
+     python3 /tmp/relocate.py
+
+   점검 시 표시된 프로젝트 이름과 이전 경로가 실제 설치와 일치할 때만 두 번째 명령을 실행합니다.
+   후보가 여러 개면 기존 WAS 이름을 확인하고 아래 명령으로 프로젝트 이름을 조회합니다.
+
+     podman ps -a
+     podman inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' applcontainer_application_1
+
+   실제 컨테이너 이름으로 바꿔 실행합니다. 출력된 프로젝트 이름을 COMPOSE_PROJECT_NAME에
+   export한 뒤 다시 점검합니다. 기존 WAS가 삭제됐거나 프로젝트를 확인할 수 없다면 원래 설치
+   기록을 찾습니다. 기존 기록이 손상됐거나 다른 설치를 가리키는 경우 자동으로 덮어쓰지 않습니다.
 
    .vault/ready는 Application이면 application 한 줄, FULL이면 application 다음 줄에 postgres
    또는 mysql을 기록합니다. 파일이 없거나 비어 있다면 설치 기록과 암호문을 검증한 뒤 --check를
-   빼고 실행하면 복구합니다. 다른 DB가 적혀 있거나 .install-state.json, .keys, .vault의 원본을
+   빼고 실행하면 복구합니다. 다른 DB가 적혀 있거나 .keys, .vault의 원본을
    확인할 수 없으면 중단합니다. 파일을 임의로 만들거나 연결 계정을 새로 생성하지 않습니다.
 
    Podman은 컨테이너 생성 시점의 절대 경로를 기억합니다. restart만으로는 경로가 바뀌지 않습니다.
@@ -199,3 +238,30 @@ ApplContainer 오류 확인
    기존 폴더가 있는 복사본에서 서비스를 인수하려면 먼저 어느 설치를 사용할지 확인합니다.
    기존 설치를 종료하기로 결정했다면 기존 폴더에서 OPERATIONS.txt 1단계의 down을 실행하고
    올바른 설정과 키가 있는 새 폴더에서 기동합니다. 다른 설치의 컨테이너나 볼륨을 제거하지 않습니다.
+
+12. 구조 변경에 실패했거나 테이블이 목록에서 사라졌을 때
+
+   요청 ID로 History Management에서 실패한 단계와 DB 오류 번호를 확인합니다.
+   PostgreSQL은 구조 변경, 권한과 성공 이력을 함께 롤백합니다. 새로고침 후 기존 값과 구조를 확인합니다.
+
+   MySQL은 ALTER TABLE 성공 후 등록 정보나 권한 저장에서 실패할 수 있습니다.
+   미완료 테이블은 웹 조회, 편집, SQL 실행과 재등록을 차단합니다. 관리자도 동일합니다.
+
+   - ALTER_VALIDATION은 데이터, 키 또는 구조를 확인하는 단계입니다. 아직 ALTER를 실행하지 않았습니다.
+   - ALTER_PENDING은 등록 버전을 갱신하는 단계입니다. DDL_USER의 table_registry 권한을 확인합니다.
+   - ALTER_TABLE이면 DDL_USER의 ALTER, CREATE, INSERT 권한과 컬럼 제약을 확인합니다.
+   - ALTER_RECONCILE, ALTER_REGISTRY, ALTER_PERMISSIONS이면 실제 컬럼과 키, 등록 정보,
+     attribute_mappings 갱신과 row_edit_grants 삭제 권한을 확인합니다.
+   - AUDIT_INSERT이면 log_data에 해당하는 스키마의 감사 이력 등록 권한을 확인합니다.
+
+   History Management 위쪽에서 변경 전, 예상, 현재 구조를 비교합니다. 원인을 조치한 뒤
+   ‘구조 확인 및 복구’를 누릅니다. WAS 기동 시에도 같은 검사를 수행합니다.
+   구조와 행 수가 예상과 일치하면 등록과 권한 처리를 마칩니다. 변경 전 상태라면 기존 등록을 유지합니다.
+   어느 쪽과도 맞지 않으면 차단을 유지합니다. DBA와 구조와 행 수를 대조한 뒤 다시 확인합니다.
+   등록 버전이나 이력을 직접 바꾸지 않습니다. 복구는 이미 삭제된 컬럼의 값을 되살리지 않습니다.
+
+13. 브라우저에 Whitelabel Error Page가 표시될 때
+
+   존재하지 않는 주소는 전용 404 화면으로 연결됩니다. /api/ 요청은 JSON으로 응답합니다.
+   응답의 X-Request-ID와 화면의 요청 ID를 대조합니다. 애플리케이션에 직접 접속했을 때만 정상이라면
+   앞단 서버가 오류 응답을 교체하는지 확인합니다. 기존 이미지로 기동한 경우 실행 중인 WAS 버전도 확인합니다.

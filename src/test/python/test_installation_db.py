@@ -270,6 +270,12 @@ class ExistingDatabaseTest(unittest.TestCase):
         self.assertNotIn('orchard_app', clean)
         self.assertNotIn('orchard_owner', clean)
         self.assertEqual(credentials.native_values(clean, 'mysql', values), (values, clean))
+        was_config = clean.replace('# DB_USE_TRIGGERS=false', 'DB_USE_TRIGGERS=false')
+        switched, sanitized = credentials.native_values(was_config, 'mysql', values)
+        self.assertEqual(sanitized, was_config)
+        self.assertIn('appl.db.use-triggers=false\n', switched[credentials.NATIVE_SETTINGS])
+        for key in values.keys() - {credentials.NATIVE_SETTINGS}:
+            self.assertEqual(switched[key], values[key])
         for field in ('APP', 'QUERY'):
             self.assertEqual((values[field + '_USER'], values[field + '_PASSWORD']), ('orchard_app', 'one'))
         for field in ('CRUD', 'DDL'):
@@ -597,12 +603,42 @@ class InitialAdminTest(unittest.TestCase):
 
 
 class NativeInstallationTest(unittest.TestCase):
+    def test_was_managed_schema_has_no_stored_programs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'db.properties'
+            output = Path(tmp) / 'setup'
+            text = (ROOT / 'example/mysql-dba/db.properties.example').read_text().replace(
+                '# DB_USE_TRIGGERS=false', 'DB_USE_TRIGGERS=false')
+            path.write_text(text)
+            install['configure']('mysql', path, output, 'native', existing_accounts=True)
+            sql = '\n'.join(f.read_text() for f in output.glob('*.sql'))
+            self.assertNotRegex(sql, r'(?i)\b(GRANT|REVOKE|FUNCTION|PROCEDURE|TRIGGER|DEFINER|EXECUTE|DELIMITER)\b')
+            self.assertNotIn('appl_managed_id', sql)
+            self.assertNotIn('log_bin', sql)
+            self.assertEqual(sql.count('CREATE TABLE '), 15)
+            self.assertIn('DB_USE_TRIGGERS=false', (output / 'README.txt').read_text())
+            with self.assertRaisesRegex(ValueError, '--business-table'):
+                install['configure']('mysql', path, output, 'native', business_table='items', existing_accounts=True)
+            with self.assertRaisesRegex(ValueError, '--existing-accounts'):
+                install['configure']('mysql', path, output, 'native')
+            for engine, content in [
+                    ('postgres', text), ('mysql', text.replace('DB_SCHEMA=orchard_lab', 'DB_SCHEMA=')),
+                    ('mysql', text.replace('DB_OBJECTS_BY_DBA=false', 'DB_OBJECTS_BY_DBA=true')),
+                    ('mysql', text.replace('DB_USE_TRIGGERS=false', 'DB_USE_TRIGGERS=no'))]:
+                path.write_text(content)
+                with self.assertRaisesRegex(ValueError, 'DB_USE_TRIGGERS'):
+                    install['configure'](engine, path, output, 'native', existing_accounts=True)
+
     def test_existing_mysql_accounts_skip_grants_without_disabling_web_ddl(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'db.properties'
             output = Path(tmp) / 'setup'
             path.write_text((ROOT / 'example/mysql-dba/db.properties.example').read_text())
             install['configure']('mysql', path, output, 'native', existing_accounts=True)
+            checks = (output / '05-check.sql').read_text()
+            self.assertIn('SELECT @@GLOBAL.log_bin,', (output / 'README.txt').read_text())
+            self.assertIn('@@GLOBAL.log_bin_trust_function_creators', checks)
+            self.assertNotIn('SET GLOBAL', checks)
             self.assertEqual(sorted(f.name for f in output.iterdir()),
                              ['02-create.sql', '04-insert.sql', '05-check.sql', 'README.txt'])
             self.assertIn('Table Management', (output / 'README.txt').read_text())

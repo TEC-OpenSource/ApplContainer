@@ -50,7 +50,7 @@ class SharedSchemaTest {
     @ParameterizedTest(name = "Flyway={0}, single schema={1}")
     @CsvSource({"false,true", "true,true", "false,false", "true,false"})
     void mysql(boolean flyway, boolean single) throws Exception {
-        try (var db = new GenericContainer<>("mysql:9.7.4.1")
+        try (var db = new GenericContainer<>(System.getProperty("appl.test.mysql", "mysql:9.7.4.1"))
                 .withEnv("MYSQL_ROOT_PASSWORD", "test-root")
                 .withEnv("MYSQL_ROOT_HOST", "%")
                 .withExposedPorts(3306)

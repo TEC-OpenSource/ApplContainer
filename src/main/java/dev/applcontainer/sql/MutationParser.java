@@ -10,7 +10,11 @@ public class MutationParser extends Tokens {
     public record Mutation(String operation, String conditionColumn, String conditionValue, Map<String, String> values) {}
 
     public MutationParser(String sql) {
-        super(sql);
+        this(sql, false);
+    }
+
+    public MutationParser(String sql, boolean mysql) {
+        super(sql, mysql);
     }
 
     public Mutation parse(TableInfo target) {

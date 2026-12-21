@@ -244,7 +244,7 @@ public class DataService {
             var table = metadata.inspect(c, entry.name());
             if (!table.readOnlyReason().isEmpty()) throw Problem.invalid(table.readOnlyReason());
             EventContext.stage("SQL_VALIDATION");
-            var command = new MutationParser(input.sql()).parse(table);
+            var command = new MutationParser(input.sql(), crud.names().mysql()).parse(table);
             EventContext.stage(confirmation == null ? "MUTATION_PREVIEW" : "BULK_UPDATE");
             boolean insert = command.operation().equals("INSERT");
             boolean bulk = command.operation().equals("UPDATE")

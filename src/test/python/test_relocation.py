@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import runpy
@@ -62,6 +63,86 @@ class RelocationTest(unittest.TestCase):
 
     def validate(self):
         return relocate['validate'](self.root, self.root, self.service, self.creds)
+
+    def without_state(self):
+        self.state.unlink()
+        self.item.update(Id='was', State={'Running': False})
+        self.item['Config']['Env'] = ['DB_URL=jdbc:mysql://mysql:3306/']
+        self.service.update(podman=Mock(return_value='custom'), changed_settings=Mock(return_value=[]),
+                            installation=Mock(return_value=dict(project='custom', target='full',
+                                                               database='mysql', directory=str(self.old))),
+                            stop_containers=Mock(), remove_containers=Mock())
+
+    def test_no_state_check_is_read_only_and_apply_saves_identity_before_removal(self):
+        self.without_state()
+        for tool in ('credentials.py', 'full-service.py'):
+            (self.root / 'scripts' / tool).touch()
+        def before_remove(*args):
+            self.assertEqual(json.loads(self.state.read_text()), self.service['installation'].return_value)
+            self.assertEqual(self.ready.read_text(), 'application\nmysql\n')
+        self.service['remove_containers'].side_effect = before_remove
+        action = relocate['relocate']
+        start = Mock()
+        with patch.dict(sys.modules, credentials=self.creds), patch('runpy.run_path', return_value=self.service), \
+                patch.dict(action.__globals__, start=start), patch.object(sys, 'path', sys.path.copy()):
+            action(None, self.root, True)
+            self.assertFalse(self.state.exists())
+            self.assertFalse(self.ready.exists())
+            self.service['stop_containers'].assert_not_called()
+            start.assert_not_called()
+            action(None, self.root, False)
+            self.service['remove_containers'].assert_called_once()
+            start.assert_called_once_with(self.root, 'custom')
+
+    def test_running_was_requires_matching_vault(self):
+        self.without_state()
+        self.item['State']['Running'] = True
+        self.service['podman'].side_effect = ['custom', 'wrong', 'custom',
+                                              hashlib.sha256(b'unchanged').hexdigest() + '  /run/appl-vault/secrets.cms']
+        with self.assertRaisesRegex(ValueError, '암호문'):
+            self.validate()
+        self.assertEqual(self.validate()[:2], ('custom', self.old))
+        self.assertFalse(self.state.exists())
+
+    def test_multiple_candidates_require_explicit_project(self):
+        self.without_state()
+        self.service['podman'].return_value = 'custom\nsecond'
+        def inspect(project, engine):
+            item = dict(self.item, Config=dict(self.item['Config'], Labels={
+                'com.docker.compose.project': project, 'com.docker.compose.project.working_dir': str(self.old)}))
+            return {'application': item}, self.old
+        self.service['inspect_project'].side_effect = inspect
+        with self.assertRaisesRegex(ValueError, '여러 개'):
+            self.validate()
+        with patch.dict(os.environ, COMPOSE_PROJECT_NAME='second'):
+            self.assertEqual(self.validate()[0], 'second')
+        self.assertFalse(self.state.exists())
+
+    def test_no_candidate_or_mismatched_installation_cannot_recover(self):
+        self.without_state()
+        for key, value in [('podman', ''), ('changed_settings', ['APP_PORT']),
+                           ('inspect_project', ({}, self.root))]:
+            with self.subTest(key=key), patch.dict(self.service, {key: Mock(return_value=value)}):
+                with self.assertRaisesRegex(ValueError, 'WAS를 찾지'):
+                    self.validate()
+        with patch.dict(self.item, Image='456'):
+            with self.assertRaisesRegex(ValueError, 'WAS를 찾지'):
+                self.validate()
+        self.service['check_volume'].side_effect = ValueError('different volume')
+        with self.assertRaisesRegex(ValueError, 'WAS를 찾지'):
+            self.validate()
+        self.assertFalse(self.state.exists())
+        self.creds.read_vault.assert_not_called()
+
+    def test_invalid_or_linked_record_is_never_replaced(self):
+        self.state.write_text('broken')
+        with self.assertRaisesRegex(ValueError, 'install-state'):
+            self.validate()
+        self.state.unlink()
+        self.state.symlink_to(self.root / 'missing')
+        with self.assertRaisesRegex(ValueError, 'install-state'):
+            self.validate()
+        self.service['inspect_project'].assert_not_called()
 
     def test_missing_ready_and_partial_full_do_not_change_files_during_check(self):
         (self.ready.parent / 'reaady').write_text('application\nmysql\n')

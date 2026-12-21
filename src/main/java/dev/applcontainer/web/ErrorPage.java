@@ -3,15 +3,24 @@ package dev.applcontainer.web;
 import jakarta.servlet.RequestDispatcher;
 import jakarta.servlet.http.HttpServletRequest;
 
-import org.springframework.boot.webmvc.autoconfigure.error.ErrorViewResolver;
+import org.springframework.boot.webmvc.error.ErrorController;
+import org.springframework.web.bind.annotation.RequestMapping;
+import jakarta.servlet.http.HttpServletResponse;
+import tools.jackson.databind.ObjectMapper;
 import org.springframework.http.HttpStatus;
-import org.springframework.stereotype.Component;
+import org.springframework.stereotype.Controller;
 import org.springframework.web.servlet.ModelAndView;
 
 import java.util.Map;
 
-@Component
-public class ErrorPage implements ErrorViewResolver {
+@Controller
+public class ErrorPage implements ErrorController {
+    private final ObjectMapper json;
+
+    public ErrorPage(ObjectMapper json) {
+        this.json = json;
+    }
+
     private record Message(String title, String description) {}
 
     private Message message(HttpStatus status, boolean missing) {
@@ -34,10 +43,24 @@ public class ErrorPage implements ErrorViewResolver {
         };
     }
 
-    @Override
-    public ModelAndView resolveErrorView(HttpServletRequest request, HttpStatus status, Map<String, Object> model) {
+    @RequestMapping("/error")
+    public ModelAndView error(HttpServletRequest request, HttpServletResponse response) throws java.io.IOException {
+        Object code = request.getAttribute(RequestDispatcher.ERROR_STATUS_CODE);
+        var status = code instanceof Integer value ? HttpStatus.resolve(value) : null;
+        if (status == null) status = HttpStatus.INTERNAL_SERVER_ERROR;
+        response.setStatus(status.value());
+        String path = String.valueOf(request.getAttribute(RequestDispatcher.ERROR_REQUEST_URI));
+        String accept = request.getHeader("Accept");
         boolean missing = Boolean.TRUE.equals(request.getAttribute("appl.missingInitialData"));
         var message = message(status, missing);
+        if (path.equals(request.getContextPath() + "/api") || path.startsWith(request.getContextPath() + "/api/")
+                || accept != null && accept.contains("application/json") && !accept.contains("text/html")) {
+            response.setContentType("application/json");
+            json.writeValue(response.getOutputStream(), Map.of("status", status.value(),
+                    "message", message.title(), "requestId",
+                    java.util.Objects.toString(request.getAttribute("appl.requestId"), "")));
+            return null;
+        }
         boolean login = missing || status == HttpStatus.UNAUTHORIZED || (request.getContextPath() + "/login")
                 .equals(request.getAttribute(RequestDispatcher.ERROR_REQUEST_URI));
         return new ModelAndView("error-page")

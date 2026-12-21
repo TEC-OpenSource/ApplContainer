@@ -1,4 +1,4 @@
-import {action, byId, request, requestReference, searchOptionKey, showError, showMessage} from './common.js';
+import {action, describeStructure, byId, request, requestReference, searchOptionKey, showError, showMessage} from './common.js';
 
 const operations = {
     EAI_SETTINGS: 'EAI 로그인 설정', IM_SETTINGS: 'IM 동기화 설정', IM_SYNC: 'IM 동기화',
@@ -7,7 +7,7 @@ const operations = {
     UNDO_BULK_UPDATE: '일괄 수정 되돌리기 결과', UNDO_BULK_UPDATE_ROW: '일괄 수정 되돌린 행',
     BULK_UPDATE: '일괄 수정 결과', BULK_UPDATE_ROW: '일괄 수정한 행',
     EXCEL_IMPORT: 'Excel 등록', CSV_IMPORT: 'CSV 등록', CREATE_TABLE: '테이블 생성',
-    REGISTER: '테이블 등록', ALTER_PREVIEW: '테이블 구조 변경 미리보기', ALTER_TABLE: '테이블 구조 변경', TABLE_RESET: '테이블 데이터 초기화',
+    REGISTER: '테이블 등록', ALTER_RECOVERY: '테이블 구조 복구', ALTER_PREVIEW: '테이블 구조 변경 미리보기', ALTER_TABLE: '테이블 구조 변경', TABLE_RESET: '테이블 데이터 초기화',
     GRANT: '조회 권한 부여', REVOKE: '조회 권한 해제', READ_POLICY: '공개 조회 설정',
     EDIT_POLICY: '수정 권한 방식 변경', GRANT_ROW_EDIT: '행 권한 부여', REVOKE_ROW_EDIT: '행 권한 해제',
     SET_MAPPING: '속성 매핑 설정', REMOVE_MAPPING: '속성 매핑 삭제', USER_UPDATE: '사용자 정보 변경',
@@ -16,11 +16,16 @@ const operations = {
 };
 const stages = {
     ROW_LOCK: '행 잠금 획득', SQL_VALIDATION: 'SQL 문법 검사', METADATA: '테이블 구조 조회', TABLE_ACCESS: 'DB 계정 권한 확인',
+    TABLE_ACCESS_CRUD: 'CRUD 계정 조회 확인', TABLE_ACCESS_QUERY: 'QUERY 계정 조회 확인',
+    TABLE_IDENTITY: '테이블 식별 정보 조회', ALTER_VALIDATION: '구조 변경 조건 확인',
+    ALTER_PENDING: '구조 변경 시작', ALTER_TABLE: '구조 변경 실행', ALTER_RECONCILE: '구조 변경 결과 대조',
+    ALTER_PERMISSIONS: '구조 변경 후 권한 갱신', ALTER_REGISTRY: '구조 버전 갱신',
     REGISTRATION_LOCK: '등록 잠금 획득', REFERENCE_CHECK: '참조 관계 확인', ROW_TRIGGERS: '행 변경 추적 트리거 생성',
     GRANT: 'DB 권한 부여', REGISTRY_INSERT: '관리 대상 등록', AUDIT_INSERT: '감사 이력 저장',
     REGISTRATION_COMMIT: '등록 트랜잭션 확정', IM_CONNECT: '인사 DB 연결', IM_QUERY: '인사 DB 조회'
 };
-const results = {SUCCESS: '성공', FAILURE: '실패'};
+const results = {SUCCESS: '성공', FAILURE: '실패', PENDING: '변경 시작',
+    RECOVERY_REQUIRED: '복구 필요', RECOVERED: '복구 완료'};
 const time = new Intl.DateTimeFormat('ko-KR', {dateStyle: 'short', timeStyle: 'medium'});
 const endpoint = '/api/admin/history';
 const form = byId('history-filters');
@@ -93,8 +98,43 @@ function showTables() {
     tableInput.setAttribute('aria-expanded', 'true');
 }
 
+async function loadRecovery() {
+    const section = byId('history-recovery');
+    const items = await request(endpoint + '/recovery');
+    section.replaceChildren();
+    section.hidden = !items.length;
+    for (const item of items) {
+        const title = document.createElement('h2');
+        title.textContent = item.table + ' · 구조 변경 확인 필요';
+        const info = document.createElement('p');
+        info.textContent = '확인이 끝날 때까지 이 테이블은 사용할 수 없습니다. 복구는 실제 구조에 맞춰 등록 정보와 권한을 정리합니다. 삭제한 값은 복원되지 않습니다.';
+        const details = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = '변경 전 · 예상 · 현재 구조 비교';
+        const comparison = document.createElement('pre');
+        comparison.textContent = ['변경 전 · ' + item.count + '행', describeStructure(item.before),
+            '예상', describeStructure(item.expected), '현재', describeStructure(item.actual)].join('\n');
+        details.append(summary, comparison);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = '구조 확인 및 복구';
+        button.onclick = async () => {
+            button.disabled = true;
+            try {
+                await request(endpoint + '/recovery/' + encodeURIComponent(item.id), 'POST');
+                await refresh();
+                showMessage(item.table + ' 등록 정보와 권한을 확인했습니다.');
+            } catch (error) {
+                showError(error);
+                button.disabled = false;
+            }
+        };
+        section.append(title, info, details, button);
+    }
+}
+
 async function refresh() {
-    await Promise.all([loadPage([null]), request(endpoint + '/tables').then(names => {
+    await Promise.all([loadRecovery(), loadPage([null]), request(endpoint + '/tables').then(names => {
         tableNames = names;
         if (!tableOptions.hidden) showTables();
     })]);
@@ -107,6 +147,7 @@ function resetForm() {
 }
 
 function actorName(event) {
+    if (event.actorId === '0' && event.operation.startsWith('ALTER_')) return 'WAS 자동 복구';
     return event.actorId === '0' && event.operation.startsWith('IM_') ? 'IM 자동 동기화' : event.username ?? '#' + event.actorId;
 }
 

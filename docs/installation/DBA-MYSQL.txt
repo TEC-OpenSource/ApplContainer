@@ -1,7 +1,8 @@
 ApplContainer | MySQL 최초 설치 (DBA)
 
-기존 단일 스키마와 계정으로 처음 설치할 때는
-MYSQL-DBA-OBJECTS.txt를 따릅니다. 그 구성에는 01-accounts.sql과 03-grant.sql이 없습니다.
+기존 단일 스키마와 계정으로 처음 설치할 때는 MYSQL-DBA-OBJECTS.txt를 따릅니다.
+해당 구성은 01-accounts.sql과 03-grant.sql을 생략합니다. WAS에서만 데이터를 변경한다면
+DB_USE_TRIGGERS=false로 관리 함수와 트리거 없이 설치할 수 있습니다.
 
 Application 설치 시 DBA는 WAS 접속 계정과 시스템 테이블을 준비합니다.
 DB 서버가 있어도 ApplContainer를 처음 설치한다면 1단계부터 진행합니다.
@@ -71,7 +72,7 @@ DB 서버가 있어도 ApplContainer를 처음 설치한다면 1단계부터 진
      app_role      SELECT, INSERT, UPDATE, DELETE
      crud_role     SELECT, INSERT, UPDATE, DELETE, EXECUTE
      query_role    SELECT, EXECUTE
-     ddl_role      SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, TRIGGER, LOCK TABLES, EXECUTE
+     ddl_role      SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, TRIGGER, EXECUTE
 
    ROLE 이름은 서버 전체에서 사용합니다. 다른 시스템의 ROLE을 재사용하지 않습니다.
    사내 ROLE이 있으면 03에서 CREATE ROLE을 제외하고 GRANT와 SET DEFAULT ROLE의 이름을 맞춥니다.
@@ -82,8 +83,8 @@ DB 서버가 있어도 ApplContainer를 처음 설치한다면 1단계부터 진
      SHOW GRANTS;
 
    스키마 권한은 시스템 테이블과 앞으로 추가할 객체에도 적용됩니다. DB에 직접 접속하면 조회 계정으로
-   사용자 정보와 감사 이력을 읽을 수 있고, 쓰기 계정으로 변경할 수 있습니다. DDL 계정의 DROP은 DB 자체에도
-   적용됩니다. EXECUTE가 있는 계정은 같은 스키마의 다른 루틴도 호출할 수 있습니다. 설치 전에 루틴과
+   사용자 정보와 감사 이력을 읽을 수 있고, 쓰기 계정으로 변경할 수 있습니다. 구조 변경은 ALTER TABLE로 실행합니다.
+   EXECUTE가 있는 계정은 같은 스키마의 다른 루틴도 호출할 수 있습니다. 설치 전에 루틴과
    DEFINER를 검토하고 접속 경로를 WAS로 제한합니다. DB 수준의 격리가 필요하면 분리 구성을 사용합니다.
 
    DB 이름에 밑줄이 있으면 설치 중 install_business_grants가 partial_revokes 설정에 맞춰 권한 범위를

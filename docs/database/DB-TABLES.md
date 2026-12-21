@@ -41,7 +41,7 @@ PostgreSQL과 MySQL 모두 업무 테이블은 `table_data`에, 등록 정보와
 
 PK `id` · UK `username`, `external_id` 각각
 
-사용자 역할은 ADMIN 또는 USER입니다. 메인 관리자는 활성 ADMIN이어야 합니다. PostgreSQL은 부분 고유 인덱스 `main_admin_unique`, MySQL은 `main_guard`의 고유 키로 메인 관리자를 최대 한 명만 허용합니다. 트리거에서 메인 관리자 삭제와 보호 해제를 차단합니다.
+사용자 역할은 ADMIN 또는 USER입니다. 메인 관리자는 활성 ADMIN이어야 합니다. PostgreSQL은 부분 고유 인덱스 `main_admin_unique`, MySQL은 `main_guard`의 고유 키로 메인 관리자를 최대 한 명만 허용합니다. 트리거를 사용하면 DB에서도 메인 관리자 삭제와 보호 해제를 차단합니다. 트리거가 없는 설치에서는 사용자 정보와 권한도 WAS에서만 변경합니다.
 
 | 순서 | 컬럼 | PostgreSQL | MySQL | NULL | 기본값 | 설명 |
 |---|---|---|---|---|---|---|
@@ -130,9 +130,9 @@ PostgreSQL의 schema_name은 설치한 업무 스키마명과 같아야 합니�
 | 1 / 1 | `id` | `BIGINT` | `BIGINT` | N | 자동 증가 | 관리 테이블 ID |
 | 2 / — | `schema_name` | `TEXT` | — | N | — | 업무 테이블이 속한 스키마 |
 | 3 / 2 | `table_name` | `TEXT` | `VARCHAR(64)` | N | — | 업무 테이블의 실제 이름 |
-| 4 / 3 | `relation_id` | `BIGINT` | `BIGINT` | N | — | PostgreSQL OID 또는 MySQL InnoDB 테이블 ID |
+| 4 / 3 | `relation_id` | `BIGINT` | `BIGINT` | N | — | PostgreSQL OID 또는 MySQL 설치 방식별 식별값(물리 ID, 트리거 식별값, WAS 계산값) |
 | 5 / 5 | `public_read` | `BOOLEAN` | `TINYINT(1)` | N | false | 모든 활성 사용자의 조회 허용 여부 |
-| 6 / 4 | `metadata_version` | `BIGINT` | `BIGINT` | N | 1 | 오래된 구조로 작성한 변경 요청을 구분하는 버전 |
+| 6 / 4 | `metadata_version` | `BIGINT` | `BIGINT` | N | 1 | 구조 버전. MySQL은 구조 변경이 끝날 때까지 기존 버전의 음수로 표시 |
 | 7 / 6 | `edit_mode` | `TEXT` | `VARCHAR(10)` | N | ATTRIBUTE | ATTRIBUTE는 속성 매핑, ROW는 특정 행 지정 |
 
 ### table_permissions
@@ -165,7 +165,7 @@ PK `(table_id, attribute_key, column_name)` · FK `table_id → table_registry.i
 
 PK `(table_id, user_id, key_type, key_value)` · FK `table_id → table_registry.id`, `user_id → users.id`
 
-사용자에게 테이블 조회 권한도 있어야 합니다. 기본 키가 바뀌거나 행이 삭제되면 트리거에서 기존 지정을 해제합니다.
+사용자에게 테이블 조회 권한도 있어야 합니다. 기본 키를 변경하거나 행을 삭제하면 기존 지정을 해제합니다. 트리거를 끈 설치에서는 WAS가 처리합니다.
 
 | 순서 | 컬럼 | PostgreSQL | MySQL | NULL | 기본값 | 설명 |
 |---|---|---|---|---|---|---|
@@ -228,7 +228,7 @@ PostgreSQL 인덱스에는 operation_id가 있는 행만 포함됩니다. 사용
 | 6 / 7 | `before_value` | `TEXT` | `LONGTEXT` | Y | — | 변경 전 값 또는 요약 |
 | 7 / 8 | `after_value` | `TEXT` | `LONGTEXT` | Y | — | 성공 시 변경 후 값 또는 요약. 실패 시 원인·확인 방법과 DB 오류 코드 등을 담은 JSON |
 | 8 / 10 | `occurred_at` | `TIMESTAMPTZ` | `DATETIME(6)` | N | 현재 시각 | 이력 기록 시각 |
-| 9 / 9 | `result` | `TEXT` | `VARCHAR(16)` | N | SUCCESS | 실행 결과 |
+| 9 / 9 | `result` | `TEXT` | `VARCHAR(16)` | N | SUCCESS | 실행 결과. MySQL 구조 변경에는 PENDING, RECOVERY_NEEDED(화면의 복구 필요), RECOVERED도 사용 |
 | 11 / 11 | `request_id` | `UUID` | `CHAR(36)` | Y | — | 요청 UUID |
 | 12 / 12 | `actor_role` | `TEXT` | `VARCHAR(10)` | Y | — | 실행 당시 사용자 Role |
 | 13 / 13 | `operation_id` | `UUID` | `CHAR(36)` | Y | — | 같은 작업의 개별 이력과 되돌리기를 연결하는 UUID |

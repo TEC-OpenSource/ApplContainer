@@ -13,19 +13,27 @@ public class Tokens {
             Pattern.compile(
                     "\\s+|\"(?:\"\"|[^\"])*+\"|'(?:''|[^'])*+'|[A-Za-z_][A-Za-z_0-9]*|[0-9]+(?:\\.[0-9]+)?|<>|!=|<=|>=|[(),.;*=<>+-]");
 
+    private static final Pattern MYSQL_TOKEN = Pattern.compile("`(?:``|[^`])*+`|" + TOKEN.pattern());
+
     private record Token(String text, int offset) {}
 
     private final List<Token> tokens = new ArrayList<>();
     private final String input;
+    private final boolean mysql;
     private int pos;
 
     public Tokens(String input) {
+        this(input, false);
+    }
+
+    protected Tokens(String input, boolean mysql) {
+        this.mysql = mysql;
         if (input == null || input.isBlank()) throw Problem.invalid("SQL을 입력하세요.");
         if (input.length() > 32000) throw Problem.invalid("SQL은 32,000자 이내로 입력하세요.");
         this.input = input;
         int nul = input.indexOf(0);
         if (nul >= 0) throw errorAt(nul, "지원하지 않는 문자입니다.");
-        var matcher = TOKEN.matcher(input);
+        var matcher = (mysql ? MYSQL_TOKEN : TOKEN).matcher(input);
         int offset = 0;
         while (offset < input.length()) {
             matcher.region(offset, input.length());
@@ -90,9 +98,12 @@ public class Tokens {
         String value = next();
         if (value.startsWith("\""))
             value = value.substring(1, value.length() - 1).replace("\"\"", "\"");
-        else if (value.matches("[A-Za-z_][A-Za-z_0-9]*")) value = value.toLowerCase(ROOT);
-        else throw error();
-        if (value.isEmpty() || value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 63)
+        else if (mysql && value.startsWith("`"))
+            value = value.substring(1, value.length() - 1).replace("``", "`");
+        else if (!value.matches("[A-Za-z_][A-Za-z_0-9]*")) throw error();
+        else if (!mysql) value = value.toLowerCase(ROOT);
+        if (value.isEmpty() || (mysql ? value.length() > 64
+                : value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 63))
             throw error();
         return value;
     }

@@ -4,6 +4,7 @@ import dev.applcontainer.audit.HistoryService;
 import dev.applcontainer.authorization.*;
 import dev.applcontainer.data.*;
 import dev.applcontainer.schema.SchemaService;
+import dev.applcontainer.schema.MysqlSchemaChanges;
 import dev.applcontainer.sql.QueryService;
 import dev.applcontainer.table.TableService;
 
@@ -26,6 +27,7 @@ public class Api {
     private final QueryService query;
     private final PermissionService permissions;
     private final HistoryService history;
+    private final MysqlSchemaChanges changes;
 
     public Api(
             UserService users,
@@ -34,7 +36,9 @@ public class Api {
             SchemaService schemas,
             QueryService query,
             PermissionService permissions,
+            MysqlSchemaChanges changes,
             HistoryService history) {
+        this.changes = changes;
         this.users = users;
         this.tables = tables;
         this.data = data;
@@ -123,6 +127,17 @@ public class Api {
     @PostMapping("/query")
     QueryService.Result query(@RequestBody Sql sql) {
         return query.run(sql.sql());
+    }
+
+    @GetMapping("/admin/history/recovery")
+    List<MysqlSchemaChanges.Recovery> recovery() {
+        return changes.outstanding();
+    }
+
+    @PostMapping("/admin/history/recovery/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void recover(@PathVariable UUID id) {
+        changes.recover(id);
     }
 
     @GetMapping("/admin/history")

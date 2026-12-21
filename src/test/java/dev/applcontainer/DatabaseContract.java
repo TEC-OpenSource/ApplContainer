@@ -133,11 +133,20 @@ abstract class DatabaseContract {
         assertTrue(response.body().contains(response.headers().firstValue("X-Request-ID").orElseThrow()));
         assertFalse(response.body().contains("Exception"));
         assertFalse(response.body().contains("Whitelabel"));
+        assertFalse(response.body().toLowerCase(java.util.Locale.ROOT).contains(";jsessionid="));
         assertFalse(response.body().contains("dev.applcontainer"));
     }
 
     @Test
     void browserErrorsHaveRecoveryLinksAndApiErrorsStayJson() throws Exception {
+        try (var guest = HttpClient.newHttpClient()) {
+            var missing = guest.send(HttpRequest.newBuilder(url("/unknown/guest-page"))
+                    .header("Accept", "text/html, */*").build(), HttpResponse.BodyHandlers.ofString());
+            errorPage(missing, 404, "페이지를 찾을 수 없습니다");
+            var login = guest.send(HttpRequest.newBuilder(url("/tables")).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(302, login.statusCode());
+            assertTrue(login.headers().firstValue("Location").orElseThrow().endsWith("/login"));
+        }
         fixture("page_reader");
         var user = new Browser("page_reader", "fixture");
         for (var path : List.of("/users", "/missing-page", "/error")) {
@@ -150,6 +159,17 @@ abstract class DatabaseContract {
             }
             assertTrue(response.body().contains("href=\"/\""));
         }
+        for (var path : List.of("/not/here", "/missing.html", "/css/no-such-file.css")) {
+            var missing = user.http.send(HttpRequest.newBuilder(url(path)).build(), HttpResponse.BodyHandlers.ofString());
+            errorPage(missing, 404, "페이지를 찾을 수 없습니다");
+        }
+        var unknown = user.http.send(HttpRequest.newBuilder(url("/api/no-such-route")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(404, unknown.statusCode());
+        assertTrue(unknown.headers().firstValue("content-type").orElse("").contains("application/json"));
+        assertTrue(unknown.body().contains("requestId"));
+        user.api("GET", "/admin/history/recovery", null, 403);
+        user.api("POST", "/admin/history/recovery/" + java.util.UUID.randomUUID(), Map.of(), 403);
         var api = user.http.send(HttpRequest.newBuilder(url("/api/admin/tables"))
                 .header("Accept", "application/json").build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(403, api.statusCode());

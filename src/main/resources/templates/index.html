@@ -40,6 +40,7 @@
         </header>
         <div id="feedback" class="notice" role="status" aria-live="polite" hidden></div>
         <th:block th:if="${page == 'history' && admin}">
+            <section class="card form-fields" id="history-recovery" hidden></section>
             <form class="card permission-form history-filters" id="history-filters">
                 <div class="search-picker">
                     <label for="history-table">테이블</label>
@@ -51,7 +52,9 @@
                     <input name="requestId" type="search" autocomplete="off" spellcheck="false" placeholder="요청 ID 붙여넣기">
                 </label>
                 <label>작업<select name="operation"><option value="">전체 작업</option></select></label>
-                <label>결과<select name="result"><option value="">전체 결과</option><option value="SUCCESS">성공</option><option value="FAILURE">실패</option></select></label>
+                <label>결과<select name="result"><option value="">전체 결과</option><option value="SUCCESS">성공</option><option value="FAILURE">실패</option>
+                    <option value="PENDING">변경 시작</option><option value="RECOVERY_REQUIRED">복구 필요</option>
+                    <option value="RECOVERED">복구 완료</option></select></label>
                 <button class="primary" type="submit">조회</button>
                 <button type="button" id="history-reset">전체 이력</button>
             </form>
@@ -74,6 +77,7 @@
             </dialog>
         </th:block>
         <p class="context-note" th:if="${page == 'tables' && objectsByDba}">테이블 생성과 구조 변경은 DBA에게 요청하세요. 트리거 설정이 끝난 테이블만 목록에 표시됩니다.</p>
+        <p class="context-note" th:if="${page == 'tables' && wasManaged}">데이터 변경은 이 앱에서만 해 주세요. 외부에서 변경하면 행 권한과 되돌리기 기록이 일치하지 않을 수 있습니다.</p>
         <div class="tabs" th:if="${page == 'tables' && !objectsByDba}">
             <button type="button" id="inventory-tab" aria-controls="inventory metadata-panel permission-panel edit-permission-panel" aria-pressed="true">테이블 목록</button>
             <button type="button" id="alter-tab" aria-controls="alter-panel" aria-pressed="false">테이블 구조 변경</button>
@@ -256,13 +260,13 @@
                 </div>
                 <div class="editor" id="alter-sql" aria-label="ALTER TABLE SQL"></div>
                 <div class="option-bar alter-actions">
-                    <label class="check-field"><input type="checkbox" id="reset-data">기존 데이터 초기화 요청</label>
+                    <span class="hint">기존 행은 유지됩니다. 삭제한 컬럼의 값은 되돌릴 수 없습니다.</span>
                     <button type="button" id="alter-preview">변경 전후 비교</button>
                 </div>
                 <dialog id="alter-dialog" aria-labelledby="alter-title">
                     <header class="panel-bar"><h2 id="alter-title">테이블 구조 변경 확인</h2></header>
                     <div class="form-fields"><pre id="alter-details"></pre>
-                        <label class="stacked-field" id="confirm-label">초기화할 테이블 이름<input id="confirm-name" autocomplete="off"></label>
+                        <label class="stacked-field" id="confirm-label">컬럼을 삭제할 테이블 이름<input id="confirm-name" autocomplete="off"></label>
                     </div>
                     <footer class="dialog-actions"><button id="alter-cancel">취소</button><button id="alter-apply" class="primary">적용</button></footer>
                 </dialog>
@@ -273,6 +277,7 @@
             </section>
             <section id="metadata-panel" class="card" hidden>
                 <div class="panel-bar"><h2>컬럼 상세</h2><button type="button" id="register" class="primary" hidden>관리 대상 등록</button></div>
+                <p class="hint" th:if="${wasManaged}">데이터와 구조는 WAS에서만 변경하세요. 외래 키와 트리거가 없는 전용 테이블만 등록하세요.</p>
                 <p id="metadata-note" class="context-note" hidden></p>
                 <div class="table-scroll"><table><thead><tr><th>순서</th><th>컬럼</th><th>자료형</th><th>논리 타입</th><th>길이</th><th>정밀도</th><th>소수 자릿수</th><th>NULL</th><th>기본값</th><th>키 제약조건</th><th>생성 컬럼</th><th>자동 증가</th><th>수정</th></tr></thead><tbody id="metadata-body"></tbody></table></div>
             </section>

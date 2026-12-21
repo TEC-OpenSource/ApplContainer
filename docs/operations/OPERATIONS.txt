@@ -65,7 +65,9 @@ ApplContainer 운영
    설치 폴더 이동 (같은 서버, 같은 운영 계정)
 
    새 폴더에서 실행합니다. relocate.sh는 .install-state.json에서 기존 프로젝트 이름과 설치 방식을
-   읽습니다. COMPOSE_PROJECT_NAME을 따로 설정했다면 기존 프로젝트 이름과 같아야 합니다.
+   읽습니다. 파일이 없으면 기존 WAS 컨테이너에서 설치 정보를 찾습니다. 실행 중이거나 중지된
+   컨테이너 모두 확인하므로 이동 전에 컨테이너를 삭제하지 않습니다.
+   COMPOSE_PROJECT_NAME을 따로 설정했다면 기존 프로젝트 이름과 같아야 합니다.
    이동 중에는 접속이 끊깁니다. 설치, 설정 변경, 업그레이드를 동시에 진행하지 않습니다.
 
    A. 기존 폴더가 그대로 있는 경우
@@ -88,11 +90,16 @@ ApplContainer 운영
      sh scripts/relocate.sh --check
      sh scripts/relocate.sh
 
-   기존 키, 암호문과 설치 정보가 일치하면 누락되거나 비어 있는 .vault/ready를 복구합니다.
+   .install-state.json이 없으면 --check에 표시된 프로젝트 이름과 이전 경로를 확인합니다.
+   설치 방식, DB 종류, 컨테이너의 마운트, 이미지와 웹 포트를 대조합니다. FULL은 DB 볼륨도
+   확인합니다. 실행 중인 WAS는 컨테이너에 연결된 암호문과 새 폴더의 암호문을 비교합니다.
+   --check를 빼고 실행하면 컨테이너를 교체하기 전에 기존 설치 기록을 복구하고 기동 후 새 경로를 기록합니다.
+   기존 키, 암호문과 설치 정보가 일치하면 누락되거나 비어 있는 .vault/ready도 복구합니다.
    이전 폴더가 없는 경우 원래 경로로 자동 복구할 수 없습니다. 오류가 발생하면 두 폴더와 키를
    그대로 보존하고 TROUBLESHOOTING.txt 11번을 참고합니다.
 
-   v1.7 배포본에는 relocate.sh가 없습니다. scripts/relocate.py 한 파일만 별도로 반입해도 됩니다.
+   v1.7에는 relocate.sh가 없고 v1.8 배포본은 .install-state.json이 필요합니다.
+   설치 기록 자동 복구 기능을 사용하려면 수정된 scripts/relocate.py 한 파일만 별도로 반입해도 됩니다.
    위 명령의 sh .../relocate.sh 부분을 python3 /tmp/relocate.py로 바꾸고 나머지 옵션은 그대로 둡니다.
 
    설치 폴더를 직접 옮길 때는 먼저 sh scripts/stop.sh로 중지합니다. 기존 컨테이너와 설치 정보가

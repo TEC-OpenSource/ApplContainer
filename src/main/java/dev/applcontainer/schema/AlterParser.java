@@ -6,7 +6,11 @@ import java.util.*;
 
 public class AlterParser extends CreateParser {
     public AlterParser(String sql) {
-        super(sql);
+        this(sql, false);
+    }
+
+    public AlterParser(String sql, boolean mysql) {
+        super(sql, mysql);
     }
 
     public Change change(String schema) {

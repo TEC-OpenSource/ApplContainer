@@ -100,14 +100,18 @@ public class Stores {
 
     @Bean
     Dialect dialect(SchemaNames names, Store ddl) {
+        boolean was = !env.getProperty("appl.db.use-triggers", Boolean.class, true);
+        boolean external = env.getProperty("appl.db.existing", Boolean.class, false);
+        if (was && (!external || !names.mysql() || !names.single() || objectsByDba()
+                || env.getProperty("spring.flyway.enabled", Boolean.class, true)))
+            throw new IllegalArgumentException("DB_USE_TRIGGERS=false requires a single MySQL Application schema");
         if (objectsByDba() && (!names.mysql() || !names.single()
                 || !env.getProperty("appl.db.existing", Boolean.class, false)
                 || env.getProperty("spring.flyway.enabled", Boolean.class, true)))
             throw new IllegalArgumentException("DBA-managed objects require an existing single MySQL schema");
         if (!names.mysql()) return new Postgres(names);
-        boolean external = env.getProperty("appl.db.existing", Boolean.class, false);
-        boolean managedIds = names.single() && external && Mysql.hasManagedIds(ddl);
-        return new Mysql(names, objectsByDba(), managedIds);
+        if (external && names.single()) return Mysql.external(ddl, objectsByDba(), was);
+        return new Mysql(names);
     }
 
     private boolean objectsByDba() {

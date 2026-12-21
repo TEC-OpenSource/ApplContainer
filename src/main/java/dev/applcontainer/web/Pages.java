@@ -47,6 +47,10 @@ public class Pages {
         return "login";
     }
 
+    public static boolean isPage(String path) {
+        return java.util.Set.of("/", "/query", "/crud", "/tables", "/users", "/history", "/login").contains(path);
+    }
+
     @GetMapping({"/", "/query", "/crud", "/tables", "/users", "/history"})
     public String page(HttpServletRequest request, Model model) {
         var actor = access.actor();
@@ -57,6 +61,7 @@ public class Pages {
         model.addAttribute("admin", actor.admin());
         model.addAttribute("mainAdmin", actor.mainAdmin());
         model.addAttribute("objectsByDba", dialect.objectsByDba());
+        model.addAttribute("wasManaged", dialect.wasManaged());
         model.addAttribute(
                 "page",
                 switch (request.getServletPath()) {

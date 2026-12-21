@@ -21,7 +21,9 @@ public record FailureDetail(String code, String message, String hint, String sta
         String state = sql == null ? null : sql.getSQLState();
         if (state != null && !state.matches("[A-Z0-9]{5}")) state = null;
         int vendor = sql == null ? 0 : sql.getErrorCode();
-        Reason reason = classify(error, sql, state == null ? "" : state, vendor, database);
+        Reason reason = classify(error, sql, state == null ? "" : state, vendor, database, stage);
+        if ("MySQL".equals(database) && "DB_PRIVILEGE".equals(reason.code))
+            reason = mysqlPrivilege(stage, vendor, reason);
         if ("VALIDATION".equals(reason.code) && ("SQL_VALIDATION".equals(stage) || "QUERY_VALIDATION".equals(stage)))
             reason = new Reason("INVALID_SQL", "SQL 검사를 통과하지 못했습니다.", "테이블·컬럼 이름, 조건의 자료형과 지원 문법을 확인하세요.");
         if ("DB_TIMEOUT".equals(reason.code) && "QUERY_METADATA".equals(stage))
@@ -29,6 +31,33 @@ public record FailureDetail(String code, String message, String hint, String sta
                     "테이블 구조 변경이 진행 중인지, 다른 작업이 잠금을 보유하고 있는지 확인하세요.");
         return new FailureDetail(reason.code, reason.message, reason.hint, stage, database, state,
                 vendor == 0 ? null : vendor, elapsedMs);
+    }
+
+    private static Reason mysqlPrivilege(String stage, int vendor, Reason fallback) {
+        if (vendor == 1044)
+            return new Reason(fallback.code, "MySQL이 데이터베이스 접근을 거부했습니다.",
+                    "DB_NAME과 업무 스키마 설정, 해당 계정으로 접속했을 때의 기본 ROLE을 확인하세요.");
+        if (vendor == 1370)
+            return new Reason(fallback.code, "MySQL이 관리 함수 실행을 거부했습니다.",
+                    "설정한 스키마에 설치된 함수와 호출 계정의 EXECUTE 권한을 확인하세요.");
+        return switch (stage) {
+            case "ROW_TRIGGERS" -> new Reason(fallback.code, "업무 테이블의 트리거를 만들 수 없습니다.",
+                    "DDL_USER의 업무 스키마 TRIGGER 권한과 기본 ROLE을 확인하세요.");
+            case "CREATE_TABLE" -> new Reason(fallback.code, "업무 테이블을 만들 수 없습니다.",
+                    "DDL_USER의 업무 스키마 CREATE 권한과 기본 ROLE을 확인하세요.");
+            case "ALTER_TABLE" -> new Reason(fallback.code, "MySQL이 테이블 구조 변경을 거부했습니다.",
+                    "DDL_USER의 ALTER, CREATE, INSERT 권한을 확인하세요. History Management에서 적용 결과를 확인하세요.");
+            case "ALTER_PENDING" -> new Reason(fallback.code, "구조 변경을 시작할 수 없습니다.",
+                    "DDL_USER의 table_registry 갱신 권한을 확인하세요.");
+            case "ALTER_PERMISSIONS", "ALTER_REGISTRY", "ALTER_RECONCILE" -> new Reason(fallback.code,
+                    "구조 변경 후 등록 정보 또는 권한을 확인할 수 없습니다.",
+                    "DDL_USER의 등록 정보·권한 매핑·행 권한 접근 범위를 확인한 뒤 History Management에서 복구하세요.");
+            case "TABLE_ACCESS_CRUD", "TABLE_ACCESS_QUERY" -> new Reason(fallback.code,
+                    "등록할 테이블을 조회할 수 없습니다.",
+                    ("TABLE_ACCESS_CRUD".equals(stage) ? "CRUD_USER" : "QUERY_USER")
+                            + "의 업무 테이블 SELECT 권한과 기본 ROLE을 확인하세요.");
+            case null, default -> fallback;
+        };
     }
 
     private static SQLException findSql(Throwable error) {
@@ -50,7 +79,7 @@ public record FailureDetail(String code, String message, String hint, String sta
         return first;
     }
 
-    private static Reason classify(Throwable error, SQLException sql, String state, int vendor, String db) {
+    private static Reason classify(Throwable error, SQLException sql, String state, int vendor, String db, String stage) {
         if (error instanceof Problem.SqlSyntax syntax)
             return new Reason("INVALID_SQL", syntax.getMessage(), "DB 실행 전 검사에서 중단됐습니다. 표시된 위치와 앞 문장을 확인하세요.");
         if (error instanceof IncorrectResultSizeDataAccessException size)
@@ -88,7 +117,12 @@ public record FailureDetail(String code, String message, String hint, String sta
             return new Reason("DB_SCHEMA_MISSING", "대상 스키마를 찾지 못했습니다.", "설정한 스키마 이름과 실제 생성된 이름을 비교하세요.");
         if ("42883".equals(state) || vendor == 1305)
             return new Reason("DB_ROUTINE_MISSING", "호출할 함수나 프로시저를 찾지 못했습니다.", "루틴 설치 여부와 인수의 자료형을 확인하세요.");
-        if ("42501".equals(state) || Set.of(1044,1142,1143,1227,1370,1419).contains(vendor))
+        if (vendor == 1419)
+            return new Reason("DB_BINLOG_POLICY", "ROW_TRIGGERS".equals(stage)
+                    ? "MySQL 바이너리 로그 정책으로 업무 테이블의 트리거 생성이 거부됐습니다."
+                    : "MySQL 바이너리 로그 정책으로 함수 또는 트리거 생성이 거부됐습니다.",
+                    "DBA와 log_bin, log_bin_trust_function_creators 설정을 확인하세요. 스키마 전체 권한만으로는 해결되지 않습니다.");
+        if ("42501".equals(state) || Set.of(1044,1142,1143,1227,1370).contains(vendor))
             return new Reason("DB_PRIVILEGE", "DB 작업 권한이 부족합니다.", "실패 단계에 필요한 계정의 스키마·테이블·루틴 권한을 DBA와 확인하세요.");
         if ("42P07".equals(state) || vendor == 1050)
             return new Reason("DB_TABLE_EXISTS", "같은 이름의 테이블이 이미 존재합니다.", "테이블 목록을 새로고침하고 기존 테이블의 등록 여부를 확인하세요.");

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from credentials import (ACCOUNT_USES, APPLICATION, CONNECTION_OPTIONS, ENDPOINT_FIELDS, LOGINS, RUNTIME_USERS,
                          SCHEMAS, connection_option, default_names, images, native_mapping, objects_by_dba,
-                         read_vault, schema_mapping)
+                         read_vault, schema_mapping, was_managed)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -50,6 +50,9 @@ def native_names(engine, path, existing_accounts=False):
             raise ValueError('Duplicate DB name at line ' + str(number))
         supplied[key] = value
     dba = objects_by_dba(engine, supplied, seen)
+    was = was_managed(engine, supplied, dba)
+    if was and not existing_accounts:
+        raise ValueError('Use --existing-accounts with DB_USE_TRIGGERS=false')
     if existing_accounts:
         if engine != 'mysql' or not supplied.get('DB_SCHEMA'):
             raise ValueError('--existing-accounts requires MySQL Application and DB_SCHEMA')
@@ -71,7 +74,7 @@ def native_names(engine, path, existing_accounts=False):
             raise ValueError('Use matching login and grant targets for a new native installation')
     if not dba and seen.intersection(RUNTIME_USERS) and set(RUNTIME_USERS) - seen:
         raise ValueError('Specify all four WAS login names')
-    return supplied, options.get('DB_SSL_ENABLED', 'true') == 'true', dba
+    return supplied, options.get('DB_SSL_ENABLED', 'true') == 'true', dba, was
 
 
 def single_schema(names):
@@ -107,7 +110,7 @@ MYSQL_ROLES = {
     'app_user': ('app_role', 'SELECT,INSERT,UPDATE,DELETE'),
     'crud_user': ('crud_role', 'SELECT,INSERT,UPDATE,DELETE,EXECUTE'),
     'query_user': ('query_role', 'SELECT,EXECUTE'),
-    'ddl_user': ('ddl_role', 'SELECT,INSERT,UPDATE,DELETE,CREATE,ALTER,DROP,TRIGGER,LOCK TABLES,EXECUTE'),
+    'ddl_user': ('ddl_role', 'SELECT,INSERT,UPDATE,DELETE,CREATE,ALTER,TRIGGER,EXECUTE'),
 }
 
 
@@ -360,7 +363,7 @@ END//
     return start + end
 
 
-def native_sql(engine, names, inputs, render, bootstrap, ssl_enabled, dba=False):
+def native_sql(engine, names, inputs, render, bootstrap, ssl_enabled, dba=False, was=False):
     # The selected DBA runs the migrations directly. No Flyway login or history is required.
     pg = engine == 'postgres'
     logins = [render(LOGINS[key]) for key in RUNTIME_USERS]
@@ -440,10 +443,14 @@ def native_sql(engine, names, inputs, render, bootstrap, ssl_enabled, dba=False)
         for phase in (install, access, seed):
             phase.append('SET NAMES utf8mb4;')
         seed.extend(['-- policy_lock의 id=1은 로그인 직후 권한 검증에도 필요합니다.', 'START TRANSACTION;'])
-        install.append('-- 설치 계정이 관리 함수와 트리거의 DEFINER가 됩니다.')
+        if was:
+            install.append('SET SESSION default_storage_engine=InnoDB;')
+        else:
+            install.append('-- 설치 계정이 관리 함수와 트리거의 DEFINER가 됩니다.')
         schema = names['table_data']
         if dba:
-            install.append(managed_id_function(schema))
+            if not was:
+                install.append(managed_id_function(schema))
         elif single_schema(names):
             install.append(f'CREATE DATABASE IF NOT EXISTS `{names["table_data"]}` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;')
         else:
@@ -478,10 +485,13 @@ def native_sql(engine, names, inputs, render, bootstrap, ssl_enabled, dba=False)
             access.extend(['  END IF;', 'END//', 'DELIMITER ;', f'CALL {routine}();', f'DROP PROCEDURE {routine};'])
         else:
             access.append(business.strip())
-        install.append('CREATE FUNCTION ' + functions.rstrip())
+        if not was:
+            install.append('CREATE FUNCTION ' + functions.rstrip())
         if not single_schema(names):
             access.append('GRANT EXECUTE ON FUNCTION ' + execute.rstrip())
     for src in inputs:
+        if was and src.name == 'V3__policy_fence.sql':
+            continue
         if pg and src.name == 'V7__retire_obsolete_objects.sql':
             continue
         objects, privileges, rows = native_parts(src, engine, names, render)
@@ -508,6 +518,11 @@ def native_sql(engine, names, inputs, render, bootstrap, ssl_enabled, dba=False)
     ]
     if pg:
         checks.append('\\set ON_ERROR_STOP on')
+    elif not was:
+        checks.extend([
+            '-- 웹에서 업무 테이블을 만들 때 트리거도 생성합니다. 두 값이 1, 0이면 DBA와 생성 정책을 확인하세요(MySQL 1419).',
+            'SELECT @@GLOBAL.log_bin AS log_bin, @@GLOBAL.log_bin_trust_function_creators AS log_bin_trust_function_creators;',
+        ])
     for schema, tables in [
             ('hr_data', ['users', 'user_attributes', 'user_attribute_columns', 'eai_settings', 'im_settings']),
             ('policy_data',
@@ -523,6 +538,7 @@ def native_sql(engine, names, inputs, render, bootstrap, ssl_enabled, dba=False)
             checks.append(f"SELECT '{names[table]}' AS object_name, count(*) AS row_count{status} FROM {name};")
     if dba:
         install[0:2] = ['-- 기존 MySQL 스키마에 객체 소유자로 한 번만 실행합니다. 기존 객체와의 충돌을 먼저 확인하세요.']
+    if dba and not was:
         checks.append(f"SELECT CURRENT_ROLE() AS active_roles, `{names['table_data']}`.appl_managed_id('') AS routine_check;")
     phases = {'02-create.sql': install, '04-insert.sql': seed, '05-check.sql': checks}
     if not dba:
@@ -535,7 +551,9 @@ def configure(engine, path, output, target, business_table=None, primary_key=Non
         raise ValueError('Choose the DBA SQL or WAS configuration to generate')
     native = target == 'native'
     defaults = default_names()
-    supplied, ssl_enabled, dba = native_names(engine, path, existing_accounts)
+    supplied, ssl_enabled, dba, was = native_names(engine, path, existing_accounts)
+    if was and business_table is not None:
+        raise ValueError('DB_USE_TRIGGERS=false does not use --business-table')
     if (dba or existing_accounts) and not native:
         raise ValueError('Preconfigured accounts require MySQL Application')
     if business_table is not None and not (dba or existing_accounts):
@@ -644,6 +662,22 @@ def configure(engine, path, output, target, business_table=None, primary_key=Non
                              '\nSQL\n)\n')
         if business_table is not None:
             files = {'triggers.sql': business_sql(names, business_table, primary_key)}
+        elif was:
+            files = native_sql(engine, names, inputs, render, bootstrap, ssl_enabled, dba=True, was=True)
+            files['README.txt'] = f"""ApplContainer | MySQL 단일 스키마, WAS에서만 변경
+
+대상 스키마  {names['table_data']}
+
+DB_USE_TRIGGERS=false로 처음 설치할 때 사용합니다. 기존 DB에 다시 실행하지 않습니다.
+DBA가 준비한 전용 스키마에서 02-create.sql, 04-insert.sql을 순서대로 한 번씩 실행합니다.
+최초 설치 시 시스템 테이블의 인덱스와 외래 키를 만들려면 INDEX와 REFERENCES도 필요합니다.
+05-check.sql에서 required_id_1이 모두 OK인지 확인합니다. 별도 함수나 트리거는 생성하지 않습니다.
+WAS에서만 데이터를 변경합니다. 직접 DML이나 테이블 교체 시 행 권한과 되돌리기를 보호할 수 없습니다.
+DDL 계정은 업무 테이블에 CREATE, ALTER, INSERT, SELECT가 필요합니다.
+등록 정보와 권한 갱신, 감사 이력 저장 권한도 확인합니다. WAS는 기존 테이블에 ALTER를 직접 실행합니다.
+작업이 중단되면 History Management에서 실제 구조와 등록 정보를 확인합니다.
+CRUD 계정에는 행 권한과 되돌리기 기록을 정리할 권한도 필요합니다.
+"""
         elif dba or existing_accounts:
             files = native_sql(engine, names, inputs, render, bootstrap, ssl_enabled, dba=True)
             files['README.txt'] = f"""ApplContainer | MySQL 객체 소유자 작업
@@ -653,6 +687,9 @@ def configure(engine, path, output, target, business_table=None, primary_key=Non
 기존 스키마와 계정 권한은 DBA가 관리합니다. 01과 03은 실행하지 않습니다.
 권한은 직접 부여하거나 로그인 시 활성화되는 ROLE을 사용할 수 있습니다.
 설치 전 동일 이름의 테이블·함수·트리거가 없는지 확인합니다.
+SELECT @@GLOBAL.log_bin, @@GLOBAL.log_bin_trust_function_creators;
+결과가 1, 0이면 함수와 트리거 생성이 제한될 수 있습니다(MySQL 1419).
+최초 설치뿐 아니라 웹에서 업무 테이블을 생성·변경할 때도 트리거가 필요합니다.
 객체 소유자로 02-create.sql, 04-insert.sql을 순서대로 한 번만 실행합니다.
 05-check.sql로 id=1인 필수 행과 함수 실행 권한을 확인합니다.
 routine_check는 존재하지 않는 테이블을 확인하므로 NULL이 정상입니다.

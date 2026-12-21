@@ -54,6 +54,21 @@ class SqlPolicyTest {
     }
 
     @Test
+    void mysqlNamesKeepTheirSpellingAndStayInsideTheConfiguredSchema() {
+        var mysql = new Mysql(new SchemaNames("Site_01", "staff", "logs", true, java.util.Map.of()));
+        var definition = new CreateParser("CREATE TABLE Site_01.`Lot_42` (`Ref` INT PRIMARY KEY, Note TEXT)", true)
+                .parse(mysql.schema());
+        assertEquals("Lot_42", definition.name());
+        assertTrue(mysql.create(definition).startsWith("CREATE TABLE `Site_01`.`Lot_42` (`Ref`"));
+        assertThrows(Problem.class, () -> new CreateParser("CREATE TABLE `other`.`Lot_42` (k INT)", true).parse(mysql.schema()));
+        assertThrows(Problem.class, () -> new CreateParser("CREATE TABLE site_01.Lot_42 (k INT)", true).parse(mysql.schema()));
+        assertThrows(Problem.class, () -> new CreateParser("CREATE TABLE `Lot_42 (k INT)", true).parse(mysql.schema()));
+        assertThrows(Problem.class, () -> new CreateParser("CREATE TABLE `Lot_42` (k INT); DROP TABLE x", true).parse(mysql.schema()));
+        assertThrows(Problem.class, () -> new CreateParser("CREATE TABLE `Lot_42` (k INT)").parse(dialect.schema()));
+        assertEquals("lot_42", new CreateParser("CREATE TABLE Lot_42 (k INT)").parse(dialect.schema()).name());
+    }
+
+    @Test
     void definitionRoundTrip() {
         var definition =
                 new CreateParser(

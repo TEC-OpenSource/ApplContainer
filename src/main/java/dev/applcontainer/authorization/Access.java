@@ -103,9 +103,15 @@ public class Access {
     private static final String VISIBLE =
             """
             SELECT id,table_name,relation_id,metadata_version,public_read,edit_mode FROM {policies}.table_registry r
-            WHERE (? OR public_read OR EXISTS (SELECT 1 FROM {policies}.table_permissions p
+            WHERE metadata_version>0 AND (? OR public_read OR EXISTS (SELECT 1 FROM {policies}.table_permissions p
                 WHERE p.table_id=r.id AND p.user_id=?))
             """;
+
+    public Set<String> pendingTables() {
+        return new HashSet<>(app.statement(
+                "SELECT table_name FROM {policies}.table_registry WHERE metadata_version<0")
+                .query(String.class).list());
+    }
 
     private List<Entry> visible(Actor actor, Long id) {
         var query =

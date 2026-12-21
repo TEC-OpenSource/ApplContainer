@@ -5,6 +5,10 @@
 빈 DB에 처음 설치하려면 NATIVE-DB.txt를 따릅니다.
 운영 중인 WAS에서 접속 정보만 바꿀 때는 docs/operations/DB-ACCOUNTS.txt를 따릅니다.
 
+MySQL 단일 스키마에서 WAS로만 데이터를 변경한다면 MYSQL-DBA-OBJECTS.txt의 첫 항목을 확인합니다.
+이미 DB_USE_TRIGGERS=false로 관리하는 테이블이 있으면 새 WAS에도 같은 값을 지정합니다.
+이 방식으로 새로 설치한 DB에는 아래의 관리 함수와 트리거가 필요하지 않습니다.
+
 1. 설치 전 확인
 
    DBA가 docs/database/DB-TABLES.md를 참고해 실제 테이블, 컬럼, 키, 권한, 함수와 트리거를 확인합니다.

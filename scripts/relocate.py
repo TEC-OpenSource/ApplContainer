@@ -2,6 +2,7 @@
 """Reconnect an offline installation from its new directory on the same Podman host."""
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -33,12 +34,62 @@ def locked(root):
         yield
 
 
-def installation(root):
+def discover(root, destination, engine, service, settings):
+    # A directory name is not a Compose project name. Include stopped containers.
+    selected = os.environ.get('COMPOSE_PROJECT_NAME')
+    projects = service['podman']('ps', '-a', '--filter', 'label=com.docker.compose.service=application',
+                                 '--format', '{{.Label "com.docker.compose.project"}}')
+    matches = []
+    for project in sorted(set(projects.splitlines())):
+        if (selected and selected != project) or not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]*', project):
+            continue
+        try:
+            current, old = service['inspect_project'](project, engine)
+            app = current.get('application')
+            if not app or (root != destination and root != old):
+                continue
+            if old == Path('/') or (old != root and os.path.lexists(old)):
+                continue
+            if not app.get('ImageName', '').startswith('localhost/applcontainer:'):
+                continue
+            check_containers(root, current, project, old, engine)
+            if service['changed_settings'](app, settings):
+                continue
+            url = next((v for v in app['Config']['Env'] if v.startswith('DB_URL=')), '')
+            if engine:
+                prefix = 'DB_URL=jdbc:postgresql:' if engine == 'postgres' else 'DB_URL=jdbc:mysql:'
+                if not url.startswith(prefix):
+                    continue
+                service['check_volume'](project, engine, current)
+            elif url:
+                continue
+        except ValueError:
+            # Other Compose applications can have a service named "application".
+            continue
+        matches.append((project, old, current))
+    if not matches:
+        raise ValueError('.install-state.json 복구에 사용할 WAS를 찾지 못했습니다. 기존 운영 계정, '
+                         'COMPOSE_PROJECT_NAME, 이전 경로, 이미지, 포트와 DB 구성을 확인하세요.')
+    if len(matches) != 1:
+        names = ', '.join(project for project, _, _ in matches)
+        raise ValueError(f'후보가 여러 개입니다: {names}. 기존 COMPOSE_PROJECT_NAME을 지정하세요.')
+    return matches[0]
+
+
+def installation(root, destination, service):
     target = required(root, 'deployment-target').read_text().strip()
     db = required(root, 'deployment-engine').read_text().strip()
     if target not in ('application', 'full') or db not in ('postgres', 'mysql'):
         raise ValueError('deployment-target과 deployment-engine을 확인하세요.')
-    saved = json.loads(required(root, '.install-state.json').read_text())
+    engine = db if target == 'full' else None
+    settings = service['was_settings'](bool(engine))
+    if not os.path.lexists(root / '.install-state.json'):
+        project, old, current = discover(root, destination, engine, service, settings)
+        return project, old, db, engine, current, True
+    try:
+        saved = json.loads(required(root, '.install-state.json').read_text())
+    except json.JSONDecodeError:
+        raise ValueError('.install-state.json 형식이 잘못되었습니다. 기존 설치 기록을 확인하세요.') from None
     if not isinstance(saved, dict) or saved.get('target') != target or saved.get('database') != db:
         raise ValueError('설치 기록과 설치 방식 또는 DB 종류가 다릅니다.')
     project = saved.get('project')
@@ -49,7 +100,10 @@ def installation(root):
     old = Path(saved.get('directory') or '')
     if not old.is_absolute() or old.resolve() != old or old == Path('/'):
         raise ValueError('설치 기록의 기존 경로를 확인하세요.')
-    return project, old, db, db if target == 'full' else None
+    current, origin = service['inspect_project'](project, engine)
+    if current and origin != old:
+        raise ValueError(f'컨테이너 경로가 설치 기록과 다릅니다: {origin}')
+    return project, old, db, engine, current, False
 
 
 def check_destination(root, destination, old):
@@ -131,7 +185,7 @@ def check_vault(root, groups, image, db, credentials):
 
 
 def validate(root, destination, service, credentials):
-    project, old, db, engine = installation(root)
+    project, old, db, engine, current, rebuild = installation(root, destination, service)
     check_destination(root, destination, old)
     groups = ['application', engine] if engine else ['application']
     print(f'{project} / {"FULL" if engine else "Application"} / {db}\n{old} -> {destination}', flush=True)
@@ -142,21 +196,30 @@ def validate(root, destination, service, credentials):
     updated = paths(root, old, destination, env)
     if engine:
         credentials.check_full_properties(engine)
-    service['was_settings'](bool(engine))
-    current, origin = service['inspect_project'](project, engine)
-    if current and origin != old:
-        raise ValueError(f'컨테이너 경로가 설치 기록과 다릅니다: {origin}')
     if not current and root != destination:
         raise ValueError('기존 컨테이너를 찾지 못했습니다. 기존 운영 계정과 프로젝트를 확인하세요.')
-    check_containers(root, current, project, old, engine)
-    if engine:
-        service['check_volume'](project, engine, current)
+    if not rebuild:
+        check_containers(root, current, project, old, engine)
+        if engine:
+            service['check_volume'](project, engine, current)
     image = credentials.images(groups, db)
     repair = check_vault(root, groups, image, db, credentials)
+    if rebuild:
+        # A running WAS still sees the original bind mount after a directory rename.
+        app = current['application']
+        if app['State']['Running']:
+            try:
+                digest = service['podman']('exec', app['Id'], 'sha256sum', '/run/appl-vault/secrets.cms')
+            except subprocess.CalledProcessError:
+                raise ValueError('기존 WAS에 연결된 암호문을 확인할 수 없습니다. WAS 상태와 기존 마운트를 확인하세요.') from None
+            expected = hashlib.sha256((root / '.vault/application/secrets.cms').read_bytes()).hexdigest()
+            if not digest.startswith(expected + ' '):
+                raise ValueError('실행 중인 WAS의 암호문과 이동한 폴더의 암호문이 다릅니다.')
+        print(f'.install-state.json 복구 예정: {project} / {old}')
     if root != destination and any(p.is_symlink() for p in root.rglob('*')):
         raise ValueError('설치 폴더의 심볼릭 링크를 확인하세요. 자동 복사를 중단합니다.')
     print('기존 컨테이너: ' + (', '.join(current) or '없음') + ' / 키와 암호문 확인 완료', flush=True)
-    return project, old, engine, current, env.name, updated, groups, repair
+    return project, old, engine, current, env.name, updated, groups, rebuild, repair
 
 
 def check_containers(root, current, project, old, engine):
@@ -205,12 +268,17 @@ def relocate(source, destination, check):
     recover = False
     try:
         with locked(root):
-            project, old, engine, current, env, updated, groups, repair = validate(root, destination, service, credentials)
+            project, old, engine, current, env, updated, groups, rebuild, repair = validate(
+                root, destination, service, credentials)
             if check:
                 print('이동 점검 완료. 설정과 기존 서비스는 변경하지 않았습니다.')
                 return
             if source:
                 shutil.copytree(root, destination, dirs_exist_ok=True)
+            if rebuild:
+                # Preserve the old identity before teardown. start.sh records the new path on success.
+                saved = service['installation'](project, engine, old)
+                credentials.atomic(destination / '.install-state.json', json.dumps(saved).encode())
             if repair:
                 credentials.atomic(destination / '.vault/ready', ('\n'.join(groups) + '\n').encode())
             if updated != (destination / env).read_text():

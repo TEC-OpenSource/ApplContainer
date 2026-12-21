@@ -23,7 +23,7 @@
 - **여러 행 수정** · Data Editor에서 UPDATE 조건에 맞는 행의 변경 전후 값을 확인한 뒤 일괄 적용
 - **Excel·CSV 등록** · 관리자가 Excel(.xlsx) 또는 CSV 파일로 여러 행을 등록. 한 행이라도 저장에 실패하면 전체 등록을 취소함
 - **SQL 조회** · 읽기 전용 트랜잭션에서 `SELECT`를 실행하고 결과·실행 시간을 표시. JOIN에 포함된 모든 테이블의 조회 권한을 확인함
-- **테이블 구조 변경** · `CREATE TABLE`로 테이블을 생성하고 `ALTER TABLE`로 컬럼과 키를 변경. 변경 전후 구조와 초기화할 행 수를 먼저 확인함
+- **테이블 구조 변경** · `CREATE TABLE`로 테이블을 생성하고 `ALTER TABLE`로 컬럼과 키를 변경. 변경 전후 구조, 삭제될 값과 권한 영향을 확인한 뒤 기존 테이블에 직접 적용함
 - **사용자 관리** · 관리자는 계정 상태와 사용자 속성을 관리. 관리자 권한 변경은 메인 관리자만 가능하며 기존 로그인 세션에도 반영됨
 - **EAI 로그인과 IM 동기화** · 메인 관리자가 로그인·로그아웃 연동을 설정하고 Oracle 인사정보로 계정과 속성을 동기화함. 전체·사번별·일일 증분 동기화를 지원함
 - **권한과 감사 이력** · 전체 사용자 또는 지정한 사용자에게 조회를 허용. 테이블마다 사용자 속성 매핑과 특정 행 지정 중 하나를 선택해 수정·삭제를 허용함. 데이터와 권한 변경 이력을 기록함
@@ -37,7 +37,7 @@
 | Data Editor | `/crud` | 폼·SQL로 행 편집, 한 행·일괄 수정 되돌리기, 관리자 전용 행 등록과 Excel·CSV 업로드 |
 | Table Management | `/tables` | 업무 테이블 생성·등록·구조 변경, 조회 권한, 속성 매핑과 행 지정 |
 | User Management | `/users` | 사용자 속성·권한 관리, EAI 로그인 설정과 IM 동기화 |
-| History Management | `/history` | 데이터·테이블·권한 변경 이력 조회, 변경 전후 값 확인, 요청 ID로 실패 원인 검색 |
+| History Management | `/history` | 데이터·테이블·권한 변경 이력 조회, 변경 전후 값 확인, 요청 ID로 실패 원인 검색, MySQL 구조 변경 복구 |
 
 `/login`에서 로그인한 뒤 사용함. Table Management, User Management, History Management는 관리자에게만 표시함
 
@@ -76,7 +76,20 @@ Linux AMD64와 ARM64용 폐쇄망 배포 파일을 제공함. 서버 CPU에 맞�
 
 설치 방식을 선택하면 최상위에 `env.properties`와 `db.properties`가 생성됨. 기존 파일은 유지함. `env.properties`에서 웹 주소와 포트, 관리자 ID를 설정함
 
-FULL은 첫 기동 시 웹 포트, 내부 DB 포트와 메인 관리자 비밀번호를 입력함. DB 계정과 시스템 테이블은 자동으로 생성됨. 다음 기동부터 기존 설정과 DB를 사용함
+### FULL 설치
+
+[반입 파일 확인](docs/installation/README.txt)을 마친 뒤 설치 디렉터리에서 사용할 DB에 맞는 명령 **하나만** 실행함
+
+| DB | 설치 명령 |
+|---|---|
+| PostgreSQL | `python3 scripts/select-install.py postgres full` |
+| MySQL | `python3 scripts/select-install.py mysql full` |
+
+```sh
+sh scripts/start.sh
+```
+
+첫 기동 시 웹 포트, 내부 DB 포트와 메인 관리자 비밀번호를 입력함. DB 계정과 시스템 테이블은 자동으로 생성됨. 다음 기동부터 기존 설정과 DB를 사용함
 
 ### Application 설치
 
@@ -91,6 +104,8 @@ python3 scripts/select-install.py mysql application
 ```
 
 **Application은 WAS만 설치함.** DB 서버가 이미 있어도 ApplContainer를 처음 설치할 때는 DBA가 시스템 테이블과 초기 데이터를 먼저 구성해야 함
+
+MySQL 단일 스키마와 기존 계정을 사용하면 아래 1~3단계 대신 [MySQL 단일 스키마 설치](docs/installation/MYSQL-DBA-OBJECTS.txt)를 따름. 데이터와 권한을 WAS에서만 변경하면 `DB_USE_TRIGGERS=false`로 트리거 없이 테이블을 생성하고 변경할 수 있음
 
 1. `db.properties`에서 DB 계정명, 스키마·테이블 이름과 TLS 사용 여부를 확인함. 비밀번호는 비워 둠
 2. 아래 명령으로 [DBA 전달용 파일](docs/installation/NATIVE-DB.txt)을 생성함. 설치 방식만 선택하면 `db/dba/`는 생성되지 않음
@@ -111,13 +126,53 @@ sh scripts/start.sh
 
 기동 시 WAS가 DB 접속 정보를 암호화해 저장함. 사용자 테이블이 비어 있으면 메인 관리자 비밀번호를 두 번 입력함
 
-### 중지 및 재기동
+## 기본 운영
 
-`sh scripts/stop.sh`로 중지하고 `sh scripts/start.sh`로 다시 기동함. FULL은 WAS와 DB를 함께 중지하고 Application은 WAS만 중지함. 기존 데이터와 설정은 유지됨
+배포 파일을 풀어 설치한 디렉터리에서 **설치에 사용한 계정**으로 실행함. `COMPOSE_PROJECT_NAME`을 별도로 지정했다면 새 터미널에서도 같은 이름을 사용함. 기본값은 `applcontainer`임
 
-웹 포트, 조회 한도와 같은 [운영 설정](docs/operations/OPERATIONS.txt)을 변경하면 기동 시 필요한 경우에만 컨테이너를 다시 생성함. DB 접속 계정을 변경할 때는 [설치 방식별 변경 절차](docs/operations/DB-ACCOUNTS.txt)를 따름
+### 기동 및 상태 확인
 
-FULL에서 [컨테이너만 초기화](docs/operations/OPERATIONS.txt)하려면 `sh scripts/reset.sh`를 실행함. 다시 기동하면 기존 DB와 설정으로 컨테이너를 생성함
+```sh
+sh scripts/start.sh
+sh scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" ps
+```
+
+`start.sh`는 설치 방식을 자동으로 확인하고 WAS가 요청을 받을 수 있을 때까지 기다림. 기존 설치에서는 `select-install.py`를 다시 실행할 필요가 없음
+
+기본 접속 주소는 `http://서버주소:8080/login`임. 웹 포트는 `env.properties`의 `APP_PORT`를 확인함. 최초 관리자 ID는 기본값이 `admin`이며 비밀번호는 첫 기동 시 지정한 값을 사용함
+
+### 종료 및 재기동
+
+```sh
+sh scripts/stop.sh
+```
+
+| 설치 방식 | 종료 범위 |
+|---|---|
+| FULL | WAS와 함께 설치한 DB를 중지함 |
+| Application | WAS만 중지함. 별도로 운영 중인 DB에는 영향이 없음 |
+
+`stop.sh`는 컨테이너, DB 볼륨, 설정 파일과 암호화 키를 유지함. 다시 기동할 때는 같은 디렉터리에서 `sh scripts/start.sh`를 실행함
+
+**DB를 계속 실행하면서 WAS만 재시작**할 때는 설정을 변경하지 않은 경우에 한해 아래 명령을 사용함
+
+```sh
+sh scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" restart application
+```
+
+### 설정 변경 및 로그 확인
+
+- **포트·조회 한도 변경** · `sh scripts/stop.sh`로 중지하고 `env.properties`에서 `APP_PORT`, `GRID_LIMIT` 등을 수정한 뒤 `sh scripts/start.sh`를 실행함. 단순 재시작으로는 변경한 환경변수가 반영되지 않음
+- **DB 접속 정보 변경** · [설치 방식별 변경 절차](docs/operations/DB-ACCOUNTS.txt)에 따라 `db.properties`를 변경함
+- **기동 오류 확인** · 아래 명령으로 WAS 로그를 확인함. FULL에서 DB 로그를 볼 때는 `application` 대신 `postgres` 또는 `mysql`을 사용함
+
+```sh
+sh scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" logs application
+```
+
+DBA가 직접 생성한 신규 테이블은 **Table Management → 테이블 목록 → 테이블 선택 → 관리 대상 등록**을 거쳐야 SQL Query와 Data Editor에 표시됨. MySQL 구조 변경 도중 오류가 발생하면 SQL을 다시 실행하기 전에 [History Management에서 복구 상태](docs/database/MYSQL.md#테이블-구조-변경)를 확인함
+
+FULL에서 [컨테이너만 초기화](docs/operations/OPERATIONS.txt)할 때는 `sh scripts/reset.sh`를 사용함. 컨테이너를 삭제하므로 평소 종료할 때는 `stop.sh`를 사용함
 
 ### 설치 폴더 이동
 
@@ -127,7 +182,7 @@ FULL에서 [컨테이너만 초기화](docs/operations/OPERATIONS.txt)하려면 
 
 ### WAS와 운영 스크립트 업그레이드
 
-새 배포본을 **별도 디렉터리**에 풀고 기존 설치 디렉터리에서 아래 명령을 실행함. `../new/applcontainer`는 새 배포본을 푼 경로임
+새 배포본을 **별도 디렉터리**에 풀고 체크섬을 확인함. 기존 서비스를 실행한 상태에서 기존 설치 디렉터리로 이동해 아래 명령을 실행함. `../new/applcontainer`는 새 배포본을 푼 경로임
 
 ```sh
 sh ../new/applcontainer/scripts/upgrade.sh

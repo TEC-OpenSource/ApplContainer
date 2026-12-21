@@ -93,6 +93,15 @@ public class DataRepository {
     }
 
     public Map<String, String> locked(Connection c, TableInfo t, String key) throws SQLException {
+        return lockRow(c, t, key, d.lock());
+    }
+
+    // A grant only needs a stable row. MySQL FOR UPDATE also requires a write or LOCK TABLES privilege.
+    public Map<String, String> forGrant(Connection c, TableInfo t, String key) throws SQLException {
+        return lockRow(c, t, key, " FOR SHARE");
+    }
+
+    private Map<String, String> lockRow(Connection c, TableInfo t, String key, String lock) throws SQLException {
         var pk = t.primary().getFirst();
         if (key == null) throw Problem.invalid("Primary Key가 필요합니다.");
         try (var p =
@@ -102,7 +111,7 @@ public class DataRepository {
                                 + " WHERE "
                                 + d.quote(pk.name())
                                 + "=?"
-                                + d.lock())) {
+                                + lock)) {
             p.setObject(1, pk.bind(key));
             try (var r = p.executeQuery()) {
                 if (!r.next()) throw Problem.conflict();
@@ -168,6 +177,7 @@ public class DataRepository {
                             + "=?";
         }
         if (d.mysql()) {
+            if (!insert && d instanceof Mysql mysql) mysql.invalidateRow(c, t, key, false);
             try (var p = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
                 for (int i = 0; i < args.size(); i++) p.setObject(i + 1, args.get(i));
                 p.executeUpdate();
@@ -281,6 +291,7 @@ public class DataRepository {
 
     void delete(Connection c, TableInfo t, String key) throws SQLException {
         var pk = t.primary().getFirst();
+        if (d instanceof Mysql mysql) mysql.invalidateRow(c, t, key, true);
         try (var p =
                 c.prepareStatement(
                         "DELETE FROM "

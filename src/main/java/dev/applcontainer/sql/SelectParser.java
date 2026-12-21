@@ -28,7 +28,7 @@ public class SelectParser extends Tokens {
     private final List<Object> args = new ArrayList<>();
 
     public SelectParser(String sql, Dialect d, Function<String, TableInfo> lookup) {
-        super(sql);
+        super(sql, d.mysql());
         this.d = d;
         this.lookup = lookup;
     }
@@ -236,7 +236,7 @@ public class SelectParser extends Tokens {
     private String alias(String fallback) {
         if (take("AS")) return name();
         String token = peek();
-        if ((token.startsWith("\"") || token.matches("[A-Za-z_][A-Za-z_0-9]*"))
+        if ((token.startsWith("\"") || token.startsWith("`") || token.matches("[A-Za-z_][A-Za-z_0-9]*"))
                 && !Set.of(
                                 "FROM", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "ON",
                                 "WHERE", "GROUP", "ORDER", "LIMIT", "OFFSET")

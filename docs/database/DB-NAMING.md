@@ -58,7 +58,8 @@ audit_log=AUDIT_LOG
 
 - PostgreSQL에서 `DB_NAME`은 접속할 데이터베이스입니다. `DB_SCHEMA`는 그 안의 스키마입니다. DBA가 `CREATE SCHEMA TEST`로 생성했다면 실제 이름은 `test`입니다. 대문자를 유지하려면 `CREATE SCHEMA "TEST"`로 생성합니다.
 - MySQL에서 `DB_SCHEMA`는 데이터베이스 이름입니다. `DB_NAME`은 비워 두거나 같은 이름을 지정합니다. 대소문자를 구분하려면 설치 전에 `SELECT @@lower_case_table_names` 결과가 `0`인지 확인합니다.
-- ApplContainer SQL 입력 화면에서 대문자를 유지할 업무 테이블명은 큰따옴표로 감쌉니다. 예를 들어 `SELECT * FROM "TEST"."ASSETS"`로 조회합니다.
+- SQL 입력 화면에서 PostgreSQL은 큰따옴표가 없는 이름을 소문자로 처리합니다. 대문자 이름은 `SELECT * FROM "TEST"."ASSETS"`처럼 입력합니다.
+- MySQL은 입력한 이름의 대소문자를 유지합니다. 스키마·테이블·컬럼 이름을 실제 이름과 맞춥니다. `SELECT * FROM TEST.ASSETS` 또는 `` SELECT * FROM `TEST`.`ASSETS` ``처럼 입력합니다. 기존 큰따옴표 표기도 지원합니다.
 
 스키마를 분리할 때는 `DB_SCHEMA=`를 비워 두고 각 스키마의 실제 이름을 지정합니다. 일부 스키마만 합치거나 대소문자로만 구분하는 설정은 사용할 수 없습니다.
 

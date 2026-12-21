@@ -43,6 +43,10 @@ DDL_PASSWORD=
 
 # 권한은 계정에 직접 부여하거나 로그인 시 활성화되는 ROLE로 부여합니다. ROLE 이름은 입력하지 않습니다.
 
+# MySQL Application 단일 스키마에서 WAS로만 변경할 때 아래 주석을 해제합니다.
+# 신규 설치 SQL은 python3 scripts/configure-db.py --existing-accounts 로 생성합니다.
+# DB_USE_TRIGGERS=false
+
 # 스키마 이름 (MySQL은 데이터베이스 이름)
 # 한 개만 사용하면 DB_SCHEMA에 실제 이름을 입력하고 개별 스키마 이름은 기본값으로 둡니다.
 # 네 개를 사용하면 DB_SCHEMA를 비우고 각 스키마 이름을 지정합니다.

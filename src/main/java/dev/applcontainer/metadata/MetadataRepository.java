@@ -45,7 +45,9 @@ public class MetadataRepository {
                                     && ddl.names().businessTable(rows.getString("TABLE_NAME")))
                                 result.add(rows.getString("TABLE_NAME"));
                     }
-                    if (dialect instanceof Mysql mysql && mysql.managedIds()) {
+                    if (dialect instanceof Mysql mysql && mysql.wasManaged()) {
+                        result.retainAll(mysql.innodbTables(c));
+                    } else if (dialect instanceof Mysql mysql && mysql.managedIds()) {
                         var prepared = new ArrayList<String>();
                         for (String name : result)
                             if (dialect.relation(c, name) >= 0) prepared.add(name);
@@ -96,6 +98,8 @@ public class MetadataRepository {
                 int code = r.getInt("DATA_TYPE"), size = r.getInt("COLUMN_SIZE");
                 var type = Values.type(code, nativeType);
                 boolean generated = "YES".equals(r.getString("IS_GENERATEDCOLUMN"));
+                if (generated && dialect instanceof Mysql mysql)
+                    generated = mysql.computed(c, name, col);
                 boolean identity = "YES".equals(r.getString("IS_AUTOINCREMENT"));
                 cols.add(
                         new TableInfo.Column(

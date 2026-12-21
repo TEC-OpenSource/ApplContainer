@@ -123,9 +123,16 @@ public class Login {
                 .logout(logout -> logout.logoutSuccessUrl("/login?logout"))
                 .exceptionHandling(
                         errors ->
-                                errors.defaultAuthenticationEntryPointFor(
-                                        (req, res, ex) -> res.sendError(401),
-                                        req -> req.getRequestURI().startsWith("/api/")))
+                                errors.authenticationEntryPoint((req, res, ex) -> {
+                                    String path = req.getServletPath();
+                                    if (path.equals("/api") || path.startsWith("/api/")) {
+                                        res.sendError(401);
+                                    } else if ("GET".equals(req.getMethod()) && !dev.applcontainer.web.Pages.isPage(path)) {
+                                        res.sendError(404);
+                                    } else {
+                                        res.sendRedirect(req.getContextPath() + "/login");
+                                    }
+                                }))
                 .build();
     }
 }

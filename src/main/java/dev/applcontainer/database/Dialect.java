@@ -17,6 +17,10 @@ public interface Dialect {
         return false;
     }
 
+    default boolean wasManaged() {
+        return false;
+    }
+
     default String exact(String column) {
         return column + " COLLATE \"C\" = ?";
     }

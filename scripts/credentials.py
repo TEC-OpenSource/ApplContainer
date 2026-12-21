@@ -436,7 +436,18 @@ def objects_by_dba(engine, mapping, seen):
     return True
 
 
+def was_managed(engine, mapping, dba):
+    value = mapping.pop('DB_USE_TRIGGERS', 'true').lower()
+    if value not in ('true', 'false'):
+        raise ValueError('DB_USE_TRIGGERS must be true or false')
+    if value == 'false' and (engine != 'mysql' or not mapping.get('DB_SCHEMA') or dba):
+        raise ValueError('DB_USE_TRIGGERS=false requires MySQL Application, DB_SCHEMA and DB_OBJECTS_BY_DBA=false')
+    return value == 'false'
+
+
 def native_mapping(engine, mapping, dba=False):
+    mapping = mapping.copy()
+    was = was_managed(engine, mapping, dba)
     mapping = schema_mapping(engine, mapping)
     defaults = {k: v for k, v in default_names().items() if k not in LOGINS.values()}
     if mapping.keys() - defaults.keys():
@@ -454,6 +465,8 @@ def native_mapping(engine, mapping, dba=False):
     settings = {'appl.db.existing': 'true', 'spring.flyway.enabled': 'false', 'appl.db.engine': engine}
     if dba:
         settings['appl.db.objects-by-dba'] = 'true'
+    if was:
+        settings['appl.db.use-triggers'] = 'false'
     for key, value in sorted(mapping.items()):
         settings[f'appl.db.names[{key}]'] = value
     return ''.join(f'{key}={value}\n' for key, value in settings.items())

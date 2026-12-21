@@ -60,7 +60,9 @@ public class TableService {
         actor.requireAdmin();
         var registered = new HashMap<String, Entry>();
         access.entries(actor).forEach(e -> registered.put(e.name(), e));
+        var pending = access.pendingTables();
         return metadata.names().stream()
+                .filter(name -> !pending.contains(name))
                 .sorted()
                 .map(
                         name -> {

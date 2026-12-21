@@ -11,9 +11,12 @@ ApplContainer | DB 권한 및 설치 객체 사전 검토 요청
 
    최초 설치 기준       시스템 테이블   함수   시스템 트리거   초기 데이터
    MySQL                   15개         2개         6개           6행
+   MySQL (WAS 전용)        15개         0개         0개           6행
    PostgreSQL              14개         5개         3개           5행
 
    설치 중에만 쓰는 객체와 운영 중 업무 테이블에 추가하는 트리거는 집계에서 제외했습니다.
+   WAS 전용은 기존 MySQL 단일 스키마에서 DB_USE_TRIGGERS=false로 새로 설치하는 경우입니다.
+   아래의 함수·트리거 및 실행 권한 대신 docs/installation/MYSQL-DBA-OBJECTS.txt의 계정별 권한 예시를 사용합니다.
 
 1. 확인 요청 사항
 
@@ -129,7 +132,7 @@ ApplContainer | DB 권한 및 설치 객체 사전 검토 요청
    ddl_user
      log_data.audit_log              등록
      MySQL
-       table_data 전체                 SELECT, INSERT, CREATE, ALTER, DROP, TRIGGER, LOCK TABLES
+       table_data 전체                 SELECT, INSERT, CREATE, ALTER, TRIGGER
        policy_data.table_registry      조회·등록·수정·삭제
        policy_data.row_edit_grants     조회·등록·삭제, 수정(key_name)
        policy_data.attribute_mappings  조회·수정
@@ -145,8 +148,9 @@ ApplContainer | DB 권한 및 설치 객체 사전 검토 요청
    권한 검토 시 유의 사항
    - 감사 이력은 위 네 계정에 UPDATE, DELETE를 부여하지 않습니다. log_data 전체에 수정·삭제
      권한을 부여하면 되돌리기 정보 외에 audit_log도 직접 수정·삭제할 수 있습니다.
-   - MySQL에서 table_data의 DROP은 업무 DB 자체에도 적용됩니다. TRIGGER는 행 권한 및
-     되돌리기 정보 정리, LOCK TABLES와 INSERT는 구조 변경 중 데이터 복사에 사용합니다.
+   - MySQL에서 구조 변경은 ALTER TABLE 한 문장으로 실행합니다. 업무 DB에는 CREATE, ALTER,
+     INSERT, SELECT가 필요합니다. 트리거를 사용하는 경우에는 TRIGGER도 필요합니다.
+     미리보기와 복구는 별도 테이블을 만들지 않습니다. DROP과 LOCK TABLES는 요구하지 않습니다.
    - PostgreSQL은 접속 계정에 CONNECT를 부여하고 app_user는 네 스키마 모두,
      crud_user와 ddl_user는 table_data, policy_data, log_data, query_user는 table_data를
      사용합니다. 스키마 USAGE만으로 테이블 조회가 허용되지는 않습니다.
@@ -178,7 +182,7 @@ ApplContainer | DB 권한 및 설치 객체 사전 검토 요청
    운영 중 생성하는 객체
      지원되는 단일 PK 업무 테이블에는 AFTER DELETE 2개, AFTER UPDATE 2개를 부착합니다.
      appl_delete_*와 appl_update_*는 행 권한과 되돌리기 정보를 정리합니다.
-     구조 변경 시 appl_work_* 작업 테이블을 사용합니다. DBA가 미리 생성할 필요는 없습니다.
+     단일 스키마에서 DB_USE_TRIGGERS=false로 새로 설치하면 관리 함수와 트리거를 생성하지 않습니다.
 
 6. PostgreSQL 설치 및 운영 객체
 
@@ -205,7 +209,7 @@ ApplContainer | DB 권한 및 설치 객체 사전 검토 요청
 
    운영 중 생성하는 객체
      행별 권한 설정 시 appl_row_grants_change와 appl_row_grants_reset을 연결합니다.
-     구조 변경 미리보기에는 preview_* 작업 테이블을 사용합니다.
+     구조 변경 미리보기는 메타데이터와 기존 데이터를 읽어 계산합니다.
 
 7. 초기 설정 데이터와 확인 기준
 
@@ -233,7 +237,7 @@ ApplContainer | DB 권한 및 설치 객체 사전 검토 요청
      app_role     SELECT, INSERT, UPDATE, DELETE
      crud_role    SELECT, INSERT, UPDATE, DELETE, EXECUTE
      query_role   SELECT, EXECUTE
-     ddl_role     SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, TRIGGER, LOCK TABLES, EXECUTE
+     ddl_role     SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, TRIGGER, EXECUTE
 
    WAS는 업무 화면에서 시스템 테이블 접근을 차단합니다. DB에 직접 접속하면 query_role로
    사용자와 감사 데이터를 읽을 수 있고 쓰기 권한이 있는 ROLE로 변경할 수 있습니다.

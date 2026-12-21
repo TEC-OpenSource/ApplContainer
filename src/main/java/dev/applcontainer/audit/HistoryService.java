@@ -33,7 +33,7 @@ public class HistoryService {
             SELECT h.id,h.occurred_at,h.actor_id,u.username,h.actor_role,h.table_id,
                    COALESCE(h.target_name,t.table_name) AS table_name,
                    CASE WHEN h.request_id IS NOT NULL THEN h.row_key END AS row_key,h.operation,
-                   h.result,h.request_id,h.operation_id
+                   CASE WHEN h.result='RECOVERY_NEEDED' THEN 'RECOVERY_REQUIRED' ELSE h.result END AS result,h.request_id,h.operation_id
             """;
     private static final String FROM = """
              FROM {logs}.audit_log h
@@ -64,7 +64,7 @@ public class HistoryService {
         access.actor().requireAdmin();
         if (limit < 1 || limit > 100 || beforeId != null && beforeId < 1
                 || table.length() > 64 || operation.length() > 64
-                || !Set.of("", "SUCCESS", "FAILURE").contains(result)
+                || !Set.of("", "SUCCESS", "FAILURE", "PENDING", "RECOVERY_REQUIRED", "RECOVERED").contains(result)
                 || (operationId == null) != (tableId == null) || tableId != null && tableId < 1)
             throw Problem.invalid("이력 조회 조건을 확인하세요.");
         var sql = new StringBuilder(COLUMNS).append(FROM).append(" WHERE 1=1");
@@ -79,7 +79,7 @@ public class HistoryService {
         }
         if (!result.isEmpty()) {
             sql.append(" AND h.result=?");
-            params.add(result);
+            params.add(result.equals("RECOVERY_REQUIRED") ? "RECOVERY_NEEDED" : result);
         }
         if (!table.isEmpty()) {
             sql.append(partialTable

@@ -94,7 +94,7 @@ public record TableDefinition(
             boolean hasDefault,
             String value,
             String replacedConstraint) {
-        public String clause(Dialect d, String constraint, boolean reset, boolean preview) {
+        public String clause(Dialect d, String constraint) {
             String col = column == null ? "" : d.quote(column);
             return switch (action) {
                 case ADD ->
@@ -110,8 +110,7 @@ public record TableDefinition(
                         "ALTER COLUMN "
                                 + col
                                 + " TYPE "
-                                + d.type(type)
-                                + (reset ? " USING NULL::" + d.type(type) : "");
+                                + d.type(type);
                 case REQUIRED, NULLABLE ->
                         "ALTER COLUMN "
                                 + col
@@ -125,7 +124,7 @@ public record TableDefinition(
                                         ? ""
                                         : "DROP CONSTRAINT " + d.quote(constraint) + " RESTRICT, ")
                                 + "ADD "
-                                + (target == null || preview
+                                + (target == null
                                         ? ""
                                         : "CONSTRAINT " + d.quote(target) + " ")
                                 + (action == Action.PRIMARY ? "PRIMARY KEY" : "UNIQUE")

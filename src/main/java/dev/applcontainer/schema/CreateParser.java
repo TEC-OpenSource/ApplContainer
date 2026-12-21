@@ -8,7 +8,11 @@ import java.util.*;
 
 public class CreateParser extends Tokens {
     public CreateParser(String input) {
-        super(input);
+        this(input, false);
+    }
+
+    public CreateParser(String input, boolean mysql) {
+        super(input, mysql);
     }
 
     public TableDefinition parse(String schema) {

@@ -46,6 +46,22 @@ class DatabaseErrorsTest {
     }
 
     @Test
+    void distinguishesMysqlLoginChecksFromTriggerPolicy() {
+        for (String login : new String[]{"CRUD", "QUERY"}) {
+            var detail = FailureDetail.describe(new SQLException("secret", "42000", 1142),
+                    "TABLE_ACCESS_" + login, "MySQL", 1);
+            assertEquals("DB_PRIVILEGE", detail.code());
+            assertTrue(detail.hint().contains(login + "_USER"));
+            assertFalse(detail.hint().contains("secret"));
+        }
+        var trigger = FailureDetail.describe(new SQLException("secret", "42000", 1142), "ROW_TRIGGERS", "MySQL", 1);
+        assertTrue(trigger.hint().contains("TRIGGER"));
+        assertFalse(trigger.hint().contains("log_bin"));
+        var routine = FailureDetail.describe(new SQLException("secret", "42000", 1370), "TABLE_IDENTITY", "MySQL", 1);
+        assertTrue(routine.hint().contains("EXECUTE"));
+    }
+
+    @Test
     void sameRequestIdButOnlyAdminsSeeDatabaseDetails() throws Exception {
         var filter = new EventContext(new SchemaNames("business", "staff", "logs"));
         var logger = (Logger) LoggerFactory.getLogger("operations");
