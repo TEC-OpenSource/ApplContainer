@@ -225,11 +225,18 @@ def active_was(root, mode, engine):
     return app
 
 
+def application_entrypoint(value):
+    # Podman 4.4 joins the arguments with spaces. Never execute or parse that string.
+    return value == ENTRYPOINT or value == ' '.join(ENTRYPOINT)
+
+
 def creation_args(app, old, new):
     # Only replay the packaged Podman Compose arguments, never a command string via a shell.
     args = list(app['Config'].get('CreateCommand') or [])
+    if not application_entrypoint(app['Config'].get('Entrypoint')):
+        raise ValueError('WAS 시작 명령(Config.Entrypoint)이 배포본과 달라 업그레이드를 중단합니다.')
     if (len(args) < 4 or Path(args[0]).name != 'podman' or args[1] not in ('create', 'run')
-            or args[-1] != old or app['Config']['Entrypoint'] != ENTRYPOINT
+            or args[-1] != old
             or any(arg.partition('=')[0] in ('--replace', '--rm', '--privileged', '--cidfile') for arg in args)
             or args.count('--name=' + app['Name'].lstrip('/')) != 1):
         raise ValueError('지원하는 Podman Compose WAS 생성 설정을 확인할 수 없습니다.')

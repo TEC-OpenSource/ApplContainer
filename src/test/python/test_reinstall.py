@@ -50,6 +50,28 @@ class ReinstallTest(unittest.TestCase):
             service['replacement']('trial')
         self.podman.assert_not_called()
 
+    def test_podman_44_string_entrypoint_passes_preflight_and_recheck(self):
+        self.old['Config']['Entrypoint'] = '/bin/sh /opt/appl-scripts/start-service.sh application'
+        with patch('builtins.print'):
+            service['replacement']('trial', preflight=True)
+        self.assertEqual(service['replacement']('trial'), (self.old, self.origin))
+        self.assertEqual(self.pending.read_text(), 'old')
+        self.podman.assert_not_called()
+
+    def test_rejected_checks_identify_the_cause_without_exposing_settings(self):
+        self.old['Config']['Entrypoint'] = ' '.join(upgrade.ENTRYPOINT) + ' extra-secret'
+        self.old['Config']['Env'] = ['DB_URL=jdbc:mysql://private-host/test']
+        self.old['Config']['Labels']['com.docker.compose.project'] = 'another'
+        with self.assertRaises(ValueError) as error:
+            service['replacement']('trial', preflight=True)
+        message = str(error.exception)
+        for field in ('Entrypoint', 'DB_URL', 'project'):
+            self.assertIn(field, message)
+        self.assertNotIn('extra-secret', message)
+        self.assertNotIn('private-host', message)
+        self.assertFalse(self.pending.exists())
+        self.podman.assert_not_called()
+
     def test_installed_or_copied_settings_do_not_trigger_replacement(self):
         for name in ('.install-state.json', '.vault/ready', '.vault/application/secrets.cms',
                      '.keys/application/private.pem'):
@@ -82,6 +104,7 @@ class ReinstallTest(unittest.TestCase):
     def test_remove_only_after_new_was_is_ready(self):
         self.pending.write_text('old')
         new = self.application('new', self.root, '2.1.1')
+        new['Config']['Entrypoint'] = ' '.join(upgrade.ENTRYPOINT)
         order = Mock()
         order.attach_mock(self.podman, 'podman')
         with patch.object(upgrade, 'inspect', return_value=[new]), patch.object(upgrade, 'wait_ready', order.ready), \

@@ -130,23 +130,38 @@ def protect_database(project, engine):
 
 
 def verify_application(item, project, origin):
-    from upgrade import ENTRYPOINT, TAG
+    from upgrade import TAG, application_entrypoint
     config = item['Config']
     labels = config.get('Labels') or {}
     mounts = item['Mounts']
     required = service_mounts('application')
     sources = {m['Destination']: m.get('Source') for m in mounts if m.get('Type') == 'bind'}
     allowed = set(required) | {'/etc/appl-tls', '/run/secrets/IM_SETTINGS_KEY', '/run/appl-private'}
-    if (item.get('Name', '').lstrip('/') != project + '_application_1'
-            or labels.get('com.docker.compose.project') != project
-            or labels.get('io.podman.compose.project', project) != project
-            or labels.get('com.docker.compose.service') != 'application'
-            or labels.get('com.docker.compose.project.working_dir') != str(origin)
-            or not TAG.fullmatch(item.get('ImageName') or '') or config.get('Entrypoint') != ENTRYPOINT
-            or item.get('Dependencies') or any(s.startswith('DB_URL=') for s in config.get('Env') or [])
-            or any(sources.get(dest) != str(origin / path) for dest, path in required.items())
-            or any(m.get('Type') not in ('bind', 'tmpfs') or m['Destination'] not in allowed for m in mounts)):
-        raise ValueError('기존 컨테이너가 같은 프로젝트의 Application WAS인지 확인할 수 없어 교체하지 않습니다.')
+    # Report the failed checks without exposing commands, credentials or DB URLs.
+    issues = []
+    if item.get('Name', '').lstrip('/') != project + '_application_1':
+        issues.append('컨테이너 이름(Name)')
+    if (labels.get('com.docker.compose.project') != project
+            or labels.get('io.podman.compose.project', project) != project):
+        issues.append('Compose 프로젝트(project)')
+    if labels.get('com.docker.compose.service') != 'application':
+        issues.append('Compose 서비스(service)')
+    if labels.get('com.docker.compose.project.working_dir') != str(origin):
+        issues.append('설치 경로(working_dir)')
+    if not TAG.fullmatch(item.get('ImageName') or ''):
+        issues.append('WAS 이미지(ImageName)')
+    if not application_entrypoint(config.get('Entrypoint')):
+        issues.append('WAS 시작 명령(Config.Entrypoint)')
+    if item.get('Dependencies') or any(s.startswith('DB_URL=') for s in config.get('Env') or []):
+        issues.append('FULL 또는 다른 컨테이너 연결(Dependencies, DB_URL)')
+    for dest, path in required.items():
+        if sources.get(dest) != str(origin / path):
+            issues.append('필수 마운트 ' + dest)
+    if any(m.get('Type') not in ('bind', 'tmpfs') or m['Destination'] not in allowed for m in mounts):
+        issues.append('추가 볼륨 또는 마운트(Mounts)')
+    if issues:
+        raise ValueError('Application WAS 교체 중단. 배포본과 다른 항목: ' + ', '.join(issues)
+                         + '. docs/operations/TROUBLESHOOTING.txt 15번을 확인하세요.')
 
 
 def replacement(project, preflight=False):

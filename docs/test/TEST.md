@@ -23,6 +23,17 @@ export TESTCONTAINERS_RYUK_DISABLED=true
 
 Linux Rootless Podman은 사용자 소켓을 활성화한 뒤 `DOCKER_HOST=unix://${XDG_RUNTIME_DIR}/podman/podman.sock`으로 설정할 수 있습니다. 테스트는 실제 PostgreSQL과 MySQL 컨테이너를 사용합니다. 최초 실행 전에 두 DB 이미지가 필요합니다. [Testcontainers 런타임 문서](https://java.testcontainers.org/supported_docker_environment/)
 
+## v2.2.0 폐쇄망 배포본 검증
+
+2026-12-22에 macOS ARM64, Rootless Podman 6.1.4, podman-compose 1.0.6에서 확인했습니다. Temurin JDK 25와 PostgreSQL 18.7, MySQL 9.7.4.1을 사용한 Maven 테스트 148건과 Python 테스트 115건이 모두 통과했습니다.
+
+- **배포 파일** · AMD64와 ARM64 tar의 SHA-256, 내부 파일 각 140개의 체크섬과 셸 스크립트 7개의 실행 권한을 확인했습니다. 세 OCI 이미지의 태그, 아키텍처, 이미지 ID와 레이어를 검사했습니다. 두 WAS 이미지에서 JAR 항목 519개가 별도 빌드와 일치했습니다.
+- **Podman 호환성** · [Podman 4.4.1의 구현](https://github.com/containers/podman/blob/v4.4.1/libpod/container_inspect.go)에 맞춰 테스트 중 `podman container inspect`가 반환한 `Config.Entrypoint` 배열을 공백으로 연결한 문자열로 변환했습니다. 실제 컨테이너와 DB를 사용했으며 스크립트, 이미지와 DB 접속 검증은 그대로 실행했습니다. 명령에 다른 인자가 추가되면 교체가 거부되는지도 단위 테스트로 확인했습니다.
+- **외부 MySQL 재설치** · ARM64와 AMD64 WAS에서 각각 v2.1.2를 실행한 뒤 원래 설치 경로를 비웠습니다. 같은 경로에 v2.1.2를 다시 풀면 기존 WAS 확인 오류가 발생했습니다. 같은 조건에서 v2.2.0 원본을 풀고 `python3 scripts/select-install.py mysql application`, `db.properties` 입력, `./scripts/start.sh` 순서로 기동했습니다. 별도 패치 없이 WAS 한 개만 남았고 외부 DB의 컨테이너 ID와 기동 시각이 유지됐습니다. 교체 직후와 중지·재기동 후에 기존 계정으로 로그인하고 테스트 행을 확인했습니다.
+- **PostgreSQL FULL** · ARM64에서 v2.1.2를 기동하고 별도 폴더에 푼 v2.2.0의 `./scripts/upgrade.sh --check`와 `./scripts/upgrade.sh`를 실행했습니다. DB 컨테이너 ID와 기동 시각, 설정 파일, 키와 암호문이 유지됐습니다. 키가 없는 새 설치 폴더에서는 기동이 차단됐습니다. 업그레이드와 중지·재기동 후 각각 로그인과 테스트 행을 확인했습니다.
+
+AMD64 WAS는 ARM64 장비에서 에뮬레이션으로 실행했습니다. 외부 MySQL은 ARM64 컨테이너를 사용했습니다. 네이티브 AMD64 서버, Podman 4.4.1 엔진과 실제 반입 대상 서버에서는 실행하지 않았습니다.
+
 ## v2.1.2 폐쇄망 배포본 검증
 
 2026-12-22에 macOS ARM64, Rootless Podman 6.1.4, podman-compose 1.0.6에서 확인했습니다. Temurin JDK 25와 PostgreSQL 18.7, MySQL 9.7.4.1을 사용한 Maven 테스트 148건과 Python 테스트 112건이 모두 통과했습니다.

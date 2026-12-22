@@ -5,8 +5,8 @@ APP_HOME은 scripts 디렉터리의 상위 폴더입니다. 다음 중 필요한
 
    신규 설치         아래 1번과 2번을 진행한 뒤 ./scripts/start.sh를 실행합니다.
    같은 버전 이동    새 위치에 같은 버전을 풀고 ./scripts/relocate.sh를 실행합니다. docs/operations/OPERATIONS.txt 참고
-   기존 경로 업그레이드   v2.1.1 이하에서 올릴 때는 새 tar를 별도 폴더에 풀고 새 폴더에서 ./scripts/upgrade.sh를 실행합니다.
-                         v2.1.2 이상이 설치돼 있으면 기존 폴더에 새 tar와 .sha256을 넣고 ./scripts/upgrade.sh를 실행합니다.
+   기존 경로 업그레이드   v2.1.2 이하에서 올릴 때는 새 tar를 별도 폴더에 풀고 새 폴더에서 ./scripts/upgrade.sh를 실행합니다.
+                         v2.2.0 이상이 설치돼 있으면 기존 폴더에 새 tar와 .sha256을 넣고 ./scripts/upgrade.sh를 실행합니다.
                          자세한 절차는 docs/operations/UPGRADE.txt 2번을 참고합니다.
 
 기존 설치를 유지하려면 원래 폴더를 지우지 않습니다. 이동과 업그레이드 때는 2번의 설치 방식을 다시 선택하지 않습니다.
@@ -20,7 +20,15 @@ APP_HOME은 scripts 디렉터리의 상위 폴더입니다. 다음 중 필요한
    그대로 사용합니다. 기본값은 applcontainer입니다. 기존 컨테이너를 먼저 삭제할 필요가 없습니다.
 
    Application
-     아래 1번과 2-2번을 진행합니다. 기존 외부 DB라면 최초 설치 SQL은 생략합니다.
+     v2.1.2에서 기존 WAS 확인 중 오류가 났다면 아래 1번에 따라 v2.2.0을 빈 폴더에 풉니다.
+     이미 ApplContainer가 설치된 외부 MySQL에 연결할 때는 새 폴더에서 다음 순서로 진행합니다.
+
+       python3 scripts/select-install.py mysql application
+       vi db.properties
+       ./scripts/start.sh
+
+     기존 설치 SQL과 별도 패치는 실행하지 않습니다. @vault만 복사하면 이전 키가 없어 접속할 수 없습니다.
+     접속 정보는 아래 2-2번의 B를 참고합니다. PostgreSQL은 mysql 대신 postgres를 입력합니다.
      db.properties에 실제 DB 접속 정보와 스키마·테이블 이름을 다시 입력하고 ./scripts/start.sh를 실행합니다.
      처음 기동할 때 같은 프로젝트에 같은 버전 또는 이전 버전의 Application WAS가 있으면 교체합니다.
      DB 접속을 확인한 뒤 기존 WAS를 중지합니다. 새 WAS가 정상 응답하면 기존 WAS 컨테이너만 제거합니다.
@@ -38,7 +46,7 @@ APP_HOME은 scripts 디렉터리의 상위 폴더입니다. 다음 중 필요한
    빈 디렉터리에 tar와 .tar.sha256을 두고 실제 파일명으로 아래 명령을 실행합니다.
    두 번의 체크섬 검사가 모두 성공한 뒤 설정을 수정합니다.
 
-   archive=applcontainer-2.1.2-linux-amd64.tar
+   archive=applcontainer-2.2.0-linux-amd64.tar
    sha256sum -c "$archive.sha256"
    tar -xf "$archive"
    cd applcontainer

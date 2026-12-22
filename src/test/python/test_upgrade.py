@@ -227,6 +227,18 @@ class UpgradeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             upgrade['creation_args'](self.app, self.old[0], self.new[0])
 
+    def test_podman_entrypoint_formats_must_match_the_exact_was_command(self):
+        create = upgrade['creation_args']
+        expected = create(self.app, self.old[0], self.new[0])
+        command = '/bin/sh /opt/appl-scripts/start-service.sh application'
+        self.app['Config']['Entrypoint'] = command
+        self.assertEqual(create(self.app, self.old[0], self.new[0]), expected)
+        for other in (None, '', command + ' extra', [command], command.replace('application', 'mysql'),
+                      ['/bin/sh', '-c', command]):
+            self.app['Config']['Entrypoint'] = other
+            with self.assertRaisesRegex(ValueError, 'Entrypoint'):
+                create(self.app, self.old[0], self.new[0])
+
     def test_wrong_architecture_and_invalid_manifest(self):
         manifest = self.package / 'IMAGES.txt'
         manifest.write_text(manifest.read_text().replace('arm64', 'amd64'))
