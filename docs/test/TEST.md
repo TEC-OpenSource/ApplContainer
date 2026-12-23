@@ -23,6 +23,17 @@ export TESTCONTAINERS_RYUK_DISABLED=true
 
 Linux Rootless Podman은 사용자 소켓을 활성화한 뒤 `DOCKER_HOST=unix://${XDG_RUNTIME_DIR}/podman/podman.sock`으로 설정할 수 있습니다. 테스트는 실제 PostgreSQL과 MySQL 컨테이너를 사용합니다. 최초 실행 전에 두 DB 이미지가 필요합니다. [Testcontainers 런타임 문서](https://java.testcontainers.org/supported_docker_environment/)
 
+## v2.3.0 폐쇄망 배포본 검증
+
+2026-12-23에 macOS ARM64, Rootless Podman 6.1.4, podman-compose 1.0.6에서 확인했습니다. Temurin JDK 25로 PostgreSQL 18.7과 MySQL 9.7.4.1을 사용하는 Maven 테스트 148건을 실행했습니다. Chromium 화면 전환 검사를 포함한 Python 테스트 124건도 모두 통과했습니다.
+
+- **배포 파일** · AMD64와 ARM64 tar의 SHA-256, 내부 파일 각 140개의 체크섬, 실행 권한과 OCI 이미지의 CPU 및 ID를 확인했습니다. 설치별 키와 접속 설정은 포함하지 않습니다.
+- **PostgreSQL FULL** · ARM64에서 신규 설치와 v2.2.0 업그레이드를 확인했습니다. 새 배포본의 `upgrade.sh`가 기존 DB 컨테이너를 그대로 사용했습니다. IM 키가 없으면 생성하고, 기존 키를 따옴표로 감싸서 제공한 경우에도 같은 값을 연결했습니다. 설치 폴더를 옮긴 뒤 저장한 IM 비밀번호와 예제 데이터를 확인했습니다.
+- **외부 MySQL Application** · AMD64 WAS를 에뮬레이션으로 실행해 별도의 MySQL 8.4.7 단일 스키마에 연결했습니다. 계정별 기본 ROLE을 사용하고 트리거 없이 설치했습니다. 재기동 후에도 IM 키와 DB에 저장한 암호문이 유지됐습니다.
+- **화면 확인** · 권한 방식을 바꾸기 전에 Esc와 취소로 닫으면 요청이 없고, 바로 다시 열어 적용하면 PUT 요청이 한 번 발생했습니다. CSV 두 파일과 SQL로 5행을 등록했습니다. S001의 금액을 수정하고 되돌리면 검색 결과가 1 / 5행으로 유지되고 금액은 30.00에서 25.75로 복원됐습니다. IM 속성 매핑의 Tab 입력과 SQL Query에서 Data Editor로 이동할 때의 콘솔 오류도 확인했습니다.
+
+IM 설정에는 테스트용 계정을 사용했습니다. 저장한 비밀번호를 읽어 연결을 시도하는 단계까지만 확인했습니다. 실제 사내 Oracle, 네이티브 AMD64 서버와 Podman 4.4.1에서는 실행하지 않았습니다.
+
 ## v2.2.0 폐쇄망 배포본 검증
 
 2026-12-22에 macOS ARM64, Rootless Podman 6.1.4, podman-compose 1.0.6에서 확인했습니다. Temurin JDK 25와 PostgreSQL 18.7, MySQL 9.7.4.1을 사용한 Maven 테스트 148건과 Python 테스트 115건이 모두 통과했습니다.
@@ -69,6 +80,20 @@ AMD64 WAS는 ARM64 장비에서 에뮬레이션으로 실행했습니다. 외부
 - ARM64 Application은 별도 MySQL 8.4.7과 같은 테스트 네트워크에 연결했습니다. 단일 스키마, 대문자 사용자 테이블 이름, 기존 접속 계정 4개와 `DB_USE_TRIGGERS=false`를 설정했습니다. 생성한 DBA SQL을 적용하고 최초 관리자 로그인, 업무 테이블 생성, 행 등록과 조회를 확인했습니다. 트리거가 없는 상태에서 대상 테이블에만 DROP 권한을 부여하고 삭제 및 이력 조회를 확인했습니다.
 
 네이티브 AMD64 서버, Podman 4.4.1과 위에 명시하지 않은 설치 조합은 이번 배포본으로 확인하지 않았습니다.
+
+## SQL Query에서 Data Editor로 이동
+
+[Data Editor 예제](../../example/data-editor/README.md)의 `test_input` 테이블에 `S001`을 등록한 뒤 실행합니다. 테스트용 WAS 주소와 Playwright가 필요합니다. `APPL_TEST_URL`을 지정하지 않으면 이 테스트를 건너뜁니다.
+
+```sh
+APPL_TEST_URL=http://127.0.0.1:8080 python3 -B -m unittest discover -s src/test/python -p test_monaco.py
+```
+
+기본 계정은 `admin` / `admin`입니다. 계정이 다르면 `APPL_TEST_USER`와 `APPL_TEST_PASSWORD`를 설정합니다. 설치된 Whale을 사용하려면 `APPL_TEST_BROWSER`에 실행 파일 경로를 지정합니다.
+
+SQL Query에서 `S001`을 조회하고 Data Editor에서 **SQL 직접 입력 → 변경 내용 확인 → 취소**를 두 번 반복합니다. 첫 방문과 재방문에서 브라우저 오류를 확인하며 데이터는 변경하지 않습니다.
+
+브라우저 자동화에서는 각 편집기에 `data-editor-ready="true"`가 표시된 뒤 Monaco API를 호출합니다. 모듈을 불러오는 도중에 `getEditors()`를 호출하면 서비스 등록이 끝나기 전에 편집기가 초기화돼 `UNKNOWN service` 오류가 발생할 수 있습니다.
 
 ## SQL 힌트 자동완성
 

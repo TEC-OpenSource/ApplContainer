@@ -95,8 +95,7 @@ async function applySql() {
         await request(tablePath(id) + '/rows', operation === 'INSERT' ? 'POST' : 'DELETE', change);
     }
     if (String(currentId) === String(id)) {
-        await selectTable(currentId);
-        showMessage((bulk ? '일괄 수정' : operation) + ' · ' + comma(count) + '행을 반영했습니다.');
+        await selectTable(currentId, (bulk ? '일괄 수정' : operation) + ' · ' + comma(count) + '행을 반영했습니다.');
     }
 }
 
@@ -121,8 +120,7 @@ async function undoUpdate() {
     }
     if (recentUpdates.get(id) === receipt) recentUpdates.delete(id);
     if (String(currentId) === id) {
-        await selectTable(id);
-        showMessage(receipt.rows ? comma(receipt.rows.length) + '행 전체를 되돌렸습니다.' : '수정 전 값으로 되돌렸습니다.');
+        await selectTable(id, receipt.rows ? comma(receipt.rows.length) + '행 전체를 되돌렸습니다.' : '수정 전 값으로 되돌렸습니다.');
     }
 }
 
@@ -134,8 +132,94 @@ function updateUpload() {
     byId('excel-import').disabled = byId('choose-xlsx').disabled || !file;
 }
 
+function setupUpload() {
+    const input = byId('xlsx'), dialog = byId('excel-dialog'), summary = byId('excel-summary');
+    const confirm = byId('excel-confirm'), cancel = byId('excel-cancel');
+    let uploadId, pending;
+    byId('choose-xlsx').onclick = () => input.click();
+    input.onchange = () => {
+        showMessage('');
+        updateUpload();
+    };
+    dialog.oncancel = event => { if (cancel.disabled) event.preventDefault(); };
+    dialog.onclose = () => {
+        if (dialog.open) return;
+        pending = null;
+        confirm.disabled = true;
+        summary.textContent = byId('excel-preview-data').textContent = '';
+        summary.classList.remove('error');
+        showNote('excel-retry', '');
+    };
+    function excelIssues(error) {
+        const network = !error.status && !error.issues;
+        showError(network ? new Error('서버 응답을 확인하지 못했습니다.') : error, summary, input.files[0].name + ' · ');
+        byId('excel-preview-data').textContent = (error.issues || []).map(e =>
+            [e.row + '행', e.header, e.column, e.type, e.value, e.reason].filter(v => v != null).join(' · ')).join('\n');
+        showNote('excel-retry', network || error.status >= 500
+            ? '연결 상태를 확인하고 창을 닫은 뒤 같은 파일로 등록 미리보기를 다시 실행하세요.'
+            : '오류를 확인하고 파일을 수정한 뒤 다시 선택해 등록 미리보기를 실행하세요.');
+        confirm.disabled = true;
+        if (!dialog.open) dialog.showModal();
+    }
+    action('excel-cancel', () => dialog.close());
+    action('excel-import', async () => {
+        const file = input.files[0];
+        if (!file || !currentId) throw new Error('테이블과 Excel 또는 CSV 파일을 선택하세요.');
+        const version = revision;
+        const identity = [currentId, details.version, file.name, file.size, file.lastModified].join('/');
+        if (uploadId?.identity !== identity) {
+            const bytes = crypto.getRandomValues(new Uint8Array(16));
+            bytes[6] = (bytes[6] & 15) | 64;
+            bytes[8] = (bytes[8] & 63) | 128;
+            const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+            uploadId = {identity, id: [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join('-')};
+        }
+        const form = new FormData();
+        form.set('file', file);
+        form.set('requestId', uploadId.id);
+        form.set('version', details.version);
+        try {
+            const preview = await request('/api/admin/tables/' + currentId + '/excel/preview', 'POST', form);
+            if (version !== revision || file !== input.files[0]) return;
+            if (preview.errors.length) {
+                excelIssues({message: '입력 오류 (최대 100건)', issues: preview.errors});
+                return;
+            }
+            pending = {id: currentId, form, file};
+            summary.textContent = file.name + ' · ' + details.metadata.name + ' · 등록 예정 ' + preview.count + '행 (처음 20행 표시)';
+            byId('excel-preview-data').textContent = preview.sample.map(r => r.number + '행  ' + JSON.stringify(r.values)).join('\n');
+            confirm.disabled = false;
+            dialog.showModal();
+        } catch (error) {
+            if (version === revision && file === input.files[0]) excelIssues(error);
+        }
+    });
+    action('excel-confirm', async () => {
+        const {id, form, file} = pending;
+        confirm.disabled = cancel.disabled = true;
+        let result;
+        try {
+            result = await request('/api/admin/tables/' + id + '/excel', 'POST', form);
+        } catch (error) {
+            excelIssues(error);
+            return;
+        } finally { cancel.disabled = false; }
+        dialog.close();
+        // Keep the request ID for retries of the same file, even after closing the preview.
+        input.value = '';
+        updateUpload();
+        const message = file.name + ' · ' + comma(result.count) + '행을 등록했습니다.';
+        try { await selectTable(id, message); }
+        catch (error) { showError(error, byId('feedback'), message + ' 목록을 새로고침하세요. '); }
+    });
+}
+
+function editableColumn(column) {
+    return column.editable && !column.primary && !details.protectedColumns.includes(column.name);
+}
+
 function hasEditableColumn() {
-    return details.metadata.columns.some(col => col.editable && !details.protectedColumns.includes(col.name));
+    return details.metadata.columns.some(editableColumn);
 }
 
 function chooseRow(row) {
@@ -198,17 +282,38 @@ function configureGrid() {
     updateCount();
 }
 
-async function selectTable(id) {
+function restoreRow(key) {
+    if (key == null) return '';
+    let match;
+    grid.forEachNodeAfterFilterAndSort(node => {
+        if (node.data.key === key) match = node;
+    });
+    if (match) {
+        match.setSelected(true);
+        grid.ensureIndexVisible(match.rowIndex);
+        return '';
+    }
+    if (pageInfo.rows.some(row => row.key === key))
+        return '선택한 행이 검색 또는 필터 조건에 맞지 않아 결과에서 제외됐습니다.';
+    return pageInfo.limited ? '선택한 행이 삭제됐거나 조회 범위를 벗어났습니다.' : '선택한 행이 삭제됐습니다.';
+}
+
+async function selectTable(id, message = '') {
     const version = ++revision;
-    if (isCrud && admin && String(id) !== String(currentId)) byId('xlsx').value = '';
+    const keep = isCrud && id && String(id) === String(currentId);
+    const key = keep ? selected?.key : null;
+    if (!keep) {
+        if (isCrud && admin) byId('xlsx').value = '';
+        byId('search').value = '';
+        grid.setGridOption('quickFilterText', '');
+        if (isCrud) grid.setGridOption('columnDefs', []);
+    }
     currentId = id;
     details = pageInfo = null;
     if (isCrud) displayInputMode();
     chooseRow(null);
     byId('data-panel').hidden = true;
     byId('table-summary').textContent = '';
-    byId('search').value = '';
-    grid.setGridOption('quickFilterText', '');
     if (!id) {
         showEmpty('조회할 테이블이 없습니다.', admin ? '테이블 관리에서 업무 테이블을 생성하거나 기존 테이블을 등록하세요.' : '관리자에게 테이블 조회 권한을 요청하세요.');
         return;
@@ -231,8 +336,9 @@ async function selectTable(id) {
         updateUpload();
     }
     configureGrid();
+    if (isCrud && !keep && rows.rows.length) grid.ensureIndexVisible(0, 'top');
     if (isCrud) displayInputMode();
-    showMessage(info.readOnlyReason || '');
+    showMessage([message, info.readOnlyReason, restoreRow(key)].filter(Boolean).join(' '));
 }
 
 async function refresh(tables) {
@@ -249,9 +355,11 @@ function openForm(row = null) {
     body.replaceChildren();
     formControls.clear();
     byId('form-title').textContent = row ? '행 수정' : '행 등록';
+    const {name, columns} = details.metadata;
+    showNote('form-target', row ? name + ' · 기본 키 ' + columns.find(c => c.primary).name + ' = ' + row.key : '');
     byId('form-error').hidden = true;
-    details.metadata.columns.forEach((column, i) => {
-        if (row ? !column.editable || details.protectedColumns.includes(column.name) : column.generated || column.autoIncrement || column.type === 'OTHER') return;
+    columns.forEach((column, i) => {
+        if (row ? !editableColumn(column) : column.generated || column.autoIncrement || column.type === 'OTHER') return;
         const field = document.createElement('div');
         field.className = 'form-field';
         const label = document.createElement('label');
@@ -293,9 +401,9 @@ async function saveForm(event) {
         const change = {version: details.version, key: editRow?.key, revision: editRow?.revision, values};
         if (editRow) await updateRow(id, change);
         else await request(tablePath(id) + '/rows', 'POST', change);
+        if (currentId !== id) return;
         byId('row-dialog').close();
-        await selectTable(currentId);
-        showMessage('저장했습니다.');
+        await selectTable(id, '저장했습니다.');
     } catch (error) {
         if (byId('row-dialog').open) {
             showError(error, byId('form-error'));
@@ -308,6 +416,7 @@ export async function start() {
         rowData: [], columnDefs: [], localeText: {noRowsToShow: '표시할 데이터가 없습니다.'},
         readOnlyEdit: true, onCellEditRequest: saveCell, onFilterChanged: updateCount,
         ...(isCrud ? {
+            suppressScrollOnNewData: true,
             rowSelection: {mode: 'singleRow', checkboxes: false, enableClickSelection: true},
             onSelectionChanged: event => chooseRow(event.api.getSelectedRows()[0])
         } : {})
@@ -333,52 +442,7 @@ export async function start() {
         action('bulk-prev', () => { bulkPage--; renderBulkPage(); });
         action('bulk-next', () => { bulkPage++; renderBulkPage(); });
         byId('crud-sql-dialog').addEventListener('close', () => { pendingSql = null; });
-        let uploadId, pendingUpload;
-        if (admin) {
-            byId('choose-xlsx').onclick = () => byId('xlsx').click();
-            byId('xlsx').onchange = updateUpload;
-        }
-        function excelIssues(error) {
-            showError(error, byId('excel-summary'));
-            byId('excel-preview-data').textContent=(error.issues||[]).map(e=>
-                [e.row+'행',e.header,e.column,e.type,e.value,e.reason].filter(v=>v!=null).join(' · ')).join('\n');
-            byId('excel-confirm').disabled=true;
-            if(!byId('excel-dialog').open) byId('excel-dialog').showModal();
-        }
-        action('excel-cancel',()=>byId('excel-dialog').close());
-        action('excel-import',async()=>{
-            const file=byId('xlsx').files[0];
-            if(!file || !currentId) throw new Error('테이블과 Excel 또는 CSV 파일을 선택하세요.');
-            const version=revision;
-            const identity=[currentId,details.version,file.name,file.size,file.lastModified].join('/');
-            if(uploadId?.identity!==identity) {
-                const bytes=crypto.getRandomValues(new Uint8Array(16));
-                bytes[6]=(bytes[6]&15)|64; bytes[8]=(bytes[8]&63)|128;
-                const hex=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
-                uploadId={identity,id:[hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-')};
-            }
-            const form=new FormData();
-            form.set('file',file); form.set('requestId',uploadId.id); form.set('version',details.version);
-            try {
-                const preview=await request('/api/admin/tables/'+currentId+'/excel/preview','POST',form);
-                if(version!==revision || file!==byId('xlsx').files[0]) return;
-                pendingUpload={id:currentId,form};
-                if(preview.errors.length) { excelIssues({message:'입력 오류 (최대 100건)',issues:preview.errors}); return; }
-                byId('excel-summary').textContent=details.metadata.name+' · 등록 예정 '+preview.count+'행 (처음 20행 표시)';
-                byId('excel-preview-data').textContent=preview.sample.map(r=>r.number+'행  '+JSON.stringify(r.values)).join('\n');
-                byId('excel-confirm').disabled=false;
-                byId('excel-dialog').showModal();
-            } catch(e) { if(version===revision && file===byId('xlsx').files[0]) excelIssues(e); }
-        });
-        action('excel-confirm', async()=>{
-            try {
-                const {id,form}=pendingUpload;
-                const result=await request('/api/admin/tables/'+id+'/excel','POST',form);
-                byId('excel-dialog').close();
-                await selectTable(id);
-                showMessage(result.count+'행을 등록했습니다.');
-            } catch(e) { excelIssues(e); }
-        });
+        if (admin) setupUpload();
         action('insert', () => openForm());
         action('edit', () => openForm(selected));
         action('undo-update', undoUpdate);
@@ -388,7 +452,6 @@ export async function start() {
             if (!selected || !window.confirm('선택한 행을 삭제하시겠습니까?\nPrimary Key: ' + selected.key)) return;
             await request(tablePath(currentId) + '/rows', 'DELETE', {version: details.version, key: selected.key, revision: selected.revision, values: {}});
             await selectTable(currentId);
-            showMessage('선택한 행을 삭제했습니다.');
         });
     }
     await refresh(tables);

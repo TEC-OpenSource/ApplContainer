@@ -297,6 +297,8 @@ def validate(root, destination, service, credentials, unpacked=False):
     if 'check_version' in service:
         print('이동 후에도 같은 WAS를 사용합니다: ' + service['check_version'](current), flush=True)
     env = required(root, credentials.env_path(root).name)
+    if hasattr(credentials, 'prepare_im_key'):
+        credentials.prepare_im_key(root, (root / 'compose.yaml').read_text(), check=True)
     updated = paths(root, old, destination, env)
     if engine:
         credentials.check_full_properties(engine)

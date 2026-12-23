@@ -261,7 +261,7 @@ class RelocationTest(unittest.TestCase):
             (root / 'SHA256SUMS').write_text('')
         (home / 'scripts').mkdir()
         (home / 'scripts/start.sh').write_text('packaged')
-        for name in ('db/tls/ca.pem', 'im-secrets/IM_SETTINGS_KEY', 'certs/ca.pem', 'custom.sql'):
+        for name in ('db/tls/ca.pem', 'im-secrets/IM_SETTINGS_KEY', '.vault/im-key.sha256', 'certs/ca.pem', 'custom.sql'):
             file = self.root / name
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text('fixture')
@@ -269,7 +269,7 @@ class RelocationTest(unittest.TestCase):
         relocate['transfer'](self.root, home, self.env, None, True)
         self.assertFalse((home / '.keys').exists())
         relocate['transfer'](self.root, home, self.env, None, False)
-        for name in ('db/tls/ca.pem', 'im-secrets/IM_SETTINGS_KEY', 'certs/ca.pem',
+        for name in ('db/tls/ca.pem', 'im-secrets/IM_SETTINGS_KEY', '.vault/im-key.sha256', 'certs/ca.pem',
                      '.keys/application/private.pem', '.vault/application/secrets.cms', 'env.properties'):
             self.assertEqual((home / name).read_bytes(), (self.root / name).read_bytes())
         self.assertFalse((home / 'custom.sql').exists())

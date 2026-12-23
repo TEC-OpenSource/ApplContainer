@@ -16,6 +16,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from credentials import IM_KEY, IM_TARGET, prepare_im_key, with_im_mount
+
 ARCHIVE = 'archives/application.oci.tar'
 REGISTRY_GRANT = 'db/migration/postgresql/V15__drop_registration.sql'
 REGISTRY_GRANT_SQL = b'GRANT DELETE ON "${policies}".table_registry TO ddl_user;\n'
@@ -230,7 +232,7 @@ def application_entrypoint(value):
     return value == ENTRYPOINT or value == ' '.join(ENTRYPOINT)
 
 
-def creation_args(app, old, new):
+def creation_args(app, old, new, root=None, compose=''):
     # Only replay the packaged Podman Compose arguments, never a command string via a shell.
     args = list(app['Config'].get('CreateCommand') or [])
     if not application_entrypoint(app['Config'].get('Entrypoint')):
@@ -241,6 +243,12 @@ def creation_args(app, old, new):
             or args.count('--name=' + app['Name'].lstrip('/')) != 1):
         raise ValueError('지원하는 Podman Compose WAS 생성 설정을 확인할 수 없습니다.')
     args = [arg for arg in args[2:-1] if arg not in ('-d', '--detach')]
+    if root and f'./{IM_KEY}:{IM_TARGET}:' in compose:
+        mounted = [m for m in app.get('Mounts', []) if m['Destination'] == IM_TARGET]
+        if not mounted:
+            args.extend(['-v', f'{root / IM_KEY}:{IM_TARGET}:ro,z'])
+        elif mounted[0].get('Source') != str(root / IM_KEY) or mounted[0].get('RW'):
+            raise ValueError('기존 WAS의 IM_SETTINGS_KEY 마운트와 compose.yaml을 확인하세요.')
     return ['create', *args, new]
 
 
@@ -288,7 +296,7 @@ def stage_files(root, package, stage, installed, incoming, old, new, tools):
         changes['IMAGES.txt'] = (root / 'IMAGES.txt').read_text().replace(old[3], new[3])
         for name in ['compose.yaml', *[n for n in installed if re.fullmatch(
                 r'compose/(postgres|mysql)/(application|full)\.yaml', n)]]:
-            changes[name] = replace_tag((root / name).read_text(), old[0], new[0])
+            changes[name] = with_im_mount(replace_tag((root / name).read_text(), old[0], new[0]))
         archive = staged / ARCHIVE
         archive.parent.mkdir(parents=True)
         shutil.copyfile(package / ARCHIVE, archive)
@@ -383,11 +391,14 @@ def upgrade(root, package, check=False):
     previous, name = app['Id'], app['Name'].lstrip('/')
     if not healthy(previous):
         raise ValueError('기존 WAS 상태를 먼저 확인하세요.')
+    compose = with_im_mount((root / 'compose.yaml').read_text())
+    prepare_im_key(root, compose, check=True)
+    if replace_was:
+        command = creation_args(app, old[0], new[0], root, compose)
     if check:
         if replace_was:
-            creation_args(app, old[0], new[0])
             verify(package, incoming, ARCHIVE)
-            replace_tag((root / 'compose.yaml').read_text(), old[0], new[0])
+            replace_tag(compose, old[0], new[0])
         print('업그레이드 사전 점검 완료. 기존 WAS와 설치 파일을 변경하지 않았습니다.')
         return
     stage.mkdir(mode=0o700)
@@ -395,8 +406,8 @@ def upgrade(root, package, check=False):
     try:
         names = stage_files(root, package, stage, installed, incoming, old, new, tools)
         if replace_was:
-            command = creation_args(app, old[0], new[0])
             prepare_image(stage, new)
+            prepare_im_key(root, compose)
         candidate = None
         changed = []
         try:

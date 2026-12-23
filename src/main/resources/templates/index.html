@@ -184,7 +184,10 @@
                         <label class="wide">조회 SQL<textarea name="query" rows="3"></textarea></label>
                         <label>사번 컬럼 (로그인 ID)<input name="idColumn"></label>
                         <label>재직 여부 컬럼 (Y가 재직)<input name="employmentColumn"></label>
-                        <label class="wide">사용자 속성 → 조회 컬럼 (JSON)<textarea name="attributes" rows="3" placeholder='{"사번":"EMP_ID","이름":"EMP_NAME","팀":"TEAM_CODE"}'></textarea><small class="hint">사번은 로그인 ID와 같은 컬럼에 매핑하세요. 매핑을 생략한 속성은 사용자 목록에 빈칸으로 표시됩니다.</small></label>
+                        <label class="wide">사용자 속성 → 조회 컬럼 (JSON)
+                            <textarea name="attributes" rows="3" placeholder='{"사번":"EMP_ID","이름":"EMP_NAME","팀":"TEAM_CODE"}'></textarea>
+                            <small class="hint">입력란이 비어 있을 때 <kbd>Tab</kbd>을 누르면 예시가 입력됩니다. 사번은 로그인 ID와 같은 컬럼에 매핑하세요. 생략한 속성은 사용자 목록에 빈칸으로 표시됩니다.</small>
+                        </label>
                     </fieldset>
                     <fieldset class="integration-fields"><legend>일일 증분 동기화(배치)</legend>
                         <label class="check-field"><input name="scheduled" type="checkbox">매일 자동 실행</label>
@@ -277,7 +280,7 @@
             </section>
             <section id="metadata-panel" class="card" hidden>
                 <div class="panel-bar">
-                    <h2>컬럼 상세</h2>
+                    <div><h2>컬럼 상세</h2><span id="column-scroll-hint" class="hint" hidden></span></div>
                     <button type="button" id="register" class="primary" hidden>관리 대상 등록</button>
                     <button th:unless="${objectsByDba}" type="button" id="drop-table" class="danger" hidden>테이블 삭제</button>
                 </div>
@@ -298,7 +301,9 @@
                 </dialog>
                 <p class="hint" th:if="${wasManaged}">데이터와 구조는 WAS에서만 변경하세요. 외래 키와 트리거가 없는 전용 테이블만 등록하세요.</p>
                 <p id="metadata-note" class="context-note" hidden></p>
-                <div class="table-scroll"><table><thead><tr><th>순서</th><th>컬럼</th><th>자료형</th><th>논리 타입</th><th>길이</th><th>정밀도</th><th>소수 자릿수</th><th>NULL</th><th>기본값</th><th>키 제약조건</th><th>생성 컬럼</th><th>자동 증가</th><th>수정</th></tr></thead><tbody id="metadata-body"></tbody></table></div>
+                <div class="table-scroll" id="column-scroll" role="region" aria-label="컬럼 상세" aria-describedby="column-scroll-hint">
+                    <table><thead><tr><th>순서</th><th>컬럼</th><th>자료형</th><th>논리 타입</th><th>길이</th><th>정밀도</th><th>소수 자릿수</th><th>NULL</th><th>기본값</th><th>키 제약조건</th><th>생성 컬럼</th><th>자동 증가</th><th>수정</th></tr></thead><tbody id="metadata-body"></tbody></table>
+                </div>
             </section>
             <section id="permission-panel" class="card" hidden>
                 <div class="panel-bar"><h2>조회 권한</h2></div>
@@ -310,6 +315,7 @@
                         <ul id="user-options" class="search-options" role="listbox" aria-label="사용자 검색 결과" hidden></ul>
                     </div>
                     <button type="button" id="grant" disabled>조회 허용</button>
+                    <p class="hint" id="read-user-note" hidden></p>
                 </div>
                 <div class="grant-section">
                     <h3>개별 조회 허용 <span class="metric" id="read-count"></span></h3>
@@ -322,11 +328,24 @@
                 <div class="permission-form"><label>권한 부여 방식
                     <select id="edit-mode"><option value="ATTRIBUTE">사용자 속성 매핑</option><option value="ROW">특정 행 지정</option></select>
                 </label><span class="hint">방식을 바꾸면 기존 설정은 보관되며 선택한 방식만 적용됩니다.</span></div>
+                <dialog id="mode-dialog" aria-labelledby="mode-title" aria-describedby="mode-change mode-impact">
+                    <header class="panel-bar"><h2 id="mode-title">권한 부여 방식 변경</h2></header>
+                    <div class="form-fields">
+                        <strong id="mode-change"></strong>
+                        <p id="mode-impact"></p>
+                        <p class="hint">기존 설정은 보관되며 조회 권한은 바뀌지 않습니다.</p>
+                    </div>
+                    <footer class="dialog-actions">
+                        <button type="button" id="mode-cancel" autofocus>취소</button>
+                        <button type="button" id="mode-apply" class="primary">변경 적용</button>
+                    </footer>
+                </dialog>
                 <div class="grant-section" id="mapping-section" hidden>
                     <h3>사용자 속성 매핑</h3>
                     <p class="hint">사용자 속성과 행의 값이 모두 일치하면 수정할 수 있습니다. 동명이인을 구분하려면 사번을 사용하세요.</p>
                     <div class="permission-form"><label>사용자 속성<select id="attribute"></select></label>
                         <label>업무 컬럼<select id="mapped-column"></select></label><button id="add-mapping">매핑 저장</button></div>
+                    <p class="hint" id="mapping-note" hidden></p>
                     <ul id="mapping-list"></ul>
                 </div>
                 <div class="grant-section" id="row-section" hidden>
@@ -347,12 +366,13 @@
 </div>
 <dialog th:if="${page == 'crud' && admin}" id="excel-dialog" aria-labelledby="excel-title">
     <header class="panel-bar"><h2 id="excel-title">파일 등록 확인</h2></header>
-    <div class="form-fields"><p id="excel-summary"></p><pre id="excel-preview-data"></pre></div>
+    <div class="form-fields"><p id="excel-summary"></p><pre id="excel-preview-data"></pre><p class="hint" id="excel-retry" hidden></p></div>
     <footer class="dialog-actions"><button id="excel-cancel">닫기</button><button id="excel-confirm" class="primary">등록</button></footer>
 </dialog>
 <dialog th:if="${page == 'crud'}" id="row-dialog">
     <form id="row-form">
         <header class="panel-bar"><h2 id="form-title"></h2><button type="button" id="close-form" aria-label="닫기">닫기</button></header>
+        <p id="form-target" class="context-note" hidden></p>
         <div class="form-fields" id="form-fields"></div>
         <p id="form-error" class="notice error" role="alert" hidden></p>
         <footer class="dialog-actions"><button class="primary" id="save-row">저장</button></footer>

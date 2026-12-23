@@ -31,7 +31,7 @@ v2.1 이하 배포본은 chmod u+x scripts/*.sh로 실행 권한을 먼저 부�
      ./scripts/start.sh
 
    reset.sh는 해당 설치의 WAS와 DB를 중지한 뒤 컨테이너만 제거합니다. 실행 중에는 서비스가 중단됩니다.
-   DB 볼륨, env.properties, db.properties, .keys, .vault, 이미지와 네트워크는 유지합니다.
+   DB 볼륨, env.properties, db.properties, .keys, .vault, im-secrets, 이미지와 네트워크는 유지합니다.
    컨테이너가 이미 없으면 아무것도 변경하지 않습니다. Application 설치에서는 실행할 수 없습니다.
    start.sh는 기존 볼륨에 새 컨테이너를 연결합니다. 포트와 관리자 비밀번호를 다시 묻지 않습니다.
 
@@ -99,7 +99,7 @@ v2.1 이하 배포본은 chmod u+x scripts/*.sh로 실행 권한을 먼저 부�
    2) 기존 WAS의 버전과 이미지 ID, CPU, 설치 방식, DB, 키와 암호문을 확인합니다.
       FULL은 기존 DB 볼륨도 확인합니다. ./scripts/relocate.sh --check는 여기까지만 실행합니다.
    3) 기존 env.properties 또는 .env, db.properties, compose.yaml, 설치 기록, .keys, .vault,
-      db/tls와 IM 설정 키를 가져옵니다. 배포본의 실행 파일은 유지합니다. 별도 보관한 SQL이나
+      db/tls와 im-secrets를 가져옵니다. 배포본의 실행 파일은 유지합니다. 별도 보관한 SQL이나
       임의로 추가한 파일은 자동으로 복사하지 않습니다. 기존 폴더는 그대로 남습니다.
    4) 새 경로에서 컨테이너를 재생성하고 기동합니다. 기존 서비스가 모두 실행 중이었고
       .vault/ready 복구가 필요 없었다면 기동 실패 시 이전 경로에서 재기동을 시도합니다.
@@ -140,7 +140,7 @@ v2.1 이하 배포본은 chmod u+x scripts/*.sh로 실행 권한을 먼저 부�
    외부 DB에 연결하기 위해 podman network connect로 기존 WAS에 네트워크를 직접 추가했다면
    새 WAS에도 같은 연결이 필요합니다. 이동 전에 네트워크 이름과 외부 DB 접속 경로를 확인합니다.
 
-   .keys, .vault, .install-state.json 등 숨김 파일과 env.properties, db.properties를 함께 옮깁니다.
+   .keys, .vault, .install-state.json 등 숨김 파일과 im-secrets, env.properties, db.properties를 함께 옮깁니다.
    .install-state.json은 기동 시 설치 경로, 프로젝트 이름, 설치 방식과 DB 종류를 기록합니다.
    relocate.sh는 env.properties의 DB_TLS_DIR과 DB_INIT_DIR 중 이전 폴더 내부를 가리키는
    절대 경로만 새 경로에 맞게 변경합니다. 외부 디렉터리는 그대로 사용합니다.
@@ -194,21 +194,36 @@ v2.1 이하 배포본은 chmod u+x scripts/*.sh로 실행 권한을 먼저 부�
    컨테이너는 서비스별 키를 읽어 tmpfs에 복호화합니다. 키와 암호문을 함께 노출하지 않도록 관리합니다.
    .keys가 없으면 기존 암호문을 해독할 수 없습니다. TROUBLESHOOTING.txt를 참고합니다.
 
-4. IM 동기화용 키 준비
+4. IM 동기화용 키 관리
 
-   User Management에서 Oracle 조회 계정의 비밀번호를 저장할 때 사용합니다.
-   메인 관리자 로그인과 EAI 로그인만 사용할 때는 이 키가 필요하지 않습니다.
+   FULL과 Application은 ./scripts/start.sh로 처음 기동할 때 im-secrets/IM_SETTINGS_KEY를 만듭니다.
+   키는 설치마다 32바이트를 무작위로 생성해 Base64로 저장합니다. 기존 파일이 있으면 같은 키를 사용합니다.
+   WAS만 /run/secrets/IM_SETTINGS_KEY로 읽습니다. DB 접속 설정이나 배포 파일에 키를 넣지 않습니다.
 
-   1) 사내 비밀 저장소에서 32바이트 무작위 키를 Base64로 인코딩한 파일을 준비합니다.
-      WAS를 교체할 때도 기존 비밀번호를 읽을 수 있도록 같은 키를 사용합니다.
-   2) WAS 설치 디렉터리의 im-secrets/IM_SETTINGS_KEY에 파일을 둡니다.
-      im-secrets 권한은 0700으로 제한하고 컨테이너의 UID 10001이 마운트된 파일을 읽을 수 있게 설정합니다.
-   3) compose.yaml의 application 서비스 volumes 목록에 다음 한 줄을 추가합니다.
+   User Management에서 IM 동기화 → 연동 설정 → 연결 테스트 후 설정 저장을 누르면
+   Oracle 조회 계정의 비밀번호를 이 키로 암호화해 저장합니다. 연결 테스트만 하면 저장하지 않습니다.
 
-        - ./im-secrets/IM_SETTINGS_KEY:/run/secrets/IM_SETTINGS_KEY:ro,Z
+   기존 키를 사용하는 경우
 
-   4) 변경한 설정으로 컨테이너를 재생성합니다. 메인 관리자가 User Management에서
-      IM 동기화 → 연결 테스트 → 설정 저장 순서로 진행합니다. 화면 사용법은 docs/usage/USAGE.md를 참고합니다.
+   - 기존 DB에 저장된 IM 비밀번호를 계속 사용하려면 첫 기동 전에 원래 키 파일을 같은 위치에 둡니다.
+     키 파일이 없으면 첫 기동 시 운영 계정의 IM_SETTINGS_KEY 환경변수, env.properties 순서로
+     기존 값을 확인합니다. 두 곳에 모두 값이 없을 때만 키를 생성합니다.
+   - 이미 compose.yaml에서 별도 키 파일이나 환경변수를 WAS에 연결했다면 기존 설정을 유지합니다.
+     WAS는 IM_SETTINGS_KEY 환경변수가 비어 있을 때만 파일을 읽습니다.
+   - 기본 설정에서는 im-secrets의 권한을 0700으로 제한합니다. 컨테이너의 UID 10001이 읽을 수 있도록
+     키 파일 하나만 0444로 설정하고 읽기 전용으로 연결합니다. 키 내용을 로그나 문의 글에 넣지 않습니다.
+
+   재기동, 업그레이드와 이동
+
+   - stop.sh와 reset.sh는 키를 지우지 않습니다. upgrade.sh는 같은 키를 사용하고 relocate.sh는
+     im-secrets와 .vault를 함께 옮깁니다. 직접 옮길 때도 두 디렉터리를 빠뜨리지 않습니다.
+   - .vault/im-key.sha256은 기존 키가 맞는지 확인하는 파일입니다. 키를 복원할 수 있는 사본은 아닙니다.
+     키 파일이 사라지거나 값이 달라졌다면 기동을 중단합니다. 원래 키 파일을 복원한 뒤 다시 기동합니다.
+     새 키로는 기존 비밀번호를 읽을 수 없습니다.
+   - 기본 설정에서 아래 명령으로 키를 출력하지 않고 연결을 확인합니다. OK가 나오면 메인 관리자로
+     IM 동기화에서 같은 접속 대상과 계정을 선택하고 비밀번호를 비워 둔 채 연결 테스트를 실행합니다.
+
+       podman exec "${COMPOSE_PROJECT_NAME:-applcontainer}_application_1" sh -c 'test -r /run/secrets/IM_SETTINGS_KEY && test -s /run/secrets/IM_SETTINGS_KEY && echo OK'
 
 5. 운영 중 참고할 문서
 

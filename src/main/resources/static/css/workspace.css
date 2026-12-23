@@ -82,6 +82,13 @@ nav a[aria-current="page"] { background: #285049; color: #fff; box-shadow: inset
 .tabs button { background: transparent; border: 0; border-radius: 0; padding: 8px 3px 11px; color: var(--muted); }
 .tabs button[aria-pressed="true"] { color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
 .table-scroll { border-radius: 0 0 7px 7px; overflow: auto; max-height: 42vh; }
+#column-scroll:focus-visible { outline: 3px solid #35a598; outline-offset: -3px; }
+#column-scroll-hint { color: var(--accent); font-weight: 600; }
+#column-scroll :is(th, td):nth-child(2) { position: sticky; left: 0; max-width: 32vw; box-shadow: 1px 0 var(--line); }
+#column-scroll :is(th, td):last-child { position: sticky; right: 0; box-shadow: -1px 0 var(--line); }
+#column-scroll td:is(:nth-child(2), :last-child) { background: var(--paper); z-index: 1; }
+#column-scroll th { z-index: 2; }
+#column-scroll th:is(:nth-child(2), :last-child) { z-index: 3; }
 table { width: 100%; border-collapse: collapse; text-align: left; font-size: .88rem; }
 th, td { padding: 10px 13px; border-bottom: 1px solid #e6eced; white-space: nowrap; }
 th { color: #425b61; background: #f4f7f7; font-weight: 600; position: sticky; top: 0; }
@@ -139,6 +146,8 @@ tr.chosen td { background: #edf6f3; }
 .column-list li span { font-size: .8rem; color: var(--muted); }
 dialog { width: min(650px,94vw); max-height: 86vh; padding: 0; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); }
 dialog::backdrop { background: #102a3380; }
+#mode-dialog { width: min(480px,94vw); line-height: 1.55; overflow-wrap: anywhere; }
+#form-target { background: var(--base); font-weight: 600; white-space: pre-wrap; max-height: 15vh; overflow: auto; }
 .form-fields { display: grid; gap: 16px; overflow-y: auto; max-height: 55vh; padding: 20px; }
 .stacked-field { display: grid; gap: 6px; min-width: 0; }
 .stacked-field > :is(select, input, textarea) { width: 100%; font-weight: 400; }

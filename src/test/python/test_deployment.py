@@ -67,6 +67,11 @@ class DeploymentTest(unittest.TestCase):
                     compose = yaml.safe_load(path.read_text())
                     services = compose['services']
                     self.assertIn('${DB_TLS_DIR:-./db/tls}:/etc/appl-tls:ro,z', services['application']['volumes'])
+                    key = './im-secrets/IM_SETTINGS_KEY:/run/secrets/IM_SETTINGS_KEY:ro,z'
+                    self.assertEqual(services['application']['volumes'].count(key), 1)
+                    self.assertNotIn('IM_SETTINGS_KEY', services['application']['environment'])
+                    self.assertNotIn(key, services.get(engine, {}).get('volumes', []))
+                    self.assertFalse((self.package / 'im-secrets').exists())
                     expected = {'application', engine} if role == 'full' else {'application'}
                     self.assertEqual(set(services), expected)
                     self.assertNotIn('ports', services.get(engine, {}))
@@ -152,8 +157,7 @@ class DeploymentTest(unittest.TestCase):
                     self.assertFalse((self.package / 'db-dba').exists())
                 (self.package / 'env.properties').write_text('APP_PORT=9100\n')
                 compose = self.package / 'compose.yaml'
-                if role == 'FULL':
-                    compose.write_text(compose.read_text() + '# local\n')
+                compose.write_text(compose.read_text() + '# local\n')
                 edited = db.read_text().replace('DB_POOL_SIZE=8', 'DB_POOL_SIZE=5')
                 db.write_text(edited)
                 result = subprocess.run(command + [role], **options)
@@ -161,9 +165,8 @@ class DeploymentTest(unittest.TestCase):
                 self.assertEqual((self.package / 'env.properties').read_text(), 'APP_PORT=9100\n')
                 self.assertEqual(db.read_text(), edited)
                 self.assertEqual(certificate.read_bytes(), b'test certificate')
-                if role == 'FULL':
-                    self.assertTrue(compose.read_text().endswith('# local\n'))
-                else:
+                self.assertTrue(compose.read_text().endswith('# local\n'))
+                if role != 'FULL':
                     expected *= 2
                 alternative = 'full' if role == 'Application' else 'application'
                 self.assertNotEqual(subprocess.run(command + [alternative], **options).returncode, 0)

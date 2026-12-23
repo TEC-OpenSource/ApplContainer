@@ -5,8 +5,8 @@ APP_HOME은 scripts 디렉터리의 상위 폴더입니다. 다음 중 필요한
 
    신규 설치         아래 1번과 2번을 진행한 뒤 ./scripts/start.sh를 실행합니다.
    같은 버전 이동    새 위치에 같은 버전을 풀고 ./scripts/relocate.sh를 실행합니다. docs/operations/OPERATIONS.txt 참고
-   기존 경로 업그레이드   v2.1.2 이하에서 올릴 때는 새 tar를 별도 폴더에 풀고 새 폴더에서 ./scripts/upgrade.sh를 실행합니다.
-                         v2.2.0 이상이 설치돼 있으면 기존 폴더에 새 tar와 .sha256을 넣고 ./scripts/upgrade.sh를 실행합니다.
+   기존 경로 업그레이드   v2.2.0 이하에서 올릴 때는 새 tar를 별도 폴더에 풀고 새 폴더에서 ./scripts/upgrade.sh를 실행합니다.
+                         v2.3.0 이상이 설치돼 있으면 기존 폴더에 새 tar와 .sha256을 넣고 ./scripts/upgrade.sh를 실행합니다.
                          자세한 절차는 docs/operations/UPGRADE.txt 2번을 참고합니다.
 
 기존 설치를 유지하려면 원래 폴더를 지우지 않습니다. 이동과 업그레이드 때는 2번의 설치 방식을 다시 선택하지 않습니다.
@@ -20,7 +20,7 @@ APP_HOME은 scripts 디렉터리의 상위 폴더입니다. 다음 중 필요한
    그대로 사용합니다. 기본값은 applcontainer입니다. 기존 컨테이너를 먼저 삭제할 필요가 없습니다.
 
    Application
-     v2.1.2에서 기존 WAS 확인 중 오류가 났다면 아래 1번에 따라 v2.2.0을 빈 폴더에 풉니다.
+     v2.1.2에서 기존 WAS 확인 중 오류가 났다면 아래 1번에 따라 v2.3.0을 빈 폴더에 풉니다.
      이미 ApplContainer가 설치된 외부 MySQL에 연결할 때는 새 폴더에서 다음 순서로 진행합니다.
 
        python3 scripts/select-install.py mysql application
@@ -46,7 +46,7 @@ APP_HOME은 scripts 디렉터리의 상위 폴더입니다. 다음 중 필요한
    빈 디렉터리에 tar와 .tar.sha256을 두고 실제 파일명으로 아래 명령을 실행합니다.
    두 번의 체크섬 검사가 모두 성공한 뒤 설정을 수정합니다.
 
-   archive=applcontainer-2.2.0-linux-amd64.tar
+   archive=applcontainer-2.3.0-linux-amd64.tar
    sha256sum -c "$archive.sha256"
    tar -xf "$archive"
    cd applcontainer
@@ -63,6 +63,10 @@ APP_HOME은 scripts 디렉터리의 상위 폴더입니다. 다음 중 필요한
    env.properties는 WAS 기동 설정, db.properties는 DB 접속 설정입니다.
    기동 전에 env.properties에서 APP_BIND와 ADMIN_USERNAME을 확인합니다. 기본값은 0.0.0.0과 admin입니다.
    Application은 같은 파일에서 웹 접속 포트(APP_PORT, 기본 8080)도 확인합니다.
+
+   FULL과 Application은 첫 기동 시 im-secrets/IM_SETTINGS_KEY를 자동으로 만들어 WAS에 연결합니다.
+   기존 DB에 저장한 IM 비밀번호를 계속 사용하려면 기동 전에 원래 키 파일을 같은 위치에 둡니다.
+   기존 키는 덮어쓰지 않습니다. docs/operations/OPERATIONS.txt 4번을 참고합니다.
 
    2-1. FULL | WAS와 DB를 함께 설치
 
@@ -111,7 +115,7 @@ APP_HOME은 scripts 디렉터리의 상위 폴더입니다. 다음 중 필요한
             04-insert.sql      기본 사용자 속성, 연동 설정과 MySQL 잠금 행 적재
             05-check.sql       테이블별 행 수와 필수 초기 데이터 확인
 
-          db/ 전체를 보내지 않습니다. db/tls/, env.properties, db.properties, .keys, .vault는 전달하지 않습니다.
+          db/ 전체를 보내지 않습니다. db/tls/, env.properties, db.properties, .keys, .vault, im-secrets는 전달하지 않습니다.
 
        ③ DBA가 README.txt에 따라 설치하고 05-check.sql의 필수 항목이 모두 OK인지 확인한 뒤
           DB 접속 정보를 받습니다. 그때까지 WAS를 기동하지 않습니다.
@@ -178,7 +182,7 @@ APP_HOME은 scripts 디렉터리의 상위 폴더입니다. 다음 중 필요한
      cd /app/applcontainer
      ./scripts/relocate.sh --check
 
-   .keys와 .vault도 함께 옮겨야 합니다. .install-state.json이 없으면 기존 WAS 컨테이너에서
+   .keys, .vault와 im-secrets도 함께 옮겨야 합니다. .install-state.json이 없으면 기존 WAS 컨테이너에서
    설치 정보를 찾습니다. 프로젝트 이름과 경로가 일치하면 ./scripts/relocate.sh를 실행합니다.
 
    기존 폴더가 남아 있고 같은 버전과 CPU의 tar가 있는 경우

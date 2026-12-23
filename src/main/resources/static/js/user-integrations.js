@@ -6,6 +6,18 @@ const schedule = value => value?.replace('T', ' ') ?? '없음';
 export async function integrations(refresh) {
     let eai, im, busy = false;
     const eForm = byId('eai-form'), iForm = byId('im-form');
+    const {attributes, idColumn} = iForm.elements;
+    const example = JSON.parse(attributes.placeholder);
+    function updateMappingHint() {
+        attributes.placeholder = JSON.stringify({...example, '사번': idColumn.value.trim() || example['사번']});
+    }
+    idColumn.oninput = updateMappingHint;
+    attributes.onkeydown = event => {
+        if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey
+                || event.isComposing || event.repeat || attributes.value) return;
+        event.preventDefault();
+        attributes.setRangeText(attributes.placeholder, 0, 0, 'end');
+    };
     async function load() {
         [eai, im] = await Promise.all([request(base + 'eai'), request(base + 'im')]);
         byId('eai-status').textContent = eai.enabled ? '사용 중' : '꺼짐 · 메인 관리자만 로그인 가능';
@@ -44,7 +56,8 @@ export async function integrations(refresh) {
     });
     action('open-im', async () => {
         await load(); fill(iForm, im.config); byId('im-message').hidden = true;
-        byId('im-secret').textContent = im.passwordSaved ? '같은 연결은 저장된 비밀번호로 테스트할 수 있습니다. 접속 대상이나 계정명을 바꾸면 비밀번호를 입력하세요.' : '새 연결을 테스트할 때는 비밀번호를 입력하세요. 화면에서 비밀번호를 저장하려면 WAS에 IM_SETTINGS_KEY가 필요합니다.';
+        updateMappingHint();
+        byId('im-secret').textContent = im.passwordSaved ? '같은 연결은 저장된 비밀번호로 테스트할 수 있습니다. 접속 대상이나 계정명을 바꾸면 비밀번호를 입력하세요.' : '새 연결을 테스트할 때는 비밀번호를 입력하세요. 설정 저장을 누르면 비밀번호가 암호화되어 저장됩니다.';
         showImSettings(!im.config);
         byId('im-dialog').showModal();
     });

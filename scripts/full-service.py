@@ -8,7 +8,8 @@ import sys
 import time
 from pathlib import Path
 
-from credentials import ROOT, VAULT, atomic, check_full_properties, check_port, env_path, read_settings
+from credentials import (IM_FINGERPRINT, IM_KEY, IM_TARGET, ROOT, VAULT, atomic, check_full_properties,
+                         check_port, env_path, prepare_im_key, read_settings, with_im_mount)
 
 
 # Only compare public values baked into the container by Compose. Application
@@ -44,6 +45,10 @@ def changed_settings(item, expected):
         changed.append('APP_PORT')
     if len(ports) != 1 or (ports[0].get('HostIp') or '0.0.0.0') != expected['APP_BIND'].strip('[]'):
         changed.append('APP_BIND')
+    if (ROOT / IM_FINGERPRINT).exists() and not any(
+            m['Destination'] == IM_TARGET and m.get('Source') == str(ROOT / IM_KEY) and not m.get('RW')
+            for m in item.get('Mounts', [])):
+        changed.append('IM_SETTINGS_KEY')
     return changed
 
 
@@ -136,7 +141,7 @@ def verify_application(item, project, origin):
     mounts = item['Mounts']
     required = service_mounts('application')
     sources = {m['Destination']: m.get('Source') for m in mounts if m.get('Type') == 'bind'}
-    allowed = set(required) | {'/etc/appl-tls', '/run/secrets/IM_SETTINGS_KEY', '/run/appl-private'}
+    allowed = set(required) | {'/etc/appl-tls', IM_TARGET, '/run/appl-private'}
     # Report the failed checks without exposing commands, credentials or DB URLs.
     issues = []
     if item.get('Name', '').lstrip('/') != project + '_application_1':
@@ -450,6 +455,7 @@ if __name__ == '__main__':
             if sys.argv[1] == 'check':
                 if engine:
                     protect_database(project, engine)
+                prepare_im_key(ROOT, with_im_mount((ROOT / 'compose.yaml').read_text()), check=True)
                 if engine or not replacement(project, preflight=True):
                     current, _ = startup_project(project, engine, preflight=True)
                     print('기동할 WAS: ' + check_version(current), flush=True)

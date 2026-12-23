@@ -12,7 +12,7 @@ from pathlib import Path
 
 import yaml
 
-from credentials import INSTALL_MODES, LOGINS
+from credentials import IM_MOUNT, INSTALL_MODES, LOGINS
 
 ROOT = Path(__file__).resolve().parent.parent
 ENGINES = ('postgres', 'mysql')
@@ -76,6 +76,8 @@ def profile(engine, role, images, platform):
                       f'./.vault/{service}:/run/appl-vault:ro,z'):
             if mount not in mounts:
                 mounts.append(mount)
+        if service == 'application':
+            mounts.append(IM_MOUNT)
         tmpfs = body.setdefault('tmpfs', [])
         if '/run/appl-private:mode=1777' not in tmpfs:
             tmpfs.append('/run/appl-private:mode=1777')

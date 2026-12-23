@@ -67,8 +67,9 @@ async function loadEditor() {
     await loadGrid();
     await loadScript('monaco/min/vs/loader.js');
     window.require.config({paths: {vs: new URL('monaco/min/vs', vendor).href}});
+    // window.monaco can appear before editor.main finishes registering its services.
     return new Promise((resolve, reject) => {
-        window.require(['vs/editor/editor.main'], () => resolve(window.monaco), reject);
+        window.require(['vs/editor/editor.main'], resolve, reject);
     });
 }
 
@@ -123,6 +124,10 @@ export async function createSqlEditor(element) {
             editor.pushUndoStop();
         }
     });
-    editor.onDidDispose(() => completion.dispose());
+    editor.onDidDispose(() => {
+        delete element.dataset.editorReady;
+        completion.dispose();
+    });
+    element.dataset.editorReady = 'true';
     return editor;
 }

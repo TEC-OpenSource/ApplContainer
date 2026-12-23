@@ -4,6 +4,7 @@ import {createSqlEditor, readSql, sqlTableName} from './widgets.js';
 
 let inventory = [], selected, editor, editorPromise, permissions, generation = 0;
 let activeTab = 'inventory', refreshGeneration = 0, alterEditor, readUser;
+const modeRequests = new Map();
 
 function cell(row, value) {
     const td = document.createElement('td');
@@ -35,6 +36,14 @@ function renderInventory() {
     byId('inventory-count').textContent = inventory.length + '개';
 }
 
+function updateColumnScroll() {
+    const area = byId('column-scroll');
+    const left = area.scrollLeft > 1, right = area.scrollWidth - area.clientWidth - area.scrollLeft > 1;
+    area.tabIndex = left || right || area.scrollHeight > area.clientHeight ? 0 : -1;
+    showNote('column-scroll-hint', left && right ? '← 좌우로 스크롤 →'
+        : right ? '오른쪽으로 스크롤 →' : left ? '← 왼쪽으로 스크롤' : '');
+}
+
 function renderColumns() {
     const meta = selected.metadata;
     byId('metadata-body').replaceChildren(...meta.columns.map(col => {
@@ -48,6 +57,8 @@ function renderColumns() {
         return row;
     }));
     byId('register').hidden = selected.id != null;
+    byId('column-scroll').scrollLeft = 0;
+    updateColumnScroll();
     showNote('metadata-note', [selected.readOnlyReason,...Object.entries(meta.constraints).map(([name,definition])=>name+' · '+definition)].filter(Boolean).join(' / '));
 }
 
@@ -82,12 +93,15 @@ function chooseUser(user) {
     closeUserOptions();
 }
 
+function activeUsers() {
+    return permissions.users.filter(u => u.active && u.role === 'USER');
+}
+
 function readCandidates() {
-    if (!permissions || permissions.publicRead) return;
+    if (!permissions || byId('user-search').disabled) return;
     const search = byId('user-search'), list = byId('user-options');
     const term = search.value.trim().toLowerCase();
-    const candidates = permissions.users.filter(u => u.active
-        && !permissions.tableUsers.includes(u.id) && u.name.toLowerCase().includes(term));
+    const candidates = activeUsers().filter(u => !permissions.tableUsers.includes(u.id) && u.name.toLowerCase().includes(term));
     list.replaceChildren(...candidates.map(user => {
         const item = document.createElement('li');
         item.id = 'read-user-' + user.id;
@@ -112,8 +126,11 @@ function readCandidates() {
 function renderPermissions() {
     if (!permissions) return;
     const p = permissions, table = selected, prefix = '/api/admin/tables/' + table.id;
+    const active = activeUsers();
+    const noUsers = '활성 일반 사용자가 없습니다. User Management에서 계정과 IM 동기화 상태를 확인하세요.';
     byId('public-read').checked = p.publicRead;
-    byId('user-search').disabled = p.publicRead;
+    byId('user-search').disabled = p.publicRead || !active.length;
+    showNote('read-user-note', active.length ? '' : noUsers);
     byId('edit-mode').value = p.editMode;
     byId('edit-mode').disabled = false;
     byId('mapping-section').hidden = p.editMode !== 'ATTRIBUTE';
@@ -124,21 +141,29 @@ function renderPermissions() {
         : allowed.length ? '' : '개별 조회를 허용한 사용자가 없습니다.');
     byId('read-list').replaceChildren(...allowed.map(u =>
         grantItem(u.name + (u.active ? '' : ' (비활성)'), p.publicRead, () => permissionChange(false, u.id))));
-    const users = p.users.filter(u => u.active && u.role === 'USER' && (p.publicRead || p.tableUsers.includes(u.id)));
+    const users = active.filter(u => p.publicRead || p.tableUsers.includes(u.id));
     const pk = table.metadata.columns.find(c => c.primary);
     byId('row-user').replaceChildren(...users.map(u => new Option(u.name, String(u.id))));
     byId('row-key-label').textContent = pk ? '기본 키 (' + pk.name + ')' : '기본 키';
     const disabled = Boolean(table.readOnlyReason) || !users.length;
     byId('grant-row').disabled = byId('row-key').disabled = byId('row-user').disabled = disabled;
-    byId('row-grant-note').textContent = table.readOnlyReason || (!users.length ? '먼저 일반 사용자에게 조회 권한을 부여하세요.'
+    byId('row-grant-note').textContent = table.readOnlyReason || (!active.length ? noUsers
+        : !users.length ? '이 테이블을 조회할 일반 사용자가 없습니다. 위의 조회 권한에서 사용자에게 조회를 허용하세요.'
         : '기본 키를 선택하거나 직접 입력하세요. 선택한 사용자는 지정된 행만 수정·삭제할 수 있습니다.');
     const names = new Map(p.users.map(u => [u.id,u.name]));
     byId('row-grants').replaceChildren(...p.rowGrants.map(g =>
         grantItem(names.get(g.userId) + ' · ' + g.key, false, () => rowPermission(table, g.userId, g.key, true))));
     showNote('legacy-note', p.legacyAssignments ? '이전 버전의 행 권한 ' + p.legacyAssignments + '건은 보관 중입니다. 필요한 행을 다시 지정하세요.' : '');
-    byId('attribute').replaceChildren(...p.attributes.map(k=>new Option(k,k)));
-    byId('mapped-column').replaceChildren(...selected.metadata.columns.filter(c=>['text','varchar'].includes(c.nativeType)).map(c=>new Option(c.name,c.name)));
-    byId('add-mapping').disabled = !byId('attribute').value || !byId('mapped-column').value;
+    const columns = table.metadata.columns.filter(c => ['text', 'varchar'].includes(c.nativeType.toLowerCase()));
+    byId('attribute').replaceChildren(...p.attributes.map(k => new Option(k, k)));
+    byId('mapped-column').replaceChildren(...columns.map(c => new Option(c.name, c.name)));
+    byId('attribute').disabled = !p.attributes.length;
+    byId('mapped-column').disabled = !columns.length;
+    byId('add-mapping').disabled = !p.attributes.length || !columns.length;
+    showNote('mapping-note', [
+        !p.attributes.length && '저장된 사용자 속성이 없습니다. User Management에서 사용자 속성 값이나 IM 동기화 상태를 확인하세요.',
+        !columns.length && '매핑할 업무 컬럼이 없습니다. VARCHAR 또는 TEXT 컬럼이 필요합니다.'
+    ].filter(Boolean).join(' '));
     byId('mapping-list').replaceChildren(...p.mappings.map(m=>{
         const li=document.createElement('li');
         li.append(m.attribute + ' → ' + m.column + (m.active ? ' · 활성 ' : ' · 비활성 '));
@@ -162,6 +187,7 @@ async function selectAlterTable(name, version) {
 
 async function selectTable(name) {
     const version = ++generation;
+    if (name !== selected?.metadata.name) showMessage('');
     closeUserOptions();
     readUser = null;
     byId('user-search').value = '';
@@ -198,7 +224,17 @@ async function selectTable(name) {
     if (!listing) return;
     renderColumns();
     if (selected.id == null) return;
-    const result = await request('/api/admin/tables/' + selected.id + '/permissions');
+    const id = selected.id;
+    if (modeRequests.has(id)) {
+        await modeRequests.get(id);
+        if (version !== generation) return;
+    }
+    let result;
+    try { result = await request('/api/admin/tables/' + id + '/permissions'); }
+    catch (error) {
+        if (version !== generation) return;
+        throw error;
+    }
     if (version !== generation) return;
     permissions = result;
     byId('permission-panel').hidden = byId('edit-permission-panel').hidden = false;
@@ -307,8 +343,51 @@ function setupDrop() {
     });
 }
 
+function setupEditMode() {
+    const selector = byId('edit-mode'), dialog = byId('mode-dialog');
+    let pending;
+    selector.onchange = () => {
+        const mode = selector.value, previous = permissions.editMode;
+        selector.value = previous;
+        if (mode === previous) return;
+        pending = {id: selected.id, version: generation, previous, mode};
+        const label = value => selector.querySelector('option[value="' + value + '"]').textContent;
+        byId('mode-change').textContent = selected.metadata.name + ' · ' + label(previous) + ' → ' + label(mode);
+        byId('mode-impact').textContent = mode === 'ROW'
+            ? '조회 권한이 있는 일반 사용자는 본인에게 지정된 행만 수정·삭제할 수 있습니다. 사용자 속성 매핑은 적용되지 않습니다.'
+            : '조회 권한이 있는 일반 사용자는 사용자 속성이 모든 매핑 조건과 일치하는 행만 수정·삭제할 수 있습니다. 특정 행 지정은 적용되지 않습니다.';
+        dialog.showModal();
+    };
+    dialog.onclose = () => { if (!dialog.open) pending = null; };
+    action('mode-cancel', () => dialog.close());
+    byId('mode-apply').onclick = async () => {
+        if (!dialog.open || !pending || pending.version !== generation) return;
+        const {id, version, previous, mode} = pending;
+        dialog.close();
+        selector.disabled = true;
+        const save = request('/api/admin/tables/' + id + '/edit-mode', 'PUT', {previous, mode})
+            .then(() => {
+                if (version === generation) showMessage('수정·삭제 권한 방식을 변경했습니다.');
+            }, error => {
+                if (version === generation) showError(error);
+            });
+        modeRequests.set(id, save);
+        await save;
+        modeRequests.delete(id);
+        if (version !== generation) return;
+        await selectTable(selected.metadata.name).catch(error =>
+            showError(error, byId('feedback'), '저장된 권한을 확인할 수 없습니다. 새로고침하세요. '));
+    };
+}
+
 export async function start() {
     setupDrop();
+    setupEditMode();
+    const area = byId('column-scroll');
+    const observer = new ResizeObserver(updateColumnScroll);
+    observer.observe(area);
+    observer.observe(area.querySelector('table'));
+    area.onscroll = updateColumnScroll;
     byId('table-selector').onchange = e => selectTable(e.target.value).catch(showError);
     const search = byId('user-search');
     search.onfocus = search.onclick = readCandidates;
@@ -319,16 +398,6 @@ export async function start() {
     };
     search.onblur = closeUserOptions;
     search.onkeydown = event => searchOptionKey(event, readCandidates, closeUserOptions);
-    byId('edit-mode').onchange = async event => {
-        const table = selected, selector = event.target;
-        selector.disabled = true;
-        try {
-            await request('/api/admin/tables/' + table.id + '/edit-mode', 'PUT',
-                {previous: permissions.editMode, mode: selector.value});
-            if (table === selected) showMessage('수정·삭제 권한 방식을 변경했습니다.');
-        } catch (error) { showError(error); }
-        if (table === selected) await selectTable(table.metadata.name).catch(showError);
-    };
     byId('row-key').onfocus = () => suggestKeys().catch(showError);
     action('grant-row', () => rowPermission(selected, Number(byId('row-user').value), byId('row-key').value, false));
     action('public-read',async()=>{

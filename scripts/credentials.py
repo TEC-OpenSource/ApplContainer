@@ -4,6 +4,7 @@ import argparse
 import base64
 import fcntl
 import getpass
+import hashlib
 import ipaddress
 import os
 import re
@@ -41,6 +42,10 @@ ENDPOINT = 'spring.flyway.url'
 ASSIGNMENT = re.compile(r'^[ \t]*(?:export[ \t]+)?([A-Z_]+)[ \t]*=(.*)$')
 KEYS = ROOT / '.keys'
 VAULT = ROOT / '.vault'
+IM_KEY = 'im-secrets/IM_SETTINGS_KEY'
+IM_TARGET = '/run/secrets/IM_SETTINGS_KEY'
+IM_MOUNT = f'./{IM_KEY}:{IM_TARGET}:ro,z'
+IM_FINGERPRINT = '.vault/im-key.sha256'
 
 
 def run(args, data=None):
@@ -110,11 +115,12 @@ def env_path(root):
     return legacy if not path.exists() and legacy.is_file() else path
 
 
-def read_settings(keys=None):
+def read_settings(keys=None, root=None):
+    settings = env_path(root or ROOT)
     if keys is None:
         keys = {*LOGINS, *GROUPS['postgres'], 'MYSQL_ROOT_PASSWORD', 'ADMIN_PASSWORD'}
     values = {}
-    for line in env_path(ROOT).read_text().splitlines():
+    for line in settings.read_text().splitlines():
         match = ASSIGNMENT.match(line)
         if not match:
             continue
@@ -129,11 +135,69 @@ def read_settings(keys=None):
                 from dotenv import dotenv_values
             except ImportError as exc:
                 raise ValueError('Use the Python environment of podman-compose to import quoted settings.') from exc
-            value = dotenv_values(env_path(ROOT)).get(key)
+            value = dotenv_values(settings).get(key)
             if value and ('\n' in value or '\r' in value):
                 raise ValueError('Use a single-line credential for ' + key)
         values[key] = value
     return values
+
+
+def with_im_mount(compose):
+    # Older packages used the same application vault. Keep operator-provided secrets intact.
+    if re.search(r'(?m)^[^#\n]*' + IM_TARGET, compose) or re.search(r'(?m)^\s*(?:-\s*)?IM_SETTINGS_KEY\s*[:=]', compose):
+        return compose
+    anchor = r'(?m)^([ \t]*- +)\./\.vault/application:/run/appl-vault:ro,z[ \t]*$'
+    return re.sub(anchor, lambda m: m[0] + '\n' + m[1] + IM_MOUNT, compose, count=1)
+
+
+def prepare_im_key(root, compose, check=False):
+    # Called under the vault lock. A lost key must never silently replace a working one.
+    path = root / IM_KEY
+    marker = root / IM_FINGERPRINT
+    if f'./{IM_KEY}:{IM_TARGET}:' not in compose:
+        if marker.exists():
+            raise ValueError(f'compose.yaml에서 WAS의 {IM_KEY} 연결을 확인하세요.')
+        return
+    if path.parent.is_symlink() or path.is_symlink() or marker.is_symlink():
+        raise ValueError(f'{IM_KEY}와 키 확인 파일에 심볼릭 링크를 사용할 수 없습니다.')
+    if path.exists() and (not path.is_file() or path.stat().st_nlink != 1):
+        raise ValueError(f'{IM_KEY}에 일반 파일을 사용하세요.')
+    if path.exists():
+        encoded = path.read_bytes().strip()
+    elif marker.exists():
+        raise ValueError(f'{IM_KEY}가 없습니다. 기존 설치에서 사용하던 키 파일을 복원하세요.')
+    else:
+        # Accept a previously supplied key on first use without putting it in container arguments.
+        value = os.environ.get('IM_SETTINGS_KEY')
+        if not value and env_path(root).is_file():
+            value = read_settings({'IM_SETTINGS_KEY'}, root).get('IM_SETTINGS_KEY')
+        if not value and check:
+            return
+        encoded = value.strip().encode() if value else base64.b64encode(secrets.token_bytes(32))
+    try:
+        # Java also accepts an unpadded final Base64 group.
+        key = base64.b64decode(encoded + (b'=' if len(encoded) == 43 else b''), validate=True)
+    except ValueError:
+        key = b''
+    if len(encoded) not in (43, 44) or len(key) != 32:
+        raise ValueError(f'{IM_KEY}는 32바이트를 Base64로 인코딩한 값이어야 합니다. 기존 키를 확인하세요.')
+    fingerprint = hashlib.sha256(key).hexdigest().encode()
+    if marker.exists() and marker.read_bytes() != fingerprint:
+        raise ValueError(f'{IM_KEY}가 변경됐습니다. 기존 설치에서 사용하던 키 파일을 복원하세요.')
+    if check:
+        return
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.parent.chmod(0o700)
+    if not path.exists():
+        with tempfile.NamedTemporaryFile(dir=path.parent) as tmp:
+            tmp.write(encoded + b'\n')
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            os.link(tmp.name, path)
+    # Only the individual file is mounted, read-only, for the non-root WAS UID.
+    path.chmod(0o444)
+    if not marker.exists():
+        atomic(marker, fingerprint)
 
 
 def prepare_key(image,group):
@@ -817,6 +881,13 @@ def main():
         if args.action in ('init','upgrade') and not (VAULT/'ready').exists():
             initialize(image,groups,args.action=='upgrade',args.project,engine)
         was = verify(image,groups,engine,args.action=='upgrade',args.action=='was-accounts')
+        if marker.exists() and args.action == 'check':
+            path = ROOT / 'compose.yaml'
+            original = path.read_text()
+            compose = with_im_mount(original)
+            prepare_im_key(ROOT, compose)
+            if compose != original:
+                atomic(path, compose.encode(), path.stat().st_mode & 0o777)
         if 'application' in groups and args.action in ('init','upgrade','was-accounts'):
             remove_was_settings(was)
         if args.action == 'update-was-account':

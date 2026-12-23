@@ -40,7 +40,7 @@ def select(engine, role):
     for name, value in markers.items():
         if not (ROOT / name).exists():
             atomic(ROOT / name,(value+'\n').encode(),0o644)
-    if role != 'full' or not (ROOT / 'compose.yaml').exists():
+    if not (ROOT / 'compose.yaml').exists():
         atomic(ROOT / 'compose.yaml',compose,0o644)
     for name, content in settings.items():
         if not (ROOT / name).exists():

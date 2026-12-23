@@ -3,6 +3,7 @@ import io
 import json
 import os
 import runpy
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -11,6 +12,9 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import credentials
+
 upgrade = runpy.run_path(str(ROOT / 'scripts/upgrade.py'))
 
 
@@ -227,6 +231,26 @@ class UpgradeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             upgrade['creation_args'](self.app, self.old[0], self.new[0])
 
+    def test_upgrade_adds_missing_im_mount_once(self):
+        legacy = (self.root / 'compose.yaml').read_text() + '    - ./.vault/application:/run/appl-vault:ro,z\n'
+        (self.root / 'compose.yaml').write_text(legacy)
+        stage = self.root / 'stage'
+        upgrade['stage_files'](self.root, self.package, stage, upgrade['checksums'](self.root),
+                               upgrade['checksums'](self.package), self.old, self.new, [])
+        compose = (stage / 'next/compose.yaml').read_text()
+        self.assertEqual(compose.count(credentials.IM_MOUNT), 1)
+        self.assertEqual(credentials.with_im_mount(compose), compose)
+        create = upgrade['creation_args']
+        command = create(self.app, self.old[0], self.new[0], self.root, compose)
+        path = self.root / credentials.IM_KEY
+        self.assertEqual(command[-3:], ['-v', f'{path}:{credentials.IM_TARGET}:ro,z', self.new[0]])
+        self.app['Config']['CreateCommand'][-1:-1] = command[-3:-1]
+        self.app['Mounts'] = [dict(Destination=credentials.IM_TARGET, Source=str(path), RW=False)]
+        self.assertEqual(create(self.app, self.old[0], self.new[0], self.root, compose), command)
+        self.app['Mounts'][0]['Source'] = '/different/key'
+        with self.assertRaisesRegex(ValueError, 'IM_SETTINGS_KEY'):
+            create(self.app, self.old[0], self.new[0], self.root, compose)
+
     def test_podman_entrypoint_formats_must_match_the_exact_was_command(self):
         create = upgrade['creation_args']
         expected = create(self.app, self.old[0], self.new[0])
@@ -290,6 +314,13 @@ class UpgradeTest(unittest.TestCase):
     def test_publish_and_file_failure_rollback(self):
         grant = upgrade['REGISTRY_GRANT']
         self.update_file(self.package, grant, (ROOT / 'src/main/resources' / grant).read_text())
+        compose = self.root / 'compose.yaml'
+        compose.write_text(compose.read_text() + '    - ' + credentials.IM_MOUNT + '\n')
+        with patch.dict(os.environ, IM_SETTINGS_KEY=''):
+            credentials.prepare_im_key(self.root, compose.read_text())
+        key = self.root / credentials.IM_KEY
+        self.app['Mounts'] = [dict(Destination=credentials.IM_TARGET, Source=str(key), RW=False)]
+        self.app['Config']['CreateCommand'][-1:-1] = ['-v', f'{key}:{credentials.IM_TARGET}:ro,z']
         before = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
         calls = []
 
@@ -321,6 +352,8 @@ class UpgradeTest(unittest.TestCase):
             self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
             upgrade['upgrade'](self.root, self.package)
         self.assertEqual(self.record(self.root), self.new)
+        self.assertEqual(key.read_bytes(), before[key])
+        self.assertEqual(compose.read_text().count(credentials.IM_MOUNT), 1)
         self.assertEqual((self.root / grant).read_bytes(), upgrade['REGISTRY_GRANT_SQL'])
         self.assertIn(('rm', 'old'), calls)
         self.assertIn('image: database', (self.root / 'compose.yaml').read_text())
