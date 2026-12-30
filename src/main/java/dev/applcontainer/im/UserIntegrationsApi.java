@@ -30,6 +30,15 @@ public class UserIntegrationsApi {
     @PutMapping("/im")
     void saveIm(@RequestBody ImSync.Edit settings) { im.save(settings); }
 
+    @PutMapping("/im/connection")
+    ImSync.View saveConnection(@RequestBody ImSync.ConnectionEdit edit) { return im.saveConnection(edit); }
+
+    @PutMapping("/im/query")
+    ImSync.View saveQuery(@RequestBody ImSync.QueryEdit edit) { return im.saveQuery(edit); }
+
+    @PutMapping("/im/daily")
+    ImSync.View saveDaily(@RequestBody ImSync.DailyEdit edit) { return im.saveDaily(edit); }
+
     @PostMapping("/im/test")
     void test(@RequestBody(required = false) ImSync.Probe probe) { im.test(probe); }
 

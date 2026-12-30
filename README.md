@@ -18,8 +18,8 @@
 
 ## 주요 기능
 
-- **테이블 탐색** · 등록한 테이블의 행을 검색·정렬·필터링하고 현재 조회 결과를 CSV로 다운로드
-- **셀 편집과 행 관리** · 셀에서 값을 직접 수정하거나 폼이나 SQL로 행을 등록·수정·삭제. 여러 사용자가 같은 행을 변경하면 충돌을 표시함
+- **테이블 탐색** · 등록한 테이블의 행을 검색·정렬·필터링하고 현재 조회 결과를 Excel(.xlsx) 또는 CSV로 다운로드
+- **행 관리** · Data Editor에서 폼이나 SQL로 행을 등록·수정·삭제. 여러 사용자가 같은 행을 변경하면 충돌을 표시함
 - **여러 행 수정** · Data Editor에서 UPDATE 조건에 맞는 행의 변경 전후 값을 확인한 뒤 일괄 적용
 - **Excel·CSV 등록** · 관리자가 Excel(.xlsx) 또는 CSV 파일로 여러 행을 등록. 한 행이라도 저장에 실패하면 전체 등록을 취소함
 - **SQL 조회** · 읽기 전용 트랜잭션에서 `SELECT`를 실행하고 결과·실행 시간을 표시. JOIN에 포함된 모든 테이블의 조회 권한을 확인함
@@ -34,11 +34,11 @@
 
 | 메뉴 | 경로 | 용도 |
 |---|---|---|
-| Table Explorer | `/` | 테이블 선택, 데이터 검색·필터·정렬, 셀 수정과 CSV 다운로드 |
-| SQL Query | `/query` | SQL 입력 및 실행, 결과 조회와 CSV 다운로드 |
-| Data Editor | `/crud` | 폼·SQL로 행 편집, 한 행·일괄 수정 되돌리기, 관리자 전용 행 등록과 Excel·CSV 업로드 |
+| Table Explorer | `/` | 테이블 조회 전용. 데이터 검색·필터·정렬, 셀 복사와 Excel·CSV 다운로드 |
+| SQL Query | `/query` | SQL 입력 및 실행, 결과 조회와 Excel·CSV 다운로드 |
+| Data Editor | `/crud` | 폼·SQL로 행 편집, 한 행·일괄 수정 되돌리기, Excel·CSV 다운로드, 관리자 전용 행 등록과 파일 업로드 |
 | Table Management | `/tables` | 업무 테이블 생성·등록·구조 변경·삭제, 조회 권한, 속성 매핑과 행 지정 |
-| User Management | `/users` | 사용자 속성·권한 관리, EAI 로그인 설정과 IM 동기화 |
+| User Management | `/users` | 사용자 속성·권한 관리, EAI 로그인 설정, IM 동기화. 연결·조회·배치 설정은 각각 저장 |
 | History Management | `/history` | 데이터·테이블·권한 변경 이력 조회, 변경 전후 값 확인, 요청 ID로 실패 원인 검색, MySQL 구조 변경 복구 |
 
 `/login`에서 로그인한 뒤 사용함. Table Management, User Management, History Management는 관리자에게만 표시함
@@ -112,7 +112,7 @@ podman volume ls
 
 **FULL에서 DB 볼륨이 남아 있고 설정이나 키가 없으면 기동을 중단함.** 같은 프로젝트의 PostgreSQL과 MySQL 볼륨을 모두 확인함. 기존 DB와 컨테이너를 유지하고 원래 설치 폴더를 숨김 파일까지 복원함. [복구 방법은 오류 확인 15번](docs/operations/TROUBLESHOOTING.txt)을 참고함
 
-> Podman 4.4.1에서 v2.1.2의 기존 WAS 확인 단계가 실패했다면 **빈 폴더에 v2.3.0을 풀고** [Application 설치](#application-설치)를 진행함. 기존 WAS를 직접 삭제하거나 이전 패치를 적용할 필요가 없음
+> Podman 4.4.1에서 v2.1.2의 기존 WAS 확인 단계가 실패했다면 **빈 폴더에 v2.4.0을 풀고** [Application 설치](#application-설치)를 진행함. 기존 WAS를 직접 삭제하거나 이전 패치를 적용할 필요가 없음
 
 ### FULL 설치
 
@@ -235,7 +235,7 @@ cd applcontainer
 
 기존 WAS가 실행 중인 상태에서 작업함. 아래 예시의 `/app/incoming`에는 설치할 CPU용 tar와 `.sha256` 한 쌍만 둠. **기존 설치 폴더를 삭제하거나 그 위에 압축을 풀지 않음**
 
-**v2.2.0 이하에서 v2.3.0으로 올릴 때**는 IM 키를 WAS에 연결할 수 있도록 새 배포본의 스크립트를 실행함. 기존 경로를 자동으로 찾으며 새 폴더에서 설치 방식을 선택하지 않음
+**v2.2.0 이하에서 v2.4.0으로 올릴 때**는 IM 키를 WAS에 연결할 수 있도록 새 배포본의 스크립트를 실행함. 기존 경로를 자동으로 찾으며 새 폴더에서 설치 방식을 선택하지 않음
 
 ```sh
 cd /app/incoming

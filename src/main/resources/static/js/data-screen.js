@@ -1,5 +1,6 @@
 import {action, admin, byId, comma, fillSelector, page, request, showEmpty, showError, showMessage, showNote, tablePath} from './common.js';
-import {CellEditor, columnOptions, fieldControl, renderColumnList} from './fields.js';
+import {columnOptions, fieldControl, renderColumnList} from './fields.js';
+import {bindDownloads} from './downloads.js';
 import {createGrid, createSqlEditor, readSql, sqlTableName} from './widgets.js';
 
 let grid, details, currentId, selected, revision = 0, pageInfo, editRow;
@@ -17,8 +18,9 @@ function displayInputMode() {
     byId('crud-sql-tab').setAttribute('aria-pressed', String(Boolean(showSql)));
     byId('crud-sql-panel').hidden = !showSql;
     if (admin) {
-        byId('insert').hidden = !pageInfo?.canInsert || sqlMode;
-        byId('xlsx').closest('.upload-bar').hidden = byId('insert').hidden;
+        const toggle = byId('upload-toggle');
+        byId('insert').hidden = toggle.hidden = !pageInfo?.canInsert || sqlMode;
+        byId('upload-panel').hidden = toggle.hidden || toggle.getAttribute('aria-expanded') !== 'true';
     }
     if (showSql) {
         renderColumnList(byId('crud-columns'), details.metadata.columns);
@@ -133,9 +135,14 @@ function updateUpload() {
 }
 
 function setupUpload() {
+    const toggle = byId('upload-toggle'), panel = byId('upload-panel');
     const input = byId('xlsx'), dialog = byId('excel-dialog'), summary = byId('excel-summary');
     const confirm = byId('excel-confirm'), cancel = byId('excel-cancel');
     let uploadId, pending;
+    toggle.onclick = () => {
+        panel.hidden = !panel.hidden;
+        toggle.setAttribute('aria-expanded', String(!panel.hidden));
+    };
     byId('choose-xlsx').onclick = () => input.click();
     input.onchange = () => {
         showMessage('');
@@ -148,6 +155,7 @@ function setupUpload() {
         confirm.disabled = true;
         summary.textContent = byId('excel-preview-data').textContent = '';
         summary.classList.remove('error');
+        showNote('excel-formulas', '');
         showNote('excel-retry', '');
     };
     function excelIssues(error) {
@@ -181,6 +189,9 @@ function setupUpload() {
         try {
             const preview = await request('/api/admin/tables/' + currentId + '/excel/preview', 'POST', form);
             if (version !== revision || file !== input.files[0]) return;
+            showNote('excel-formulas', preview.formulaCount
+                ? '수식 셀 ' + comma(preview.formulaCount) + '개 · Excel에 마지막으로 저장된 계산 결과를 사용합니다. 서버에서 다시 계산하지 않습니다.'
+                : '');
             if (preview.errors.length) {
                 excelIssues({message: '입력 오류 (최대 100건)', issues: preview.errors});
                 return;
@@ -246,32 +257,9 @@ function updateCount() {
         + (pageInfo.limited ? ' · 추가 행 있음' : '');
 }
 
-async function saveCell(event) {
-    const {data, newValue, oldValue, node} = event;
-    if (newValue === oldValue || !data.editable) return;
-    const id = currentId, version = revision;
-    const name = event.column.getColDef().context.column.name;
-    try {
-        const saved = await request(tablePath(id) + '/rows', 'PATCH', {
-            version: details.version, key: data.key, revision: data.revision, values: {[name]: newValue}
-        });
-        if (version === revision) {
-            node.setData(saved);
-            grid.refreshClientSideRowModel('filter');
-            showMessage('변경 사항을 저장했습니다.');
-        }
-    } catch (error) {
-        if (version === revision) showError(error);
-    }
-}
-
 function configureGrid() {
-    const canEditCells = !isCrud && !details.readOnlyReason;
-    const columns = details.metadata.columns.map((column, i) => ({
-        ...columnOptions(column, i, p => p.data?.values[column.name]),
-        editable: p => canEditCells && !details.protectedColumns.includes(column.name) && column.editable && Boolean(p.data?.editable),
-        cellEditor: CellEditor
-    }));
+    const columns = details.metadata.columns.map((column, i) =>
+        columnOptions(column, i, p => p.data?.values[column.name]));
     if (isCrud && !admin && pageInfo.canEditRows) {
         const allowed = hasEditableColumn() ? '수정·삭제' : '삭제';
         columns.unshift({colId: 'row-permission', headerName: '내 권한',
@@ -303,7 +291,10 @@ async function selectTable(id, message = '') {
     const keep = isCrud && id && String(id) === String(currentId);
     const key = keep ? selected?.key : null;
     if (!keep) {
-        if (isCrud && admin) byId('xlsx').value = '';
+        if (isCrud && admin) {
+            byId('xlsx').value = '';
+            byId('upload-toggle').setAttribute('aria-expanded', 'false');
+        }
         byId('search').value = '';
         grid.setGridOption('quickFilterText', '');
         if (isCrud) grid.setGridOption('columnDefs', []);
@@ -414,7 +405,7 @@ async function saveForm(event) {
 export async function start() {
     const loading = createGrid(byId('grid'), {
         rowData: [], columnDefs: [], localeText: {noRowsToShow: '표시할 데이터가 없습니다.'},
-        readOnlyEdit: true, onCellEditRequest: saveCell, onFilterChanged: updateCount,
+        defaultColDef: {editable: false}, onFilterChanged: updateCount,
         ...(isCrud ? {
             suppressScrollOnNewData: true,
             rowSelection: {mode: 'singleRow', checkboxes: false, enableClickSelection: true},
@@ -426,8 +417,7 @@ export async function start() {
     byId('table-selector').onchange = event => selectTable(event.target.value).catch(showError);
     byId('search').oninput = event => grid.setGridOption('quickFilterText', event.target.value);
     action('refresh', refresh);
-    action('csv', () => grid.exportDataAsCsv({fileName: details.metadata.name + '.csv',
-        columnKeys: grid.getAllDisplayedColumns().filter(c => c.getColId() !== 'row-permission')}));
+    bindDownloads(grid, () => details.metadata.name);
     if (isCrud) {
         action('crud-form-tab', () => { sqlMode = false; displayInputMode(); });
         action('crud-sql-tab', async () => {

@@ -66,7 +66,6 @@ export function fieldControl(column, initial, insert = false) {
     if (mode.options.length > 1) root.append(mode);
     return {
         root, input,
-        focus: () => (input.disabled ? mode : input).focus(),
         value() {
             if (mode.value === 'default') return undefined;
             if (mode.value === 'null') return null;
@@ -74,22 +73,6 @@ export function fieldControl(column, initial, insert = false) {
             return input.value;
         }
     };
-}
-
-export class CellEditor {
-    init(params) {
-        this.control = fieldControl(params.column.getColDef().context.column, params.value);
-        this.control.root.classList.add('cell-editor');
-        this.control.root.addEventListener('keydown', event => {
-            if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) event.stopPropagation();
-        });
-    }
-    getGui() { return this.control.root; }
-    afterGuiAttached() { this.control.focus(); }
-    getValue() { return this.control.value(); }
-    getValidationErrors() { return this.control.input.checkValidity() ? null : [this.control.input.validationMessage]; }
-    getValidationElement() { return this.control.input; }
-    isPopup() { return true; }
 }
 
 // Compare decimal text without passing database numerics through a JS double.
@@ -120,7 +103,7 @@ export function columnOptions(column, index, getter) {
         cellClassRules: {'null-value': params => params.value === null},
         context: {column}, cellDataType: false, filter: 'agTextColumnFilter',
         minWidth, flex: minWidth,
-        ...(['INTEGER', 'DECIMAL', 'REAL'].includes(column.type) ? {comparator: numericOrder} : {})
+        ...(['INTEGER', 'DECIMAL', 'REAL'].includes(column.type) ? {type: 'rightAligned', comparator: numericOrder} : {})
     };
 }
 

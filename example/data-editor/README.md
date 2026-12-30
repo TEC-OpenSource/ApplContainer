@@ -15,7 +15,7 @@
 | C001, C002 | [ascii.csv](ascii.csv) | [insert-ascii.sql](insert-ascii.sql) | `A, B`가 한 칸에 표시되고 `#NULL`은 NULL로 저장됩니다. |
 | K001, K002 | [korean.csv](korean.csv) | [insert-korean.sql](insert-korean.sql) | 한글, 쉼표와 큰따옴표가 유지됩니다. |
 
-- **CSV** · **폼 입력 → 파일 등록 (Excel·CSV) → Excel·CSV 파일 선택**에서 파일을 엽니다. **등록 미리보기**에서 2행을 확인하고 **등록**을 누릅니다.
+- **CSV** · **폼 입력 → 파일 등록 → Excel·CSV 파일 선택**에서 파일을 엽니다. **등록 미리보기**에서 2행을 확인하고 **등록**을 누릅니다.
 - **SQL** · **SQL 직접 입력**에서 파일을 한 줄씩 실행합니다. 매번 **변경 내용 확인 → 행 등록**을 누릅니다.
 
 ## 3. INSERT와 SELECT

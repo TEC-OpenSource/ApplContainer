@@ -20,7 +20,7 @@
 | `test_groups` | [test_groups.csv](test_groups.csv) | [insert-groups.sql](insert-groups.sql) | 4 |
 | `test_rows` | [test_rows.csv](test_rows.csv) | [insert-rows.sql](insert-rows.sql) | 3,000 |
 
-- **전체 등록** · **폼 입력 → 파일 등록 (Excel·CSV)**에서 CSV를 선택합니다. **등록 미리보기**에서 전체 건수와 처음 20행을 확인한 뒤 등록합니다.
+- **전체 등록** · **폼 입력 → 파일 등록 → Excel·CSV 파일 선택**에서 CSV를 엽니다. **등록 미리보기**에서 전체 건수와 처음 20행을 확인한 뒤 등록합니다.
 - **SQL 직접 입력** · 파일에서 한 줄씩 붙여 넣고 **변경 내용 확인 → 행 등록**을 누릅니다. 3,000줄을 한 번에 붙여 넣으면 다중 문장으로 거절됩니다. 처음 세 줄로 쉼표, 큰따옴표와 윤일을 확인할 수 있습니다.
 - 두 CSV는 한글을 포함한 UTF-8 BOM 파일입니다. CSV의 `#NULL`은 SQL의 `NULL`과 같습니다. [UTF-8 오류 점검](../data-editor/README.md#csv를-utf-8로-읽을-수-없는-경우)을 참고하세요.
 

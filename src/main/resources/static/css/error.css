@@ -1,7 +1,8 @@
 .error-screen { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
 .error-screen main { width: min(804px, 100%); min-width: 0; }
 .error-screen .brand { margin: 0 0 20px 2px; color: var(--nav); font-size: 1.36rem; }
-.error-screen .brand-icon { background-color: var(--nav); border-color: var(--nav); }
+.error-screen .brand-icon { background-color: var(--nav); }
+.error-screen .brand-icon::before, .error-screen .brand-icon::after { background: white; }
 .error-panel {
     border: 1px solid var(--line);
     border-radius: 16px;

@@ -4,6 +4,7 @@ import dev.applcontainer.audit.*;
 import dev.applcontainer.authorization.Access;
 import dev.applcontainer.database.Stores.Store;
 import dev.applcontainer.web.Problem;
+import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.*;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
@@ -12,14 +13,19 @@ import java.sql.SQLException;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import java.util.function.UnaryOperator;
 
 @Service
 @EnableScheduling
 public class ImSync {
     public record Edit(long revision, ImSource.Config config, String password) {}
+    public record ConnectionEdit(long revision, ImSource.Endpoint connection, String password) {}
+    public record QueryEdit(long revision, String query, String idColumn, String employmentColumn,
+            Map<String,String> attributes) {}
+    public record DailyEdit(long revision, boolean scheduled, String time, String dailyQuery, String updatedColumn) {}
     public record Probe(ImSource.Endpoint connection, String password) {}
     public record View(long revision, ImSource.Config config, boolean passwordSaved, String watermark,
-            String lastSuccess, String lastFailure) {}
+            String lastSuccess, String lastFailure, boolean ready, boolean dailyReady) {}
     private record State(long revision, ImSource.Config config, String secret, String watermark,
             String success, String failure, String attempt) {}
     private static final ZoneId ZONE = ZoneId.of("Asia/Seoul");
@@ -51,8 +57,22 @@ public class ImSync {
 
     public View view() {
         access.actor().requireMainAdmin();
-        var s = state(false);
-        return new View(s.revision(),s.config(),s.secret()!=null,s.watermark(),s.success(),s.failure());
+        return view(state(false));
+    }
+
+    private View view(State s) {
+        return new View(s.revision(),s.config(),s.secret()!=null,s.watermark(),s.success(),s.failure(),
+                ready(s,ImSource.Mode.FULL),ready(s,ImSource.Mode.DAILY));
+    }
+
+    private boolean ready(State s, ImSource.Mode mode) {
+        if (s.config() == null || !secrets.configured(s.secret())) return false;
+        try {
+            s.config().check(mode);
+            return true;
+        } catch (Problem incomplete) {
+            return false;
+        }
     }
 
     public Set<String> mappedAttributes() {
@@ -62,34 +82,76 @@ public class ImSync {
     }
 
     public void save(Edit edit) {
-        access.actor().requireMainAdmin();
-        app.transaction(c -> {
-            var old = state(true);
-            access.fence(true);
-            var actor = access.actor();
-            actor.requireMainAdmin();
-            if (old.revision() != edit.revision()) throw Problem.conflict();
+        save(edit.revision(),"ALL",edit.password(), previous -> {
             var config = edit.config();
             if (config == null) throw Problem.invalid("IM 설정을 확인하세요.");
             config.endpoint().validate();
             config.checkMapping();
-            if (config.scheduled()) {
-                config.check(ImSource.Mode.DAILY);
-                if (config.time() == null || !config.time().matches("([01][0-9]|2[0-3]):[0-5][0-9]"))
-                    throw Problem.invalid("일일 실행 시간을 HH:mm으로 입력하세요.");
-            }
-            String secret = edit.password() == null || edit.password().isEmpty() ? old.secret() : secrets.seal(edit.password());
+            if (config.scheduled()) config.checkDaily();
+            return config;
+        });
+    }
+
+    public View saveConnection(ConnectionEdit edit) {
+        return save(edit.revision(),"CONNECTION",edit.password(), previous -> {
+            var endpoint = edit.connection();
+            if (endpoint == null) throw Problem.invalid("Oracle 접속 정보를 입력하세요.");
+            endpoint.validate();
+            return new ImSource.Config(endpoint.host(),endpoint.port(),endpoint.service(),endpoint.username(),
+                    previous.query(),previous.dailyQuery(),previous.idColumn(),previous.employmentColumn(),
+                    previous.updatedColumn(),previous.attributes(),previous.scheduled(),previous.time());
+        });
+    }
+
+    public View saveQuery(QueryEdit edit) {
+        return save(edit.revision(),"QUERY",null, previous -> {
+            var config = new ImSource.Config(previous.host(),previous.port(),previous.service(),previous.username(),
+                    edit.query(),previous.dailyQuery(),edit.idColumn(),edit.employmentColumn(),
+                    previous.updatedColumn(),edit.attributes(),previous.scheduled(),previous.time());
+            config.checkMapping();
+            config.sql(ImSource.Mode.FULL);
+            return config;
+        });
+    }
+
+    public View saveDaily(DailyEdit edit) {
+        return save(edit.revision(),"DAILY",null, previous -> {
+            var config = new ImSource.Config(previous.host(),previous.port(),previous.service(),previous.username(),
+                    previous.query(),edit.dailyQuery(),previous.idColumn(),previous.employmentColumn(),
+                    edit.updatedColumn(),previous.attributes(),edit.scheduled(),edit.time());
+            config.checkDaily();
+            return config;
+        });
+    }
+
+    private View save(long revision, String section, String password, UnaryOperator<ImSource.Config> change) {
+        access.actor().requireMainAdmin();
+        return app.transaction(c -> {
+            var old = state(true);
+            access.fence(true);
+            var actor = access.actor();
+            actor.requireMainAdmin();
+            if (old.revision() != revision)
+                throw new Problem(HttpStatus.CONFLICT,"IM 설정이 변경되었습니다. IM 동기화 창을 다시 열고 확인하세요.");
+            var previous = old.config() == null ? new ImSource.Config() : old.config();
+            var config = change.apply(previous);
+            boolean endpointChanged = !previous.endpoint().equals(config.endpoint());
+            String secret = old.secret();
+            if (password != null && !password.isEmpty()) secret = secrets.seal(password);
+            else if (endpointChanged && (secret != null || !secrets.configured(null)))
+                throw Problem.invalid("새 접속 대상이나 계정의 DB 비밀번호를 입력하세요.");
             // A changed source or mapping must be scanned again from the beginning.
-            boolean reset = old.config() == null || !Objects.equals(old.config().dailyQuery(), config.dailyQuery())
-                    || !Objects.equals(old.config().host(),config.host()) || !Objects.equals(old.config().service(),config.service())
-                    || !Objects.equals(old.config().port(),config.port()) || !Objects.equals(old.config().username(),config.username())
-                    || !Objects.equals(old.config().updatedColumn(),config.updatedColumn()) || !Objects.equals(old.config().attributes(),config.attributes())
-                    || !Objects.equals(old.config().idColumn(),config.idColumn()) || !Objects.equals(old.config().employmentColumn(),config.employmentColumn());
+            boolean reset = endpointChanged || !Objects.equals(previous.dailyQuery(),config.dailyQuery())
+                    || !Objects.equals(previous.updatedColumn(),config.updatedColumn()) || !Objects.equals(previous.attributes(),config.attributes())
+                    || !Objects.equals(previous.idColumn(),config.idColumn()) || !Objects.equals(previous.employmentColumn(),config.employmentColumn());
+            boolean retry = reset || !Objects.equals(secret,old.secret()) || previous.scheduled() != config.scheduled()
+                    || !Objects.equals(previous.time(),config.time());
             app.statement("UPDATE {users}.im_settings SET revision=revision+1,configuration=?,sealed_password=?,"
-                    + "watermark=?,last_success=?,last_attempt=NULL WHERE id=1")
-                    .params(json.writeValueAsString(config),secret,reset ? null : old.watermark(),reset ? null : old.success()).update();
-            audit.record(app,actor.id(),null,null,"IM_SETTINGS",null,Map.of("scheduled",config.scheduled()));
-            return null;
+                    + "watermark=?,last_success=?,last_attempt=? WHERE id=1")
+                    .params(json.writeValueAsString(config),secret,reset ? null : old.watermark(),reset ? null : old.success(),
+                            retry ? null : old.attempt()).update();
+            audit.record(app,actor.id(),null,null,"IM_SETTINGS",null,Map.of("section",section,"scheduled",config.scheduled()));
+            return view(state(false));
         });
     }
 
@@ -133,6 +195,10 @@ public class ImSync {
 
     private ImAccounts.Result run(State state, ImSource.Mode mode, String target, LocalDateTime upper, long actor) {
         var config = configured(state);
+        if (config.host() == null || !secrets.configured(state.secret())) throw Problem.invalid("Oracle 연결 정보를 먼저 저장하세요.");
+        if (config.attributes() == null) throw Problem.invalid("조회 및 속성 매핑을 먼저 저장하세요.");
+        if (mode == ImSource.Mode.DAILY && (config.dailyQuery() == null || config.dailyQuery().isBlank()))
+            throw Problem.invalid("일일 증분 동기화의 조회 SQL과 수정 일시 컬럼을 먼저 저장하세요.");
         var lower = state.watermark() == null ? LocalDate.of(1970,1,1).atStartOfDay() : LocalDateTime.parse(state.watermark());
         if (mode == ImSource.Mode.DAILY && lower.isAfter(upper)) throw Problem.invalid("증분 기준 시각을 확인하세요.");
         Map<String,ImSource.Employee> rows;
@@ -177,7 +243,8 @@ public class ImSync {
     }
 
     private boolean due(State s, LocalDateTime now) {
-        return s.config() != null && s.config().scheduled() && !now.toLocalTime().isBefore(LocalTime.parse(s.config().time()))
+        return s.config() != null && s.config().scheduled() && ready(s,ImSource.Mode.DAILY)
+                && !now.toLocalTime().isBefore(LocalTime.parse(s.config().time()))
                 && (s.success() == null || LocalDateTime.parse(s.success()).toLocalDate().isBefore(now.toLocalDate()))
                 && (s.attempt() == null || !LocalDateTime.parse(s.attempt()).plusMinutes(5).isAfter(now));
     }

@@ -7,23 +7,30 @@ import dev.applcontainer.web.Problem;
 
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.*;
+import org.openxmlformats.schemas.spreadsheetml.x2006.main.STCellType;
 
 import java.io.*;
+import java.math.BigDecimal;
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.zip.*;
 
 public final class ExcelRows {
+    private static final Pattern WORKBOOK_REFERENCE =
+            Pattern.compile("\\[[^\\[\\]]+\\][^\\[\\](),;!+*/&=<>]*!");
+
     public record Input(int number, Map<String, String> values) {}
 
     public record Issue(
             int row, String header, String column, String value, String type, String reason) {}
 
-    public record Preview(int count, List<Input> sample, List<Issue> errors) {}
+    public record Preview(int count, int formulaCount, List<Input> sample, List<Issue> errors) {}
 
-    public record Parsed(List<Input> rows, List<Issue> errors) {
+    public record Parsed(List<Input> rows, List<Issue> errors, int formulaCount) {
         Preview preview() {
             return new Preview(
                     rows.size(),
+                    formulaCount,
                     rows.stream()
                             .limit(20)
                             .map(
@@ -72,26 +79,59 @@ public final class ExcelRows {
         }
     }
 
-    private static String value(XSSFCell cell, TableInfo.Column col) {
-        return switch (cell.getCellType()) {
+    private static CellType cachedType(XSSFCell cell) {
+        // Some writers omit the externalLinks part even for [workbook]sheet!cell references.
+        var formula = cell.getCTCell().getF();
+        if (formula != null) {
+            String expression = formula.getStringValue();
+            if (expression != null && expression.contains("[")
+                    && WORKBOOK_REFERENCE.matcher(expression.replaceAll("\"[^\"]*\"", "")).find())
+                throw Problem.invalid("외부 파일을 참조하는 수식은 등록할 수 없습니다.");
+        }
+        // POI can read a missing numeric or boolean result as zero or false.
+        String raw = cell.getRawValue();
+        CellType type = cell.getCachedFormulaResultType();
+        if (type == CellType.ERROR)
+            throw Problem.invalid("수식의 계산 결과가 오류입니다. Excel에서 수식을 수정하고 다시 저장하세요.");
+        if (raw == null || (raw.isBlank() && cell.getCTCell().getT() != STCellType.STR))
+            throw Problem.invalid("저장된 계산 결과가 없습니다. Excel에서 다시 계산하고 저장하세요.");
+        if (type == CellType.BOOLEAN && !raw.equals("0") && !raw.equals("1"))
+            throw Problem.invalid("저장된 수식의 Boolean 결과를 확인하세요.");
+        return type;
+    }
+
+    private static String value(XSSFCell cell, CellType type, TableInfo.Column col) {
+        boolean formula = type == CellType.FORMULA;
+        return switch (formula ? cachedType(cell) : type) {
             case STRING -> textValue(cell.getStringCellValue());
             case BOOLEAN -> Boolean.toString(cell.getBooleanCellValue());
             case NUMERIC -> {
                 if (col.type() == Values.TEXT) throw Problem.invalid("식별자와 문자 컬럼은 텍스트 셀로 입력하세요.");
+                BigDecimal number;
+                try {
+                    number = new BigDecimal(cell.getRawValue());
+                } catch (NumberFormatException ex) {
+                    throw Problem.invalid("Excel에 저장된 숫자를 확인하세요.");
+                }
+                // Check Excel's floating-point range before expanding scientific notation.
+                double numeric = number.doubleValue();
+                if (!Double.isFinite(numeric) || (numeric == 0 && number.signum() != 0))
+                    throw Problem.invalid("Excel 숫자 범위를 초과했습니다.");
                 if (DateUtil.isCellDateFormatted(cell)) {
                     var date = cell.getLocalDateTimeCellValue();
                     yield col.type() == Values.DATE
                             ? date.toLocalDate().toString()
                             : date.toString();
                 }
-                var number = new java.math.BigDecimal(cell.getRawValue());
                 if (number.stripTrailingZeros().precision() > 15
                         || (col.type() == Values.INTEGER
-                                && number.abs().compareTo(new java.math.BigDecimal("1e15")) >= 0))
+                                && number.abs().compareTo(new BigDecimal("1e15")) >= 0))
                     throw Problem.invalid("15자리를 초과하는 숫자는 텍스트 셀로 입력하세요.");
+                if (number.signum() == 0 && number.scale() > 15) yield "0";
+                if (formula && col.type() == Values.INTEGER) number = number.stripTrailingZeros();
                 yield number.toPlainString();
             }
-            default -> throw Problem.invalid("수식 및 오류 셀은 등록할 수 없습니다.");
+            default -> throw Problem.invalid("오류 셀은 등록할 수 없습니다.");
         };
     }
 
@@ -158,7 +198,7 @@ public final class ExcelRows {
         var issues = new ArrayList<Issue>();
         var cols = columns(table, header, issues);
         var rows = new ArrayList<Input>();
-        if (!issues.isEmpty()) return new Parsed(rows, issues);
+        if (!issues.isEmpty()) return new Parsed(rows, issues, 0);
         int records = 0;
         List<String> fields;
         while ((fields = reader.next()) != null) {
@@ -184,7 +224,7 @@ public final class ExcelRows {
             addRow(line, cols, values, rows, issues);
         }
         if (rows.isEmpty() && issues.isEmpty()) throw Problem.invalid("등록할 데이터가 없습니다.");
-        return new Parsed(rows, issues);
+        return new Parsed(rows, issues, 0);
     }
 
     public static Parsed read(byte[] file, TableInfo table, int maxRows) {
@@ -208,14 +248,17 @@ public final class ExcelRows {
                 var issues = new ArrayList<Issue>();
                 var cols = columns(table, headers, issues);
                 var rows = new ArrayList<Input>();
-                if (!issues.isEmpty()) return new Parsed(rows, issues);
+                if (!issues.isEmpty()) return new Parsed(rows, issues, 0);
+                int formulaCount = 0;
                 for (var row : sheet) {
                     if (row.getRowNum() == 0) continue;
                     int line = row.getRowNum() + 1;
                     var values = new LinkedHashMap<String, String>();
                     for (Cell generic : row) {
                         var cell = (XSSFCell) generic;
-                        if (cell.getCellType() == CellType.BLANK) continue;
+                        CellType type = cell.getCellType();
+                        if (type == CellType.BLANK) continue;
+                        if (type == CellType.FORMULA) formulaCount++;
                         if (cell.getColumnIndex() >= cols.size()) {
                             issue(issues, line, "", null, null, "헤더가 없는 셀입니다.");
                             continue;
@@ -223,7 +266,7 @@ public final class ExcelRows {
                         var col = cols.get(cell.getColumnIndex());
                         String raw = null;
                         try {
-                            raw = value(cell, col);
+                            raw = value(cell, type, col);
                             values.put(col.name(), raw);
                             col.bind(raw);
                         } catch (Problem ex) {
@@ -233,7 +276,7 @@ public final class ExcelRows {
                     addRow(line, cols, values, rows, issues);
                 }
                 if (rows.isEmpty() && issues.isEmpty()) throw Problem.invalid("등록할 데이터가 없습니다.");
-                return new Parsed(rows, issues);
+                return new Parsed(rows, issues, formulaCount);
             }
         } catch (Problem ex) {
             throw ex;

@@ -26,6 +26,7 @@ public class DataService {
     private final Audit audit;
     private final UpdateUndoRepository updates;
     private final BulkUpdates bulkUpdates;
+    private final ExcelUpload uploads;
     private final int max;
 
     @Value("${app.excel-limit}")
@@ -39,6 +40,7 @@ public class DataService {
             Audit audit,
             UpdateUndoRepository updates,
             BulkUpdates bulkUpdates,
+            ExcelUpload uploads,
             @Value("${app.grid-limit}") int max) {
         this.crud = crud;
         this.access = access;
@@ -47,6 +49,7 @@ public class DataService {
         this.audit = audit;
         this.updates = updates;
         this.bulkUpdates = bulkUpdates;
+        this.uploads = uploads;
         if (max < 1 || max == Integer.MAX_VALUE) throw new IllegalArgumentException("GRID_LIMIT");
         this.max = max;
     }
@@ -279,14 +282,14 @@ public class DataService {
         actor.requireAdmin();
         var entry = access.entry(actor, id, false);
         if (entry.version() != version) throw Problem.conflict();
-        return crud.transaction(
+        return uploads.withFile(format, bytes, actor.name(), file -> crud.transaction(
                 c -> {
                     repo.lockForRead(c, entry.name(), entry.relation());
                     var table = metadata.inspect(c, entry.name());
                     if (!table.readOnlyReason().isEmpty())
                         throw Problem.invalid(table.readOnlyReason());
-                    return format.read(bytes, table, excelLimit).preview();
-                });
+                    return format.read(file, table, excelLimit).preview();
+                }));
     }
 
     public int importExcel(long id, long version, UUID requestId, byte[] bytes) {
@@ -304,14 +307,14 @@ public class DataService {
                 id,
                 null,
                 format.auditOperation,
-                () ->
+                () -> uploads.withFile(format, bytes, actor.name(), file ->
                         crud.transaction(
                                 c -> {
                                     repo.lockForRead(c, entry.name(), entry.relation());
                                     var table = metadata.inspect(c, entry.name());
                                     if (!table.readOnlyReason().isEmpty())
                                         throw Problem.invalid(table.readOnlyReason());
-                                    var parsed = format.read(bytes, table, excelLimit);
+                                    var parsed = format.read(file, table, excelLimit);
                                     if (!parsed.errors().isEmpty())
                                         throw new ExcelRows.Invalid(parsed.errors());
                                     var rows = parsed.rows();
@@ -361,7 +364,7 @@ public class DataService {
                                             Map.of("count", rows.size()),
                                             requestId);
                                     return rows.size();
-                                }));
+                                })));
     }
 
     private Row row(

@@ -44,7 +44,7 @@ PostgreSQL의 데이터 디렉터리는 명명된 볼륨 `database`에 저장합
 1. `env.properties`가 없는 디렉터리에서 다음 명령을 실행합니다. TLS를 사용하면 `db/tls/`에 [DB 서버의 CA 인증서](../database/DB-TLS.txt)를 등록합니다.
 
 ```sh
-podman build -f Containerfile -t localhost/applcontainer:2.3.0 .
+podman build -f Containerfile -t localhost/applcontainer:2.4.0 .
 cp deploy/application/env.properties.example env.properties
 mkdir -p db/tls db-site
 umask 077
@@ -64,6 +64,24 @@ cp db.properties.example db.properties
 소스에서 Flyway와 DBA 직접 설치를 비교할 때는 `SharedSchemaTest`를 실행합니다. PostgreSQL과 MySQL 각각에 대해 단일 스키마와 네 개로 분리한 구성을 검증합니다. 배포본은 FULL에서 Flyway를 사용합니다.
 
 소스에서 접속 정보를 별도로 암호화하거나 검사하려면 `credentials.py` 명령 뒤에 `--external --engine postgres` 또는 `--external --engine mysql`을 붙입니다. `start.sh`가 기동 준비 상태를 확인하고 최초 관리자 암호문을 정리합니다.
+
+## Excel 업로드에 사내 DRM 연결
+
+사내 빌드에서 승인된 DRM SDK를 Maven 의존성으로 추가하고 `dev.applcontainer` 하위에 [ExcelDrmAdapter](../../src/main/java/dev/applcontainer/data/ExcelDrmAdapter.java)를 구현한 Spring 빈을 하나 등록합니다. 설치 폴더에 JAR만 복사하면 실행 중인 WAS에는 반영되지 않습니다.
+
+기존에 SDK 호출을 감싼 서비스가 있다면 아래처럼 해당 메서드를 빈으로 연결할 수 있습니다. `CompanyDrmService`는 사내 구현 예시입니다.
+
+```java
+@Bean
+ExcelDrmAdapter excelDrmAdapter(CompanyDrmService service) {
+    return service::decryptIfProtected;
+}
+```
+
+- `byte[] decryptIfProtected(byte[] upload, String username)`은 업로드 원본과 서버가 확인한 로그인 ID를 받습니다. 일반 문서로 확인되면 원본을 반환합니다. 보호 문서는 사용자 권한을 확인한 뒤 해제된 `.xlsx`를 요청 전용 바이트 배열로 반환합니다. WAS가 처리를 마치면 반환받은 새 배열을 지웁니다.
+- 권한 거절, 판별 실패, 통신 오류는 예외로 처리합니다. 원본으로 재시도하지 않습니다. SDK 호출에는 타임아웃을 지정하고 인증정보와 파일 내용을 로그에 남기지 않습니다.
+- 관리자와 테이블 버전을 확인한 후 미리보기와 실제 등록에서 각각 호출합니다. 변환 후에도 파일 크기, 압축 해제 크기, 매크로·외부 참조, 셀과 행 검사를 적용합니다. 중복 등록은 업로드 원본의 SHA-256과 요청 ID로 확인합니다.
+- 기본 빌드에는 업체 SDK와 인증정보가 없습니다. 빈이 없으면 일반 Excel 등록 절차를 사용합니다. CSV와 다운로드에는 이 어댑터를 호출하지 않습니다.
 
 ## 개발용 Fixture
 
@@ -95,6 +113,7 @@ sh scripts/local-compose.sh exec -T postgres psql -X -U postgres -d applcontaine
 | PostgreSQL JDBC / Flyway | 42.7.14 / 12.11.0 | Boot BOM과 PostgreSQL 전용 Flyway 모듈 사용. [관리 의존성](https://docs.spring.io/spring-boot/appendix/dependency-versions/coordinates.html) |
 | AG Grid Community / Monaco Editor | 36.3.0 / 0.58.0 | Community 그리드와 SQL 언어 지원이 포함된 정식 브라우저 배포본. [AG Grid 릴리스](https://www.ag-grid.com/documentation-archive/) · [Monaco 릴리스](https://github.com/microsoft/monaco-editor/releases/tag/v0.58.0) |
 | Apache POI | 6.0.0 | xlsx 등록용 정식 버전. [공식 릴리스](https://poi.apache.org/download.html) |
+| write-excel-file | 4.1.24 | [브라우저용 번들](https://www.npmjs.com/package/write-excel-file/v/4.1.24)을 빌드 시 SHA-512로 검증하고 WAS에서 제공합니다. 조회 데이터를 서버에 다시 보내지 않고 Excel 파일을 만듭니다. |
 | Maven / Maven Wrapper | 3.10.2 / 3.3.4 | 공식 정식 배포판과 Wrapper의 SHA-256 검증 사용. [Maven 다운로드](https://maven.apache.org/download.cgi) · [Wrapper](https://maven.apache.org/tools/wrapper/) |
 | JUnit Jupiter / Testcontainers | 6.1.3 / 2.0.5 | Boot BOM이 관리하는 테스트 조합. [관리 의존성](https://docs.spring.io/spring-boot/appendix/dependency-versions/coordinates.html) |
 | Podman / Compose Provider | 6.1.4 / Docker Compose 5.7.1 | 실제 검증에 사용한 호스트 도구. Provider가 Rootless Podman 소켓을 사용. [Podman 릴리스](https://github.com/containers/podman/releases) · [Compose 릴리스](https://github.com/docker/compose/releases) |

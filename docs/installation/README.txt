@@ -20,7 +20,7 @@ APP_HOME은 scripts 디렉터리의 상위 폴더입니다. 다음 중 필요한
    그대로 사용합니다. 기본값은 applcontainer입니다. 기존 컨테이너를 먼저 삭제할 필요가 없습니다.
 
    Application
-     v2.1.2에서 기존 WAS 확인 중 오류가 났다면 아래 1번에 따라 v2.3.0을 빈 폴더에 풉니다.
+     v2.1.2에서 기존 WAS 확인 중 오류가 났다면 아래 1번에 따라 v2.4.0을 빈 폴더에 풉니다.
      이미 ApplContainer가 설치된 외부 MySQL에 연결할 때는 새 폴더에서 다음 순서로 진행합니다.
 
        python3 scripts/select-install.py mysql application
@@ -46,7 +46,7 @@ APP_HOME은 scripts 디렉터리의 상위 폴더입니다. 다음 중 필요한
    빈 디렉터리에 tar와 .tar.sha256을 두고 실제 파일명으로 아래 명령을 실행합니다.
    두 번의 체크섬 검사가 모두 성공한 뒤 설정을 수정합니다.
 
-   archive=applcontainer-2.3.0-linux-amd64.tar
+   archive=applcontainer-2.4.0-linux-amd64.tar
    sha256sum -c "$archive.sha256"
    tar -xf "$archive"
    cd applcontainer

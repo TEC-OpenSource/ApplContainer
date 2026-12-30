@@ -25,6 +25,14 @@ function spreadsheetText(value) {
 export async function createGrid(element, options = {}) {
     const [grid, {AG_GRID_LOCALE_KO_KR}] = await Promise.all([loadGrid(),import(new URL('grid/main.esm.min.mjs',vendor))]);
     const api = grid.createGrid(element, {
+        theme: grid.themeQuartz.withParams({
+            fontFamily: 'inherit', textColor: 'var(--ink)', accentColor: 'var(--accent)',
+            headerBackgroundColor: '#f0f5f6', headerTextColor: '#3d555e', headerFontWeight: 600,
+            headerHeight: 42, rowHeight: 38, cellHorizontalPadding: 14,
+            wrapperBorder: false, wrapperBorderRadius: 0, borderColor: 'var(--line)',
+            columnBorder: {color: '#e7edef'}, rowBorder: {color: '#e2eaec'},
+            rowHoverColor: '#f1f9f7', selectedRowBackgroundColor: 'var(--soft)'
+        }),
         enableCellTextSelection: true,
         ensureDomOrder: true,
         ...options,
@@ -97,7 +105,8 @@ export async function createSqlEditor(element) {
         scrollBeyondLastLine: false,
         fontSize: 14,
         lineNumbersMinChars: 3,
-        padding: {top: 10}
+        lineHeight: 22,
+        padding: {top: 12}
     });
     const {placeholder, readOnly, tabFocusMode} = monaco.editor.EditorOption;
     const canComplete = editor.createContextKey('canCompleteSqlHint', false);

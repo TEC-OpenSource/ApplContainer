@@ -23,6 +23,17 @@ export TESTCONTAINERS_RYUK_DISABLED=true
 
 Linux Rootless Podman은 사용자 소켓을 활성화한 뒤 `DOCKER_HOST=unix://${XDG_RUNTIME_DIR}/podman/podman.sock`으로 설정할 수 있습니다. 테스트는 실제 PostgreSQL과 MySQL 컨테이너를 사용합니다. 최초 실행 전에 두 DB 이미지가 필요합니다. [Testcontainers 런타임 문서](https://java.testcontainers.org/supported_docker_environment/)
 
+## v2.4.0 폐쇄망 배포본 검증
+
+2026-12-30에 macOS ARM64, Rootless Podman 6.1.4, podman-compose 1.0.6에서 확인했습니다. PostgreSQL 18.7과 MySQL 9.7.4.1을 사용한 Maven 테스트 163건이 통과했습니다.
+
+- **배포 파일** · AMD64와 ARM64 tar의 SHA-256, 내부 파일 각 140개의 체크섬과 실행 권한을 확인했습니다. WAS와 DB 이미지의 CPU, ID와 레이어 해시를 검사했습니다. 두 WAS 이미지의 애플리케이션 JAR은 동일했습니다.
+- **ARM64** · PostgreSQL FULL의 v2.3.0 설치 폴더에 새 tar와 체크섬을 넣고 `./scripts/upgrade.sh --check`와 `./scripts/upgrade.sh`를 실행했습니다. 기존 DB 컨테이너, IM 키와 예제 데이터가 유지됐습니다. MySQL FULL은 새로 설치했습니다.
+- **AMD64** · ARM64 장비에서 에뮬레이션으로 PostgreSQL FULL을 새로 설치했습니다.
+- **화면과 API** · 세 환경에서 각각 Chromium 검사를 포함한 Python 테스트 126건이 통과했습니다. CSV 두 파일과 SQL로 등록한 5행 중 S001의 금액이 25.75인지 확인했습니다. IM 설정은 배치, 조회, 연결 순서로 각각 저장하고 다시 조회했습니다.
+
+IM은 테스트용 접속 정보로 설정 저장까지 확인했습니다. DRM은 테스트용 어댑터를 사용했습니다. 실제 사내 Oracle과 DRM 제품, 네이티브 AMD64 서버, Podman 4.4.1과 외부 DB를 사용하는 Application 설치는 이번 배포본으로 실행하지 않았습니다.
+
 ## v2.3.0 폐쇄망 배포본 검증
 
 2026-12-23에 macOS ARM64, Rootless Podman 6.1.4, podman-compose 1.0.6에서 확인했습니다. Temurin JDK 25로 PostgreSQL 18.7과 MySQL 9.7.4.1을 사용하는 Maven 테스트 148건을 실행했습니다. Chromium 화면 전환 검사를 포함한 Python 테스트 124건도 모두 통과했습니다.
@@ -92,6 +103,16 @@ APPL_TEST_URL=http://127.0.0.1:8080 python3 -B -m unittest discover -s src/test/
 기본 계정은 `admin` / `admin`입니다. 계정이 다르면 `APPL_TEST_USER`와 `APPL_TEST_PASSWORD`를 설정합니다. 설치된 Whale을 사용하려면 `APPL_TEST_BROWSER`에 실행 파일 경로를 지정합니다.
 
 SQL Query에서 `S001`을 조회하고 Data Editor에서 **SQL 직접 입력 → 변경 내용 확인 → 취소**를 두 번 반복합니다. 첫 방문과 재방문에서 브라우저 오류를 확인하며 데이터는 변경하지 않습니다.
+
+## Excel 등록과 다운로드
+
+`ExcelRowsTest`는 필터와 숨긴 행, 수식 셀 수, 저장된 계산 결과와 외부 파일 참조 차단을 확인합니다. `DatabaseContract`는 PostgreSQL과 MySQL에서 다른 시트의 원본 값이 바뀌어도 마지막으로 저장된 결과를 등록하는지 점검합니다. 계산 결과가 없거나 오류가 있으면 정상 행도 등록되지 않아야 합니다. `ExcelUploadTest`는 테스트용 어댑터로 DRM 처리 실패와 크기 제한, CSV 제외를 확인합니다.
+
+위와 같은 테스트 환경에서 관리자로 실행합니다. Table Explorer, Data Editor와 SQL Query에서 `test_input`의 `S001` 한 행을 내려받습니다. 금액에 수식을 추가한 파일로 미리보기 안내와 등록 버튼 상태를 확인합니다. 일반 파일을 다시 선택하면 안내가 사라져야 합니다. 미리보기만 확인하고 실제로 등록하지 않습니다.
+
+```sh
+APPL_TEST_URL=http://127.0.0.1:8080 python3 -B -m unittest discover -s src/test/python -p test_excel.py
+```
 
 브라우저 자동화에서는 각 편집기에 `data-editor-ready="true"`가 표시된 뒤 Monaco API를 호출합니다. 모듈을 불러오는 도중에 `getEditors()`를 호출하면 서비스 등록이 끝나기 전에 편집기가 초기화돼 `UNKNOWN service` 오류가 발생할 수 있습니다.
 

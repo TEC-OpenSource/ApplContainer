@@ -44,6 +44,10 @@ class ImSecrets {
         }
     }
 
+    boolean configured(String sealed) {
+        return sealed != null || !env.getProperty("IM_DB_PASSWORD","").isBlank();
+    }
+
     String password(String sealed) {
         if (sealed == null) {
             String configured = env.getProperty("IM_DB_PASSWORD");

@@ -1,5 +1,6 @@
 import {action, byId, comma, fillSelector, request, showError, showMessage, showNote, tablePath} from './common.js';
 import {columnOptions, renderColumnList} from './fields.js';
+import {bindDownloads} from './downloads.js';
 import {createGrid, createSqlEditor, readSql, sqlTableName} from './widgets.js';
 
 async function showColumns(editor) {
@@ -36,7 +37,7 @@ export async function start() {
         grid.setGridOption('rowData', []);
         grid.setGridOption('columnDefs', []);
         byId('result-count').textContent = '';
-        byId('csv').disabled = true;
+        byId('csv').disabled = byId('excel-download').disabled = true;
     };
     action('run-query', async () => {
         const sql = readSql(editor, 'SELECT 문을 입력하세요.');
@@ -53,12 +54,12 @@ export async function start() {
             grid.setGridOption('rowData', result.rows);
             byId('result-count').textContent = comma(result.rows.length) + '행 · ' + comma(result.elapsedMs) + ' ms'
                 + (result.limited ? ' · 조회 한도에 도달했습니다.' : '');
-            byId('csv').disabled = !columns.length;
+            byId('csv').disabled = byId('excel-download').disabled = !columns.length;
             showMessage('');
         } catch (error) {
             if (version === generation) showError(error);
         }
     });
     action('clear-results', () => { generation++; clear(); showMessage(''); editor.focus(); });
-    action('csv', () => grid.exportDataAsCsv({fileName: 'query-result.csv'}));
+    bindDownloads(grid, () => 'query-result');
 }

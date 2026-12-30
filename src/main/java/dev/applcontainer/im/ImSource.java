@@ -22,18 +22,20 @@ public class ImSource {
             String idColumn, String employmentColumn, String updatedColumn, Map<String,String> attributes,
             boolean scheduled, String time) {
 
+        Config() { this(null,null,null,null,null,null,null,null,null,null,false,null); }
+
         Endpoint endpoint() { return new Endpoint(host,port,service,username); }
 
         void check(Mode mode) {
             endpoint().validate();
             checkMapping();
-            column(employmentColumn);
             if (mode == Mode.DAILY) column(updatedColumn);
             sql(mode);
         }
 
         void checkMapping() {
             column(idColumn);
+            column(employmentColumn);
             if (attributes == null || attributes.size() > 128) throw Problem.invalid("속성 매핑을 확인하세요.");
             if (!idColumn.equalsIgnoreCase(attributes.get("사번")))
                 throw Problem.invalid("사번 속성을 사번 컬럼(로그인 ID)에 매핑하세요.");
@@ -43,9 +45,20 @@ public class ImSource {
             });
         }
 
+        void checkDaily() {
+            boolean timed = scheduled || time != null && !time.isBlank();
+            if (timed && (time == null || !time.matches("([01][0-9]|2[0-3]):[0-5][0-9]")))
+                throw Problem.invalid("일일 실행 시간을 HH:mm으로 입력하세요.");
+            boolean missingColumn = updatedColumn == null || updatedColumn.isBlank();
+            if (!scheduled && missingColumn && (dailyQuery == null || dailyQuery.isBlank())) return;
+            if (missingColumn) throw Problem.invalid("수정 일시 컬럼을 입력하세요.");
+            column(updatedColumn);
+            sql(Mode.DAILY);
+        }
+
         String sql(Mode mode) {
             String value = mode == Mode.DAILY ? dailyQuery : query;
-            if (value == null) throw Problem.invalid("조회 SQL을 입력하세요.");
+            if (value == null || value.isBlank()) throw Problem.invalid("조회 SQL을 입력하세요.");
             String select = value.strip().replaceFirst(";\\s*$", "");
             if (!select.matches("(?is)^(SELECT|WITH)\\b.*") || select.contains(";") || select.contains("?"))
                 throw Problem.invalid("바인드 변수 없는 단일 조회문을 입력하세요.");

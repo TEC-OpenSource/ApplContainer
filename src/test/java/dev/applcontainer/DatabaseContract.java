@@ -319,6 +319,9 @@ abstract class DatabaseContract {
         String base = "/admin/users/integrations";
         employee.api("GET",base+"/eai",null,403);
         employee.api("GET",base+"/im",null,403);
+        employee.api("PUT",base+"/im/connection",Map.of("revision",0),403);
+        employee.api("PUT",base+"/im/query",Map.of("revision",0),403);
+        employee.api("PUT",base+"/im/daily",Map.of("revision",0,"scheduled",false),403);
         employee.api("POST",base+"/im/test",Map.of("connection",Map.of()),403);
         employee.api("POST",base+"/im/run",Map.of("mode","FULL"),403);
         assertTrue(refusedLogin("eai_manager","wrong").endsWith("/login?error"));
@@ -350,6 +353,89 @@ abstract class DatabaseContract {
     }
 
     @org.springframework.beans.factory.annotation.Autowired dev.applcontainer.im.ImSync imSync;
+
+    @Test
+    void imSettingsSaveIndependentlyAndWaitForRequiredSections() throws Exception {
+        var admin = new Browser("admin","admin");
+        String base = "/admin/users/integrations/im";
+        String clear = "UPDATE hr_data.im_settings SET revision=revision+1,configuration=NULL,sealed_password=NULL,"
+                + "watermark=NULL,last_success=NULL,last_attempt=NULL,last_failure=NULL WHERE id=1";
+        try (var c = bootstrap(); var sql = c.createStatement()) {
+            sql.executeUpdate(clear);
+            try {
+                var initial = admin.api("GET",base,null,200);
+                String source = "SELECT '001' AS emp,'Y' AS employed,CURRENT_TIMESTAMP AS changed_at WHERE 1=0";
+                var batch = new LinkedHashMap<String,Object>();
+                batch.put("revision",initial.get("revision"));
+                batch.put("scheduled",true);
+                batch.put("time","25:10");
+                batch.put("dailyQuery",source);
+                batch.put("updatedColumn","changed_at");
+                admin.api("PUT",base+"/daily",batch,400);
+                batch.put("time","00:00");
+                var daily = admin.api("PUT",base+"/daily",batch,200);
+                assertTrue(daily.at("/config/scheduled").asBoolean());
+                assertFalse(daily.get("dailyReady").asBoolean());
+                imSync.daily();
+                admin.api("POST",base+"/run",Map.of("mode","DAILY"),400);
+                assertEquals(daily,admin.api("GET",base,null,200));
+
+                var query = new LinkedHashMap<String,Object>();
+                query.put("revision",daily.get("revision"));
+                query.put("query",source);
+                query.put("idColumn","emp");
+                query.put("employmentColumn","employed");
+                query.put("attributes",Map.of("사번","other"));
+                admin.api("PUT",base+"/query",query,400);
+                query.put("attributes",Map.of("사번","emp"));
+                query.put("query","DELETE FROM example");
+                admin.api("PUT",base+"/query",query,400);
+                query.put("query",source);
+                var mapped = admin.api("PUT",base+"/query",query,200);
+                assertFalse(mapped.get("ready").asBoolean());
+                assertEquals(source,mapped.at("/config/dailyQuery").asString());
+                admin.api("PUT",base+"/daily",batch,409);
+                assertEquals(mapped,admin.api("GET",base,null,200));
+
+                var endpoint = Map.of("host","directory.invalid","port",1521,"service","fixture","username","reader");
+                var connected = admin.api("PUT",base+"/connection",Map.of("revision",mapped.get("revision"),
+                        "connection",endpoint,"password","directory-test"),200);
+                assertTrue(connected.get("ready").asBoolean());
+                assertTrue(connected.get("dailyReady").asBoolean());
+                assertTrue(connected.get("passwordSaved").asBoolean());
+                assertFalse(connected.toString().contains("directory-test"));
+                assertEquals("emp",connected.at("/config/attributes/사번").asString());
+                var other = Map.of("host","other.invalid","port",1521,"service","fixture","username","reader");
+                admin.api("PUT",base+"/connection",Map.of("revision",connected.get("revision"),"connection",other),400);
+                imSync.daily();
+                var synced = admin.api("GET",base,null,200);
+                assertTrue(synced.hasNonNull("watermark"));
+                assertFalse(synced.hasNonNull("lastFailure"));
+                batch.put("revision",synced.get("revision"));
+                batch.put("scheduled",false);
+                var off = admin.api("PUT",base+"/daily",batch,200);
+                assertEquals(synced.get("watermark"),off.get("watermark"));
+                assertEquals(source,off.at("/config/query").asString());
+                query.put("revision",off.get("revision"));
+                query.put("attributes",Map.of("사번","emp","팀","team"));
+                var changed = admin.api("PUT",base+"/query",query,200);
+                assertFalse(changed.hasNonNull("watermark"));
+                assertFalse(changed.at("/config/scheduled").asBoolean());
+                admin.api("POST",base+"/test",null,200);
+
+                sql.executeUpdate(clear);
+                var fresh = admin.api("GET",base,null,200);
+                var only = admin.api("PUT",base+"/connection",Map.of("revision",fresh.get("revision"),
+                        "connection",endpoint,"password","directory-test"),200);
+                assertFalse(only.get("ready").asBoolean());
+                assertTrue(only.at("/config/query").isNull());
+                admin.api("POST",base+"/test",null,200);
+                admin.api("POST",base+"/run",Map.of("mode","FULL"),400);
+            } finally {
+                sql.executeUpdate(clear);
+            }
+        }
+    }
 
     @Test
     void syncUsesBoundEmployeeAndTimeFiltersAndPreservesRolesAndAudit() throws Exception {
@@ -1402,17 +1488,28 @@ abstract class DatabaseContract {
 
     private JsonNode uploadCsv(Browser browser, long id, String target, byte[] csv, int status)
             throws Exception {
+        return uploadFile(browser, id, target, "sample.CSV", "text/csv", csv, status);
+    }
+
+    private JsonNode uploadExcel(Browser browser, long id, String target, byte[] workbook, int status)
+            throws Exception {
+        return uploadFile(browser, id, target, "sample.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", workbook, status);
+    }
+
+    private JsonNode uploadFile(Browser browser, long id, String target, String filename,
+            String type, byte[] file, int status) throws Exception {
         String header =
-                "--csv-boundary\r\nContent-Disposition: form-data; name=\"file\";"
-                        + " filename=\"sample.CSV\"\r\nContent-Type: text/csv\r\n\r\n";
+                "--file-boundary\r\nContent-Disposition: form-data; name=\"file\";"
+                        + " filename=\"" + filename + "\"\r\nContent-Type: " + type + "\r\n\r\n";
         var req =
                 HttpRequest.newBuilder(url("/api/admin/tables/" + id + "/excel" + target))
                         .header("X-CSRF-TOKEN", browser.csrf)
-                        .header("Content-Type", "multipart/form-data; boundary=csv-boundary")
+                        .header("Content-Type", "multipart/form-data; boundary=file-boundary")
                         .POST(HttpRequest.BodyPublishers.concat(
                                 HttpRequest.BodyPublishers.ofString(header),
-                                HttpRequest.BodyPublishers.ofByteArray(csv),
-                                HttpRequest.BodyPublishers.ofString("\r\n--csv-boundary--\r\n")))
+                                HttpRequest.BodyPublishers.ofByteArray(file),
+                                HttpRequest.BodyPublishers.ofString("\r\n--file-boundary--\r\n")))
                         .build();
         return json.readTree(browser.send(req, status));
     }
@@ -1628,6 +1725,7 @@ abstract class DatabaseContract {
         String preview = "/preview?version=1";
         var sample = uploadCsv(admin, id, preview, csv, 200);
         assertEquals(5, sample.get("count").asInt());
+        assertEquals(0, sample.get("formulaCount").asInt());
         assertEquals("가, \"나\"\r\n다", sample.at("/sample/0/values/note").asString());
         assertTrue(sample.get("errors").isEmpty());
         String apply = "?version=1&requestId=" + UUID.randomUUID();
@@ -1663,6 +1761,86 @@ abstract class DatabaseContract {
                 sheet.createRow(i + 1).createCell(0).setCellValue(keys[i]);
             book.write(out);
             return out.toByteArray();
+        }
+    }
+
+    @Test
+    void workbookUsesSavedFormulaResultsWithoutRecalculation() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE sheet_calculated(code varchar(12) PRIMARY KEY,"
+                + " amount decimal(10,2), flag boolean, sale_date date)");
+        byte[] file;
+        try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook();
+                var out = new java.io.ByteArrayOutputStream()) {
+            var sheet = book.createSheet("Data");
+            var header = sheet.createRow(0);
+            for (var name : List.of("code", "amount", "flag", "sale_date"))
+                header.createCell(header.getPhysicalNumberOfCells()).setCellValue(name);
+            var source = book.createSheet("Source").createRow(0);
+            source.createCell(0).setCellValue("0007");
+            source.createCell(1).setCellValue(12.75);
+            var row = sheet.createRow(1);
+            row.createCell(0).setCellFormula("Source!A1");
+            row.createCell(1).setCellFormula("Source!B1*2");
+            row.createCell(2).setCellFormula("B2>0");
+            var date = row.createCell(3);
+            date.setCellFormula("DATE(2024,2,29)");
+            var style = book.createCellStyle();
+            style.setDataFormat(book.createDataFormat().getFormat("yyyy-mm-dd"));
+            date.setCellStyle(style);
+            book.getCreationHelper().createFormulaEvaluator().evaluateAll();
+            // The saved result is 25.50. Recalculating after this edit would produce -20.
+            source.getCell(1).setCellValue(-10);
+            book.write(out);
+            file = out.toByteArray();
+        }
+        var preview = uploadExcel(admin, id, "/preview?version=1", file, 200);
+        assertTrue(preview.get("errors").isEmpty());
+        assertEquals(1, preview.get("count").asInt());
+        assertEquals(4, preview.get("formulaCount").asInt());
+        var values = preview.at("/sample/0/values");
+        assertEquals("0007", values.get("code").asString());
+        assertEquals(25.5, Double.parseDouble(values.get("amount").asString()));
+        assertEquals("true", values.get("flag").asString());
+        assertEquals("2024-02-29", values.get("sale_date").asString());
+        String apply = "?version=1&requestId=" + UUID.randomUUID();
+        assertEquals(1, uploadExcel(admin, id, apply, file, 200).get("count").asInt());
+        assertEquals(1, uploadExcel(admin, id, apply, file, 200).get("count").asInt());
+        var rows = admin.api("GET", "/tables/" + id + "/rows", null, 200).get("rows");
+        assertEquals(1, rows.size());
+        assertEquals("0007", rows.at("/0/values/code").asString());
+        assertEquals("25.50", rows.at("/0/values/amount").asString());
+        assertEquals("true", rows.at("/0/values/flag").asString());
+        assertEquals("2024-02-29", rows.at("/0/values/sale_date").asString());
+    }
+
+    @Test
+    void missingOrErroredFormulaResultsRejectTheEntireWorkbook() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE sheet_invalid(code varchar(12) PRIMARY KEY, amount decimal(10,2))");
+        for (String formula : List.of("B2*2", "B2/0")) {
+            try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook();
+                    var out = new java.io.ByteArrayOutputStream()) {
+                var sheet = book.createSheet();
+                var header = sheet.createRow(0);
+                header.createCell(0).setCellValue("code");
+                header.createCell(1).setCellValue("amount");
+                var first = sheet.createRow(1);
+                first.createCell(0).setCellValue("valid");
+                first.createCell(1).setCellValue(10);
+                var second = sheet.createRow(2);
+                second.createCell(0).setCellValue("invalid");
+                second.createCell(1).setCellFormula(formula);
+                if (formula.equals("B2/0")) book.getCreationHelper().createFormulaEvaluator().evaluateAll();
+                book.write(out);
+                byte[] file = out.toByteArray();
+                var preview = uploadExcel(admin, id, "/preview?version=1", file, 200);
+                assertEquals(3, preview.at("/errors/0/row").asInt());
+                assertEquals("amount", preview.at("/errors/0/column").asString());
+                var failure = uploadExcel(admin, id, "?version=1&requestId=" + UUID.randomUUID(), file, 400);
+                assertEquals(preview.get("errors"), failure.get("errors"));
+                assertTrue(admin.api("GET", "/tables/" + id + "/rows", null, 200).get("rows").isEmpty());
+            }
         }
     }
 

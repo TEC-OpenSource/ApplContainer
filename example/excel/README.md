@@ -8,7 +8,7 @@
 | 대상 | 화면 입력 | SQL 직접 입력 |
 | --- | --- | --- |
 | X001 | **폼 입력 → 행 등록**에서 `row_code`에 `X001`, `text_value`에 `테스트 A`를 입력하고 나머지는 기본값을 사용합니다. | [insert.sql](insert.sql) |
-| X002, X003 | [rows.tsv](rows.tsv)의 첫 줄부터 모두 복사해 빈 Excel 시트의 A1에 붙여 넣습니다. `.xlsx`로 저장한 뒤 **파일 등록 (Excel·CSV)**에서 2행을 미리 보고 등록합니다. | [insert-rows.sql](insert-rows.sql)을 한 줄씩 실행합니다. |
+| X002, X003 | [rows.tsv](rows.tsv)의 첫 줄부터 모두 복사해 빈 Excel 시트의 A1에 붙여 넣습니다. `.xlsx`로 저장한 뒤 **폼 입력 → 파일 등록 → Excel·CSV 파일 선택**에서 파일을 엽니다. **등록 미리보기**에서 2행을 확인하고 등록합니다. | [insert-rows.sql](insert-rows.sql)을 한 줄씩 실행합니다. |
 
 `.tsv`는 Excel에 붙여 넣을 탭 구분 데이터입니다. 날짜와 시각이 자동으로 바뀌면 해당 두 열을 텍스트 형식으로 설정한 뒤 다시 붙여 넣습니다. 자동 생성되는 `id`는 입력하지 않습니다.
 

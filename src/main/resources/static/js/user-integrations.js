@@ -4,9 +4,10 @@ const base = '/api/admin/users/integrations/';
 const schedule = value => value?.replace('T', ' ') ?? '없음';
 
 export async function integrations(refresh) {
-    let eai, im, busy = false;
-    const eForm = byId('eai-form'), iForm = byId('im-form');
-    const {attributes, idColumn} = iForm.elements;
+    let eai, im, revision, busy = false;
+    const eForm = byId('eai-form'), settings = byId('im-form');
+    const connection = byId('im-connection-form'), query = byId('im-query-form'), daily = byId('im-daily-form');
+    const {attributes, idColumn} = query.elements;
     const example = JSON.parse(attributes.placeholder);
     function updateMappingHint() {
         attributes.placeholder = JSON.stringify({...example, '사번': idColumn.value.trim() || example['사번']});
@@ -21,8 +22,20 @@ export async function integrations(refresh) {
     async function load() {
         [eai, im] = await Promise.all([request(base + 'eai'), request(base + 'im')]);
         byId('eai-status').textContent = eai.enabled ? '사용 중' : '꺼짐 · 메인 관리자만 로그인 가능';
-        byId('im-status').textContent = im.config?.scheduled ? '매일 ' + im.config.time + ' (한국 시간)' : '자동 동기화 꺼짐';
+        updateStatus();
+    }
+    function updateStatus() {
+        byId('im-status').textContent = !im.config?.scheduled ? '자동 동기화 꺼짐'
+            : im.dailyReady ? '매일 ' + im.config.time + ' (한국 시간)' : '자동 동기화 대기 중';
         byId('im-schedule').textContent = '최근 증분 성공 ' + schedule(im.lastSuccess) + ' / 최근 자동 실행 실패 ' + schedule(im.lastFailure);
+        byId('im-secret').textContent = im.passwordSaved ? '같은 연결은 저장된 비밀번호로 테스트할 수 있습니다. 접속 대상이나 계정명을 바꾸면 비밀번호를 입력하세요.'
+            : '연결 테스트는 설정을 저장하지 않습니다. 연결 저장을 누르면 입력한 비밀번호가 암호화되어 저장됩니다.';
+        byId('im-single').disabled = byId('im-full').disabled = !im.ready;
+        byId('im-daily').disabled = !im.dailyReady;
+        const note = byId('im-required');
+        note.hidden = im.ready && im.dailyReady;
+        note.textContent = !im.ready ? '연동 설정에서 Oracle 연결과 조회 및 속성 매핑을 먼저 저장하세요.'
+            : '증분 동기화를 실행하려면 배치의 조회 SQL과 수정 일시 컬럼을 저장하세요.';
     }
     function fill(form, config) {
         for (const field of form.elements) {
@@ -37,16 +50,20 @@ export async function integrations(refresh) {
         if (busy) return;
         busy = true;
         message.hidden = true;
+        const buttons = settings.querySelectorAll('button');
+        for (const button of buttons) button.disabled = true;
         try { await fn(); }
         catch (e) { showError(e, message); message.scrollIntoView({block:'nearest'}); }
-        finally { busy = false; }
+        finally {
+            for (const button of buttons) button.disabled = false;
+            busy = false;
+        }
     }
-    function showImSettings(settings) {
-        iForm.hidden = !settings;
-        byId('im-config-actions').hidden = !settings;
-        byId('im-run-panel').hidden = settings;
-        byId('im-config-tab').setAttribute('aria-pressed',String(settings));
-        byId('im-run-tab').setAttribute('aria-pressed',String(!settings));
+    function showImSettings(editing) {
+        settings.hidden = !editing;
+        byId('im-run-panel').hidden = editing;
+        byId('im-config-tab').setAttribute('aria-pressed',String(editing));
+        byId('im-run-tab').setAttribute('aria-pressed',String(!editing));
         byId('im-message').hidden = true;
     }
     action('im-config-tab', () => showImSettings(true));
@@ -55,11 +72,14 @@ export async function integrations(refresh) {
         await load(); fill(eForm,eai); byId('eai-error').hidden = true; byId('eai-dialog').showModal();
     });
     action('open-im', async () => {
-        await load(); fill(iForm, im.config); byId('im-message').hidden = true;
+        if (busy) return;
+        await load();
+        revision = im.revision;
+        for (const form of [connection, query, daily]) fill(form, im.config);
         updateMappingHint();
-        byId('im-secret').textContent = im.passwordSaved ? '같은 연결은 저장된 비밀번호로 테스트할 수 있습니다. 접속 대상이나 계정명을 바꾸면 비밀번호를 입력하세요.' : '새 연결을 테스트할 때는 비밀번호를 입력하세요. 설정 저장을 누르면 비밀번호가 암호화되어 저장됩니다.';
-        showImSettings(!im.config);
+        showImSettings(!im.ready);
         byId('im-dialog').showModal();
+        settings.scrollTop = 0;
     });
     action('close-eai', () => byId('eai-dialog').close());
     action('close-im', () => byId('im-dialog').close());
@@ -74,28 +94,39 @@ export async function integrations(refresh) {
     };
     const message = byId('im-message');
     function report(text) { message.classList.remove('error'); message.textContent = text; message.hidden = false; }
-    iForm.onsubmit = event => {
-        event.preventDefault();
-        work(message, async () => {
-            const config = Object.fromEntries(new FormData(iForm));
-            const password = config.password;
-            delete config.password;
-            config.port = Number(config.port);
-            config.scheduled = iForm.elements.scheduled.checked;
-            try { config.attributes = JSON.parse(config.attributes || '{}'); }
-            catch { throw new Error('속성 매핑의 JSON 형식을 확인하세요.'); }
-            await request(base+'im','PUT',{revision:im.revision,config,password});
-            iForm.elements.password.value = ''; await load(); await refresh(); report('IM 설정을 저장했습니다.');
-        });
-    };
+    function credentials() {
+        const fields = connection.elements;
+        return {connection:{host:fields.host.value, port:fields.port.valueAsNumber,
+            service:fields.service.value, username:fields.username.value}, password:fields.password.value};
+    }
+    function saveSection(form, section, label, values) {
+        form.onsubmit = event => {
+            event.preventDefault();
+            work(message, async () => {
+                const data = values();
+                im = await request(base+'im/'+section,'PUT',{revision,...data});
+                revision = im.revision;
+                if (form === connection && connection.elements.password.value === data.password)
+                    connection.elements.password.value = '';
+                updateStatus();
+                report(label + (im.config.scheduled && !im.dailyReady ? ' 연결과 속성 매핑을 저장하면 자동 동기화가 시작됩니다.' : ''));
+                if (form === query) await refresh();
+            });
+        };
+    }
+    saveSection(connection, 'connection', 'Oracle 연결 정보를 저장했습니다.', credentials);
+    saveSection(query, 'query', '조회 SQL과 속성 매핑을 저장했습니다.', () => {
+        const data = Object.fromEntries(new FormData(query));
+        try { data.attributes = JSON.parse(data.attributes); }
+        catch { throw new Error('속성 매핑의 JSON 형식을 확인하세요.'); }
+        return data;
+    });
+    saveSection(daily, 'daily', '일일 증분 동기화 설정을 저장했습니다.', () => ({
+        ...Object.fromEntries(new FormData(daily)), scheduled:daily.elements.scheduled.checked
+    }));
     action('im-test', () => work(message, async () => {
-        const fields = iForm.elements;
-        for (const name of ['host','port','service','username']) {
-            if (!fields[name].reportValidity()) return;
-        }
-        const connection = {host:fields.host.value, port:fields.port.valueAsNumber,
-            service:fields.service.value, username:fields.username.value};
-        await request(base+'im/test','POST',{connection,password:fields.password.value});
+        if (!connection.reportValidity()) return;
+        await request(base+'im/test','POST',credentials());
         report('입력한 정보로 Oracle 연결을 확인했습니다.');
     }));
     for (const mode of ['single','full','daily']) {

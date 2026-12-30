@@ -4,6 +4,7 @@
     <property name="output.dir" location="../target/classes/static/vendor"/>
     <property name="grid.version" value="36.3.0"/>
     <property name="monaco.version" value="0.58.0"/>
+    <property name="excel.version" value="4.1.24"/>
 
     <!-- Verify the official npm tarballs before extracting any files into the JAR. -->
     <macrodef name="package-archive">
@@ -36,6 +37,13 @@
         </untar>
         <package-archive name="monaco-editor" version="${monaco.version}"
                          sha512="2e3e6195f4f8cdd3391921bd5714c7b255a7c226c606f3ba77d32affef7399bd4291366789be3eb806542a5d7383eb4c1d1818d8e19ac7a847299341b65751d6"/>
+        <package-archive name="write-excel-file" version="${excel.version}"
+                         sha512="12326998bbf5c1dedf6e508c8158f1815c4e628902b7094da3d3019aa39a759075baef5d1f3f306c60badf68f02b14690edad817355ede5241ba3f056bd9102a"/>
+        <untar src="${cache.dir}/write-excel-file-${excel.version}.tgz" dest="${output.dir}/excel" compression="gzip">
+            <patternset includes="package/bundle/write-excel-file.min.js*,package/LICENSE"/>
+            <flattenmapper/>
+        </untar>
+        <copy file="${basedir}/fflate.LICENSE" todir="${output.dir}/excel"/>
 
         <untar src="${cache.dir}/ag-grid-community-${grid.version}.tgz" dest="${output.dir}/grid" compression="gzip">
             <patternset includes="package/dist/ag-grid-community.min.js,package/LICENSE.txt"/>
@@ -48,7 +56,7 @@
 
         <!-- Relative ES imports and Monaco workers must use the same versioned URL prefix. -->
         <checksum algorithm="SHA-256" totalproperty="assets.version" todir="${cache.dir}/checksums" forceOverwrite="true">
-            <fileset dir=".." includes="frontend/build.xml,src/main/resources/static/js/**,src/main/resources/static/css/**"/>
+            <fileset dir=".." includes="frontend/build.xml,frontend/fflate.LICENSE,src/main/resources/static/js/**,src/main/resources/static/css/**"/>
         </checksum>
         <echo file="${output.dir}/../../web-assets.version">${assets.version}</echo>
     </target>

@@ -7,26 +7,45 @@
     <title th:text="${page == 'query' ? 'SQL Query' : page == 'crud' ? 'Data Editor' : page == 'users' ? 'User Management' : page == 'history' ? 'History Management' : page == 'tables' ? 'Table Management' : 'Table Explorer'} + ' · ApplContainer'">ApplContainer</title>
     <link rel="icon" th:href="@{/favicon.ico}">
     <link rel="stylesheet" th:href="@{${assets} + '/css/workspace.css'}">
+    <script defer th:if="${page == 'explorer' || page == 'crud' || page == 'query'}" th:src="@{${assets} + '/vendor/excel/write-excel-file.min.js'}"></script>
     <script type="module" th:src="@{${assets} + '/js/app.js'}"></script>
 </head>
 <body th:attr="data-page=${page},data-admin=${admin},data-main-admin=${mainAdmin}" class="application">
+<svg width="0" height="0" aria-hidden="true" class="icon-definitions">
+    <defs>
+        <g id="table-icon"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M10 10v10"/></g>
+        <path id="download-icon" d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>
+    </defs>
+</svg>
 <aside class="sidebar">
     <a class="brand" th:href="@{/}"><span class="brand-icon" aria-hidden="true"></span>ApplContainer</a>
-    <button id="nav-toggle" type="button" aria-expanded="false" aria-controls="workspace-nav">메뉴</button>
+    <button id="nav-toggle" type="button" aria-expanded="false" aria-controls="workspace-nav"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>메뉴</button>
     <nav id="workspace-nav" aria-label="주 메뉴">
-        <a th:href="@{/}" th:attr="aria-current=${page == 'explorer' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">▦</span>Table Explorer</a>
-        <a th:href="@{/query}" th:attr="aria-current=${page == 'query' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">›_</span>SQL Query</a>
-        <a th:href="@{/crud}" th:attr="aria-current=${page == 'crud' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">≡</span>Data Editor</a>
-        <a th:if="${admin}" th:href="@{/tables}" th:attr="aria-current=${page == 'tables' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">⊞</span>Table Management</a>
-        <a th:if="${admin}" th:href="@{/users}" th:attr="aria-current=${page == 'users' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">♙</span>User Management</a>
-        <a th:if="${admin}" th:href="@{/history}" th:attr="aria-current=${page == 'history' ? 'page' : null}"><span class="nav-icon" aria-hidden="true">◷</span>History Management</a>
+        <a th:href="@{/}" th:attr="aria-current=${page == 'explorer' ? 'page' : null}">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#table-icon"/></svg>Table Explorer
+        </a>
+        <a th:href="@{/query}" th:attr="aria-current=${page == 'query' ? 'page' : null}">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m8 0h8"/></svg>SQL Query
+        </a>
+        <a th:href="@{/crud}" th:attr="aria-current=${page == 'crud' ? 'page' : null}">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M11 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-6M17 4l3 3m-1-5 3 3-11 11-4 1 1-4Z"/></svg>Data Editor
+        </a>
+        <a th:if="${admin}" th:href="@{/tables}" th:attr="aria-current=${page == 'tables' ? 'page' : null}">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/></svg>Table Management
+        </a>
+        <a th:if="${admin}" th:href="@{/users}" th:attr="aria-current=${page == 'users' ? 'page' : null}">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1M16 5a3.5 3.5 0 0 1 0 6.5m2 3a5 5 0 0 1 4 5V20"/></svg>User Management
+        </a>
+        <a th:if="${admin}" th:href="@{/history}" th:attr="aria-current=${page == 'history' ? 'page' : null}">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5v5h5m-5 0a9 9 0 1 1 1 7m8-10v5l3 2"/></svg>History Management
+        </a>
     </nav>
 </aside>
 <div class="shell">
     <header class="topbar">
         <span>데이터 관리 플랫폼</span>
         <div class="account"><span th:text="${username}">사용자</span><span class="role" th:text="${admin ? 'ADMIN' : 'USER'}"></span>
-            <form th:action="@{/logout}" method="post"><button type="submit" class="quiet">로그아웃</button></form>
+            <form th:action="@{/logout}" method="post"><button type="submit" class="quiet"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M9 12h12m-5-5 5 5-5 5"/></svg>로그아웃</button></form>
         </div>
     </header>
     <main class="workspace">
@@ -34,9 +53,8 @@
         <header class="page-heading">
             <div>
                 <h1 th:text="${page == 'query' ? 'SQL Query' : page == 'crud' ? 'Data Editor' : page == 'users' ? 'User Management' : page == 'history' ? 'History Management' : page == 'tables' ? 'Table Management' : 'Table Explorer'}">Table Explorer</h1>
-                <p th:if="${page == 'explorer'}">셀을 두 번 클릭하면 값을 수정할 수 있습니다.</p>
             </div>
-            <button id="refresh" th:if="${page != 'query'}" type="button">새로고침</button>
+            <button id="refresh" th:if="${page != 'query'}" type="button"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 4v5h-5M4 20v-5h5M4 9a8.5 8.5 0 0 1 16 0M20 15a8.5 8.5 0 0 1-16 0"/></svg>새로고침</button>
         </header>
         <div id="feedback" class="notice" role="status" aria-live="polite" hidden></div>
         <th:block th:if="${page == 'history' && admin}">
@@ -89,7 +107,7 @@
             <span class="hint" id="table-summary"></span>
         </section>
         <section id="empty" class="empty" hidden>
-            <span class="empty-icon" aria-hidden="true">▦</span>
+            <svg class="icon empty-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#table-icon"/></svg>
             <h2 id="empty-title"></h2><p id="empty-message"></p>
             <a th:if="${admin && page != 'tables'}" th:href="@{/tables}" class="button">테이블 관리 열기</a>
         </section>
@@ -123,21 +141,30 @@
             <div class="panel-bar">
                 <div><h2>데이터</h2><span class="metric" id="row-count" aria-live="polite"></span></div>
                 <div class="actions">
-                    <input type="search" id="search" aria-label="현재 테이블 데이터 검색" placeholder="현재 데이터 검색">
-                    <button type="button" id="csv">CSV 다운로드</button>
-                    <button type="button" id="insert" class="primary" hidden th:if="${admin && page == 'crud'}">행 등록</button>
-                    <button type="button" id="edit" hidden th:if="${page == 'crud'}" disabled>행 수정</button>
-                    <button type="button" id="undo-update" hidden th:if="${page == 'crud'}">최근 수정 되돌리기</button>
-                    <button type="button" id="delete" hidden class="danger" th:if="${page == 'crud'}" disabled>행 삭제</button>
+                    <div class="grid-search">
+                        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+                        <input type="search" id="search" aria-label="현재 테이블 데이터 검색" placeholder="현재 데이터 검색">
+                    </div>
+                    <div class="downloads">
+                        <button type="button" id="excel-download"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#download-icon"/></svg>Excel 다운로드</button>
+                        <button type="button" id="csv"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#download-icon"/></svg>CSV 다운로드</button>
+                    </div>
+                    <div class="row-actions" th:if="${page == 'crud'}">
+                        <button type="button" id="insert" class="primary" hidden th:if="${admin}"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>행 등록</button>
+                        <button type="button" id="upload-toggle" hidden th:if="${admin}" aria-controls="upload-panel" aria-expanded="false" title="Excel·CSV 파일 등록"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>파일 등록</button>
+                        <button type="button" id="edit" hidden disabled>행 수정</button>
+                        <button type="button" id="undo-update" hidden>최근 수정 되돌리기</button>
+                        <button type="button" id="delete" hidden class="danger" disabled>행 삭제</button>
+                    </div>
                 </div>
             </div>
-            <details class="upload-bar" hidden th:if="${admin && page == 'crud'}">
-                <summary>파일 등록 (Excel·CSV)</summary>
+            <section class="upload-bar" id="upload-panel" aria-labelledby="upload-toggle" hidden th:if="${admin && page == 'crud'}">
+                <p class="hint">Excel은 첫 시트의 숨긴 행과 필터로 가려진 행도 읽습니다. 수식이 있으면 Excel에서 다시 계산하고 저장하세요.</p>
                 <div class="upload-fields"><input type="file" id="xlsx" accept=".xlsx,.csv" hidden>
                 <button type="button" id="choose-xlsx" aria-describedby="xlsx-name">Excel·CSV 파일 선택</button>
                 <span class="hint" id="xlsx-name" role="status">선택한 파일 없음</span>
                 <button type="button" id="excel-import" disabled>등록 미리보기</button></div>
-            </details>
+            </section>
             <p class="context-note" id="data-hint" hidden></p>
             <div id="grid" class="grid" aria-label="테이블 데이터"></div>
         </section>
@@ -171,32 +198,49 @@
                     <button id="im-config-tab" type="button" aria-controls="im-form" aria-pressed="true">연동 설정</button>
                     <button id="im-run-tab" type="button" aria-controls="im-run-panel" aria-pressed="false">동기화 실행</button>
                 </div>
-                <form id="im-form" class="integration-body">
-                    <fieldset class="integration-fields"><legend>Oracle 연결</legend>
-                        <label>호스트<input name="host" required></label>
-                        <label>포트<input name="port" type="number" min="1" max="65535" required></label>
-                        <label>서비스 이름<input name="service" required></label>
-                        <label>계정명<input name="username" autocomplete="off" required></label>
-                        <label class="wide">DB 비밀번호<input name="password" type="password" autocomplete="new-password"></label>
-                        <small class="hint wide" id="im-secret"></small>
-                    </fieldset>
-                    <fieldset class="integration-fields"><legend>조회 및 속성 매핑</legend>
-                        <label class="wide">조회 SQL<textarea name="query" rows="3"></textarea></label>
-                        <label>사번 컬럼 (로그인 ID)<input name="idColumn"></label>
-                        <label>재직 여부 컬럼 (Y가 재직)<input name="employmentColumn"></label>
-                        <label class="wide">사용자 속성 → 조회 컬럼 (JSON)
-                            <textarea name="attributes" rows="3" placeholder='{"사번":"EMP_ID","이름":"EMP_NAME","팀":"TEAM_CODE"}'></textarea>
-                            <small class="hint">입력란이 비어 있을 때 <kbd>Tab</kbd>을 누르면 예시가 입력됩니다. 사번은 로그인 ID와 같은 컬럼에 매핑하세요. 생략한 속성은 사용자 목록에 빈칸으로 표시됩니다.</small>
-                        </label>
-                    </fieldset>
-                    <fieldset class="integration-fields"><legend>일일 증분 동기화(배치)</legend>
-                        <label class="check-field"><input name="scheduled" type="checkbox">매일 자동 실행</label>
-                        <label>실행 시각 (한국 시간)<input name="time" type="time"></label>
-                        <label class="wide">조회 SQL<textarea name="dailyQuery" rows="3"></textarea></label>
-                        <label>수정 일시 컬럼<input name="updatedColumn"></label>
-                    </fieldset>
-                </form>
+                <div id="im-form" class="integration-body">
+                    <form id="im-connection-form">
+                        <fieldset class="integration-fields"><legend>Oracle 연결</legend>
+                            <label>호스트<input name="host" required></label>
+                            <label>포트<input name="port" type="number" min="1" max="65535" required></label>
+                            <label>서비스 이름<input name="service" required></label>
+                            <label>계정명<input name="username" autocomplete="off" required></label>
+                            <label class="wide">DB 비밀번호<input name="password" type="password" autocomplete="new-password"></label>
+                            <small class="hint wide" id="im-secret"></small>
+                            <div class="actions wide">
+                                <button type="button" id="im-test">연결 테스트</button>
+                                <button type="submit" class="primary">연결 저장</button>
+                            </div>
+                        </fieldset>
+                    </form>
+                    <form id="im-query-form">
+                        <fieldset class="integration-fields"><legend>조회 및 속성 매핑</legend>
+                            <label class="wide">조회 SQL<textarea name="query" rows="3" required></textarea></label>
+                            <label>사번 컬럼 (로그인 ID)<input name="idColumn" required></label>
+                            <label>재직 여부 컬럼 (Y가 재직)<input name="employmentColumn" required></label>
+                            <label class="wide">사용자 속성 → 조회 컬럼 (JSON)
+                                <textarea name="attributes" rows="3" required placeholder='{"사번":"EMP_ID","이름":"EMP_NAME","팀":"TEAM_CODE"}'></textarea>
+                                <small class="hint">입력란이 비어 있을 때 <kbd>Tab</kbd>을 누르면 예시가 입력됩니다. 사번은 로그인 ID와 같은 컬럼에 매핑하세요. 생략한 속성은 사용자 목록에 빈칸으로 표시됩니다.</small>
+                            </label>
+                            <div class="actions wide">
+                                <button type="submit" class="primary">조회 설정 저장</button>
+                            </div>
+                        </fieldset>
+                    </form>
+                    <form id="im-daily-form">
+                        <fieldset class="integration-fields"><legend>일일 증분 동기화(배치)</legend>
+                            <label class="check-field"><input name="scheduled" type="checkbox">매일 자동 실행</label>
+                            <label>실행 시각 (한국 시간)<input name="time" type="time"></label>
+                            <label class="wide">조회 SQL<textarea name="dailyQuery" rows="3"></textarea></label>
+                            <label>수정 일시 컬럼<input name="updatedColumn"></label>
+                            <div class="actions wide">
+                                <button type="submit" class="primary">배치 저장</button>
+                            </div>
+                        </fieldset>
+                    </form>
+                </div>
                 <section id="im-run-panel" class="integration-body" hidden>
+                    <p class="hint" id="im-required" hidden></p>
                     <h3>단일 동기화</h3>
                     <div class="single-sync"><label class="stacked-field">사번<input id="im-target"></label><button id="im-single">단일 동기화</button></div>
                     <h3>전체·증분 동기화</h3>
@@ -204,9 +248,6 @@
                     <div class="actions"><button id="im-full">전체 동기화</button><button id="im-daily">증분 동기화</button></div>
                 </section>
                 <p class="notice" id="im-message" role="status" hidden></p>
-                <footer id="im-config-actions" class="dialog-actions">
-                    <button type="button" id="im-test">연결 테스트</button><button type="submit" form="im-form" class="primary">설정 저장</button>
-                </footer>
             </dialog>
         </section>
         <section class="card" th:if="${page == 'users'}">
@@ -231,7 +272,7 @@
         </section>
         <th:block th:if="${page == 'query'}">
             <section class="card" id="query-input">
-                <div class="panel-bar"><h2>SQL 편집기</h2><button class="primary" type="button" id="run-query">SQL 실행</button></div>
+                <div class="panel-bar"><h2>SQL 편집기</h2><button class="primary" type="button" id="run-query"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4v16l14-8Z"/></svg>SQL 실행</button></div>
                 <div class="column-guide">
                     <div class="actions"><label for="table-selector">테이블 목록</label><select id="table-selector" disabled><option>불러오는 중…</option></select></div>
                     <p class="hint" id="columns-status" role="status"></p>
@@ -242,7 +283,13 @@
             <section class="data-panel" id="query-results" hidden>
                 <div class="panel-bar">
                     <div><h2>조회 결과</h2><span id="result-count" class="metric" aria-live="polite"></span></div>
-                    <div class="actions"><button type="button" id="clear-results">결과 지우기</button><button type="button" id="csv" disabled>CSV 다운로드</button></div>
+                    <div class="actions">
+                        <button type="button" id="clear-results">결과 지우기</button>
+                        <div class="downloads">
+                            <button type="button" id="excel-download" disabled><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#download-icon"/></svg>Excel 다운로드</button>
+                            <button type="button" id="csv" disabled><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#download-icon"/></svg>CSV 다운로드</button>
+                        </div>
+                    </div>
                 </div>
                 <div id="grid" class="grid" aria-label="SQL 조회 결과"></div>
             </section>
@@ -364,9 +411,14 @@
         </th:block>
     </main>
 </div>
-<dialog th:if="${page == 'crud' && admin}" id="excel-dialog" aria-labelledby="excel-title">
+<dialog th:if="${page == 'crud' && admin}" id="excel-dialog" aria-labelledby="excel-title" aria-describedby="excel-summary excel-formulas">
     <header class="panel-bar"><h2 id="excel-title">파일 등록 확인</h2></header>
-    <div class="form-fields"><p id="excel-summary"></p><pre id="excel-preview-data"></pre><p class="hint" id="excel-retry" hidden></p></div>
+    <div class="form-fields">
+        <p id="excel-summary"></p>
+        <p class="notice" id="excel-formulas" hidden></p>
+        <pre id="excel-preview-data"></pre>
+        <p class="hint" id="excel-retry" hidden></p>
+    </div>
     <footer class="dialog-actions"><button id="excel-cancel">닫기</button><button id="excel-confirm" class="primary">등록</button></footer>
 </dialog>
 <dialog th:if="${page == 'crud'}" id="row-dialog">
