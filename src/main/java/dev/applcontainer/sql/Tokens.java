@@ -7,11 +7,11 @@ import dev.applcontainer.web.Problem;
 import java.util.*;
 import java.util.regex.*;
 
-/** Lexer shared by the SELECT and CREATE grammars. Every input character must be consumed. */
+/** Shared lexer for queries, row changes and schema changes. */
 public class Tokens {
     private static final Pattern TOKEN =
             Pattern.compile(
-                    "\\s+|\"(?:\"\"|[^\"])*+\"|'(?:''|[^'])*+'|[A-Za-z_][A-Za-z_0-9]*|[0-9]+(?:\\.[0-9]+)?|<>|!=|<=|>=|[(),.;*=<>+-]");
+                    "\"(?:\"\"|[^\"])*+\"|'(?:''|[^'])*+'|[A-Za-z_][A-Za-z_0-9]*|[0-9]+(?:\\.[0-9]+)?|<>|!=|<=|>=|[(),.;*=<>+-]");
 
     private static final Pattern MYSQL_TOKEN = Pattern.compile("`(?:``|[^`])*+`|" + TOKEN.pattern());
 
@@ -32,19 +32,19 @@ public class Tokens {
         if (input.length() > 32000) throw Problem.invalid("SQL은 32,000자 이내로 입력하세요.");
         this.input = input;
         int nul = input.indexOf(0);
-        if (nul >= 0) throw errorAt(nul, "지원하지 않는 문자입니다.");
+        if (nul >= 0) throw SqlLayout.errorAt(input, nul, "지원하지 않는 문자입니다.");
+        var layout = mysql ? SqlLayout.MYSQL : SqlLayout.POSTGRES;
         var matcher = (mysql ? MYSQL_TOKEN : TOKEN).matcher(input);
-        int offset = 0;
+        int offset = layout.skip(input, 0);
         while (offset < input.length()) {
             matcher.region(offset, input.length());
             if (!matcher.lookingAt())
-                throw errorAt(offset, "지원하지 않는 문자입니다. 복사한 공백과 따옴표를 확인하세요.");
-            if (tokens.size() >= 2048) throw errorAt(offset, "SQL이 너무 복잡합니다.");
-            String token = matcher.group();
-            if (!token.isBlank()) tokens.add(new Token(token, offset));
-            offset = matcher.end();
+                throw SqlLayout.errorAt(input, offset, "지원하지 않는 문자입니다. 복사한 공백과 따옴표를 확인하세요.");
+            if (tokens.size() >= 2048) throw SqlLayout.errorAt(input, offset, "SQL이 너무 복잡합니다.");
+            tokens.add(new Token(matcher.group(), offset));
+            offset = layout.skip(input, matcher.end());
         }
-        if (offset != input.length()) throw error();
+        if (tokens.isEmpty()) throw Problem.invalid("SQL을 입력하세요.");
     }
 
     public Problem error() {
@@ -52,23 +52,11 @@ public class Tokens {
     }
 
     protected Problem error(String message) {
-        return errorAt(pos < tokens.size() ? tokens.get(pos).offset() : input.length(), message);
+        return SqlLayout.errorAt(input, pos < tokens.size() ? tokens.get(pos).offset() : input.length(), message);
     }
 
     protected Problem previousError(String message) {
-        return errorAt(tokens.get(pos - 1).offset(), message);
-    }
-
-    private Problem errorAt(int offset, String message) {
-        // Report the position only. The SQL can contain credentials or personal information.
-        int line = 1, start = 0;
-        for (int i = 0; i < offset; i++) {
-            if (input.charAt(i) == '\n') {
-                line++;
-                start = i + 1;
-            }
-        }
-        return new Problem.SqlSyntax(line, offset - start + 1, message);
+        return SqlLayout.errorAt(input, tokens.get(pos - 1).offset(), message);
     }
 
     public String peek() {

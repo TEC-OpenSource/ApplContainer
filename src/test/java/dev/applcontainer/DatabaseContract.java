@@ -364,6 +364,9 @@ abstract class DatabaseContract {
             sql.executeUpdate(clear);
             try {
                 var initial = admin.api("GET",base,null,200);
+                assertFalse(initial.get("passwordSaved").asBoolean());
+                assertTrue(initial.get("passwordFromEnvironment").asBoolean());
+                assertFalse(initial.toString().contains("directory-test"));
                 String source = "SELECT '001' AS emp,'Y' AS employed,CURRENT_TIMESTAMP AS changed_at WHERE 1=0";
                 var batch = new LinkedHashMap<String,Object>();
                 batch.put("revision",initial.get("revision"));
@@ -403,6 +406,7 @@ abstract class DatabaseContract {
                 assertTrue(connected.get("ready").asBoolean());
                 assertTrue(connected.get("dailyReady").asBoolean());
                 assertTrue(connected.get("passwordSaved").asBoolean());
+                assertFalse(connected.get("passwordFromEnvironment").asBoolean());
                 assertFalse(connected.toString().contains("directory-test"));
                 assertEquals("emp",connected.at("/config/attributes/사번").asString());
                 var other = Map.of("host","other.invalid","port",1521,"service","fixture","username","reader");
@@ -447,10 +451,12 @@ abstract class DatabaseContract {
                     +"employed varchar(4),changed_at timestamp)");
             sql.executeUpdate("INSERT INTO hr_data.im_fixture VALUES('00123','Employee','OPS','Y','2025-01-01'),"
                     +"('00456','Second','DEV','Y','2025-01-01'),('admin','Untrusted','DEV','Y','2025-01-01')");
-            String query = "SELECT * FROM hr_data.im_fixture";
+            String query = "-- full and single ; ?\r\nSELECT\r\n  emp,\tlabel, team, employed, changed_at"
+                    + "\\nFROM/**/hr_data.im_fixture;\\n/* end */";
+            String dailyQuery = "/* daily */ SELECT\\r\\n  * /* \"staff\" */\nFROM hr_data.im_fixture; -- end";
             var config = new LinkedHashMap<String,Object>();
             config.putAll(Map.of("host","directory.invalid","port",1521,"service","fixture","username","reader","query",query,
-                    "dailyQuery",query,"idColumn","emp","employmentColumn","employed","updatedColumn","changed_at"));
+                    "dailyQuery",dailyQuery,"idColumn","emp","employmentColumn","employed","updatedColumn","changed_at"));
             config.put("attributes",Map.of("사번","emp","이름","label","팀","team"));
             config.put("time","00:00"); config.put("scheduled",true);
             var settings = admin.api("GET",base,null,200);
@@ -469,6 +475,8 @@ abstract class DatabaseContract {
             admin.api("PUT",base,Map.of("revision",settings.get("revision"),"config",config,"password","directory-test"),200);
             settings = admin.api("GET",base,null,200);
             assertFalse(settings.toString().contains("directory-test"));
+            assertEquals(query,settings.at("/config/query").asString());
+            assertEquals(dailyQuery,settings.at("/config/dailyQuery").asString());
             try (var r = sql.executeQuery("SELECT sealed_password FROM hr_data.im_settings WHERE id=1")) {
                 assertTrue(r.next()); assertFalse(r.getString(1).contains("directory-test"));
             }
@@ -536,10 +544,18 @@ abstract class DatabaseContract {
             sql.executeUpdate("DELETE FROM hr_data.im_fixture WHERE emp='00456'");
             sql.executeUpdate("UPDATE hr_data.im_fixture SET employed='N' WHERE emp='00123'");
             assertEquals(2,admin.api("POST",base+"/run",Map.of("mode","FULL"),200).get("blocked").asInt());
+            var blocked = admin.api("GET","/admin/users",null,200).valueStream()
+                    .filter(u -> u.get("imManaged").asBoolean() && !u.get("imEmployed").asBoolean())
+                    .map(u -> u.get("username").asString()).toList();
+            assertTrue(blocked.containsAll(List.of("00123","00456")));
             employee.api("GET","/admin/users",null,403);
             assertTrue(refusedLogin("00456","fixture").endsWith("/login?error"));
             sql.executeUpdate("UPDATE hr_data.im_fixture SET employed='Y' WHERE emp='00123'");
             admin.api("POST",base+"/run",Map.of("mode","SINGLE","target","00123"),200);
+            var restored = admin.api("GET","/admin/users",null,200).valueStream()
+                    .filter(u -> u.get("id").asLong()==uid).findFirst().orElseThrow();
+            assertTrue(restored.get("imEmployed").asBoolean());
+            assertEquals("ADMIN",restored.get("role").asString());
             employee.api("GET","/admin/users",null,403);
             new Browser("00123","fixture").api("GET","/admin/users",null,200);
             var history = admin.api("GET","/admin/history?operation=IM_BLOCK",null,200);
@@ -633,6 +649,35 @@ abstract class DatabaseContract {
         assertEquals(0, admin.api("GET", history + "requestId=" + UUID.randomUUID(), null, 200).get("events").size());
         for (String invalid : List.of(requestId.substring(0, 8), "1-1-1-1-1", requestId + "%27"))
             assertTrue(admin.api("GET", history + "requestId=" + invalid, null, 400).get("message").asString().contains("요청 ID"));
+    }
+
+    @Test
+    void columnCommentsAreStoredAndReturnedInExplorerMetadata() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("""
+                CREATE TABLE comment_probe (
+                    id INT PRIMARY KEY COMMENT '번호',
+                    label VARCHAR(60) COMMENT '표시명(국문, 영문) ''예시''',
+                    note TEXT
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+                """);
+        String description = "표시명(국문, 영문) '예시'";
+        var columns = admin.api("GET", "/tables/" + id, null, 200).at("/metadata/columns");
+        assertEquals(3, columns.size());
+        assertEquals("번호", columns.at("/0/comment").asString());
+        assertEquals(description, columns.at("/1/comment").asString());
+
+        try (var c = bootstrap(); var sql = c.createStatement()) {
+            boolean mysql = c.getMetaData().getDatabaseProductName().equals("MySQL");
+            try (var r = sql.executeQuery(mysql
+                    ? "SELECT column_comment, collation_name FROM information_schema.columns"
+                            + " WHERE table_schema='table_data' AND table_name='comment_probe' AND column_name='label'"
+                    : "SELECT col_description('table_data.comment_probe'::regclass, 2)")) {
+                assertTrue(r.next());
+                assertEquals(description, r.getString(1));
+                if (mysql) assertEquals("utf8mb4_unicode_ci", r.getString(2));
+            }
+        }
     }
 
     @Test
@@ -1251,6 +1296,99 @@ abstract class DatabaseContract {
         assertEquals("WHERE 조건의 id 컬럼(BIGINT)에는 정수 값을 입력하세요.", invalid.get("message").asString());
     }
 
+    @Test
+    void commentsAndSpacingPreserveSqlResultsAndPermissions() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long uid = fixture("spacing_reader");
+        var member = new Browser("spacing_reader", "fixture");
+        long id = admin.create("-- test table\r\n CREATE/**/TABLE\tsql_spacing (\n"
+                + "  id INT PRIMARY KEY -- identifier\n); /* done */");
+        String policy = "/admin/tables/" + id;
+        String alter = "/* add */ ALTER TABLE sql_spacing\r\nADD\tCOLUMN note VARCHAR(80); -- end";
+        var plan = admin.api("POST", policy + "/alter/preview", Map.of("sql", alter), 200);
+        admin.api("POST", policy + "/alter", Map.of("sql", alter, "token", plan.get("token")), 200);
+
+        String table = "/tables/" + id;
+        long version = admin.api("GET", table, null, 200).get("version").asLong();
+        String literal = "'O''Brien  -- text\t/* keep */\n  next'";
+        String insert = "-- one row\nINSERT/**/INTO sql_spacing (id, note)\r\nVALUES (1, " + literal + ");";
+        String preview = table + "/rows/sql/preview";
+        var change = admin.api("POST", preview, Map.of("version", version, "sql", insert), 200).get("change");
+        admin.api("POST", table + "/rows", change, 200);
+
+        String select = "-- lookup\r\nSELECT/**/note\tFROM table_data.sql_spacing -- condition\r\n"
+                + " WHERE id /* key */ = 1 AND note = " + literal;
+        var request = Map.of("sql", select + "; /* done */");
+        member.api("POST", "/query", request, 403);
+        admin.api("PUT", policy + "/permissions", Map.of("userId", uid, "enabled", true), 204);
+        var rows = member.api("POST", "/query", request, 200).get("rows");
+        assertEquals(1, rows.size());
+        try (var c = bootstrap(); var sql = c.createStatement(); var direct = sql.executeQuery(select)) {
+            assertTrue(direct.next());
+            assertEquals("O'Brien  -- text\t/* keep */\n  next", direct.getString(1));
+            assertEquals(direct.getString(1), rows.at("/0/0").asString());
+            assertFalse(direct.next());
+        }
+        member.api("POST", preview, Map.of("version", version, "sql", insert), 403);
+        member.api("POST", "/query", Map.of("sql", select + "; /* done */\nSELECT id FROM sql_spacing"), 400);
+        admin.api("POST", preview, Map.of("version", version, "sql",
+                insert + " -- another statement\nDELETE FROM sql_spacing WHERE id=1"), 400);
+    }
+
+    @Test
+    void groupedWhereFiltersBindTypedValuesAndCheckEveryJoinedTable() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long uid = fixture("filter_reader");
+        var member = new Browser("filter_reader", "fixture");
+        long id = admin.create("CREATE TABLE filter_items (id INT PRIMARY KEY, code VARCHAR(8),"
+                + " label VARCHAR(12), event_day DATE)");
+        long other = admin.create("CREATE TABLE filter_details (id INT PRIMARY KEY)");
+        try (var c = bootstrap(); var sql = c.createStatement()) {
+            sql.executeUpdate("""
+                    INSERT INTO table_data.filter_items (id, code, label, event_day) VALUES
+                    (1, '001', 'OPS', '2026-01-31'),
+                    (2, '1', 'TMP-A', '2026-02-01'),
+                    (3, '003', 'DEV', '2026-02-28'),
+                    (4, '001', 'OPS', '2026-03-01'),
+                    (5, NULL, NULL, '2026-02-10')
+                    """);
+        }
+        var grant = Map.of("userId", uid, "enabled", true);
+        admin.api("PUT", "/admin/tables/" + id + "/permissions", grant, 204);
+        String select = "SELECT id FROM filter_items WHERE ";
+        var cases = Map.of(
+                "((code IN ('001', '1') OR code = '003') AND label NOT LIKE 'TMP%')"
+                        + " AND event_day BETWEEN '2026-01-31' AND '2026-02-28'", List.of("1", "3"),
+                "id = 1 OR id BETWEEN 2 AND 4 AND code NOT IN ('001', '1')", List.of("1", "3"),
+                "(id = 1 OR id BETWEEN 2 AND 4) AND code NOT IN ('001', '1')", List.of("3"),
+                "code NOT LIKE '0%'", List.of("2"),
+                "id IN (NULL, 3)", List.of("3"),
+                "id NOT IN (NULL, 3)", List.<String>of());
+        for (var test : cases.entrySet()) {
+            var result = member.api("POST", "/query", Map.of("sql", select + test.getKey() + " ORDER BY id"), 200);
+            assertFalse(result.get("limited").asBoolean(), test.getKey());
+            assertEquals(test.getValue(), result.get("rows").valueStream()
+                    .map(row -> row.get(0).asString()).toList(), test.getKey());
+        }
+        // Escaped newlines are data inside a SQL string, including on a NO_BACKSLASH_ESCAPES session.
+        admin.api("POST", "/tables/" + id + "/rows",
+                Map.of("version", 1, "values", Map.of("id", "6", "label", "O'Brien\\n")), 200);
+        var literal = member.api("POST", "/query", Map.of("sql",
+                "SELECT label FROM filter_items WHERE label IN ('O''Brien\\n', 'other')"), 200);
+        assertEquals("O'Brien\\n", literal.at("/rows/0/0").asString());
+        for (String invalid : List.of("id IN (1, 'bad')", "event_day BETWEEN '2026-02-01' AND 'bad'",
+                "(id BETWEEN 1 AND 2", "id NOT IN ()", "id IN (SELECT id FROM filter_details)"))
+            member.api("POST", "/query", Map.of("sql", select + invalid), 400);
+
+        var join = Map.of("sql", "SELECT i.id FROM filter_items i LEFT JOIN filter_details d ON i.id=d.id"
+                + " WHERE (i.id IN (1, 2) OR d.id BETWEEN 3 AND 4) AND i.label NOT LIKE 'TMP%'");
+        member.api("POST", "/query", join, 403);
+        admin.api("PUT", "/admin/tables/" + other + "/permissions", grant, 204);
+        var rows = member.api("POST", "/query", join, 200).get("rows");
+        assertEquals(1, rows.size());
+        assertEquals("1", rows.at("/0/0").asString());
+    }
+
     Map<String, Object> account(
             Browser admin, long id, String role, boolean active, Map<String, String> attrs)
             throws Exception {
@@ -1670,6 +1808,10 @@ abstract class DatabaseContract {
         assertEquals(
                 "30",
                 member.api("POST", "/query", Map.of("sql", join), 200).at("/rows/0/0").asString());
+        var filtered = exampleQuery(member, example.resolve("where-conditions.sql"));
+        assertFalse(filtered.get("limited").asBoolean());
+        assertEquals(List.of("R0001", "R0003"),
+                filtered.get("rows").valueStream().map(row -> row.get(0).asString()).toList());
         int total = 0;
         for (String file : List.of("count", "where", "inner-join", "missing-group", "group-count", "self-join")) {
             var result = exampleQuery(member, example.resolve(file + ".sql"));
@@ -1761,6 +1903,82 @@ abstract class DatabaseContract {
                 sheet.createRow(i + 1).createCell(0).setCellValue(keys[i]);
             book.write(out);
             return out.toByteArray();
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "APPL_TEST_LARGE_EXCEL", matches = "true")
+    void importsTwentyThousandRowsInOneWorkbook() throws Exception {
+        var admin = new Browser("admin", "admin");
+        var ddl = new StringBuilder("CREATE TABLE sheet_large (id INT PRIMARY KEY, units INT, total INT, starts DATE, ends DATE");
+        for (int col = 5; col < 39; col++) ddl.append(", field_").append(col).append(" VARCHAR(64)");
+        long id = admin.create(ddl.append(')').toString());
+        byte[] file;
+        try (var book = new org.apache.poi.xssf.streaming.SXSSFWorkbook(100);
+                var out = new java.io.ByteArrayOutputStream()) {
+            book.setZip64Mode(org.apache.commons.compress.archivers.zip.Zip64Mode.AsNeeded);
+            book.setCompressTempFiles(true);
+            var sheet = book.createSheet();
+            var header = sheet.createRow(0);
+            for (var name : List.of("id", "units", "total", "starts", "ends"))
+                header.createCell(header.getPhysicalNumberOfCells()).setCellValue(name);
+            for (int col = 5; col < 39; col++) header.createCell(col).setCellValue("field_" + col);
+            for (int i = 1; i <= 20_000; i++) {
+                var row = sheet.createRow(i);
+                row.createCell(0).setCellValue(i);
+                row.createCell(1).setCellValue(i % 100);
+                row.createCell(2).setCellValue(2 * i);
+                row.createCell(3).setCellValue("2024-02-29");
+                row.createCell(4).setCellValue("2026-12-31");
+                for (int col = 5; col < 39; col++)
+                    row.createCell(col).setCellValue("항목-" + i + "-" + col);
+            }
+            book.write(out);
+            file = out.toByteArray();
+        }
+        long expanded = 0;
+        try (var zip = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(file))) {
+            while (zip.getNextEntry() != null) expanded += zip.transferTo(java.io.OutputStream.nullOutputStream());
+        }
+        assertTrue(expanded > 16L * 1024 * 1024);
+        var request = UUID.randomUUID();
+        long start = System.nanoTime();
+        var preview = uploadExcel(admin, id, "/preview?version=1", file, 200);
+        assertTrue(preview.get("errors").isEmpty(), preview.get("errors").toString());
+        assertEquals(20_000, preview.get("count").asInt());
+        assertEquals(39, preview.at("/sample/0/values").size());
+        long confirmed = System.nanoTime();
+        var applied = uploadExcel(admin, id, "?version=1&requestId=" + request, file, 200);
+        assertEquals(20_000, applied.get("count").asInt());
+        long finished = System.nanoTime();
+        try (var c = bootstrap(); var sql = c.createStatement()) {
+            System.out.printf("Excel 20000 x 39, %s %s, bytes=%d, uncompressed=%d, preview=%d ms, import=%d ms%n",
+                    c.getMetaData().getDatabaseProductName(), c.getMetaData().getDatabaseProductVersion(),
+                    file.length, expanded, (confirmed - start) / 1_000_000, (finished - confirmed) / 1_000_000);
+            try (var rows = sql.executeQuery("SELECT * FROM table_data.sheet_large ORDER BY id")) {
+                assertEquals(39, rows.getMetaData().getColumnCount());
+                for (int i = 1; i <= 20_000; i++) {
+                    assertTrue(rows.next());
+                    assertEquals(i, rows.getInt(1));
+                    assertEquals(i % 100, rows.getInt(2));
+                    assertEquals(2 * i, rows.getInt(3));
+                    assertEquals("2024-02-29", rows.getString(4));
+                    assertEquals("2026-12-31", rows.getString(5));
+                    for (int col = 5; col < 39; col++)
+                        assertEquals("항목-" + i + "-" + col, rows.getString(col + 1));
+                }
+                assertFalse(rows.next());
+            }
+            try (var p = c.prepareStatement("SELECT operation,count(*) FROM log_data.audit_log"
+                    + " WHERE table_id=? AND CAST(operation_id AS CHAR(36))=? GROUP BY operation")) {
+                p.setLong(1, id);
+                p.setString(2, request.toString());
+                var counts = new HashMap<String, Integer>();
+                try (var rows = p.executeQuery()) {
+                    while (rows.next()) counts.put(rows.getString(1), rows.getInt(2));
+                }
+                assertEquals(Map.of("INSERT", 20_000, "EXCEL_IMPORT", 1), counts);
+            }
         }
     }
 

@@ -6,7 +6,14 @@ import dev.applcontainer.web.Problem;
 import java.util.*;
 
 public record TableDefinition(
-        String name, List<ColumnDefinition> columns, List<ConstraintDefinition> constraints) {
+        String name, List<ColumnDefinition> columns, List<ConstraintDefinition> constraints,
+        Set<TableOption> options) {
+    public enum TableOption {
+        INNODB,
+        UTF8MB4,
+        UTF8MB4_UNICODE_CI
+    }
+
     public enum Kind {
         SMALLINT,
         INTEGER,
@@ -43,7 +50,8 @@ public record TableDefinition(
             boolean identity,
             boolean always,
             boolean hasDefault,
-            String defaultValue) {}
+            String defaultValue,
+            String comment) {}
 
     public record ConstraintDefinition(boolean primary, List<String> columns) {}
 

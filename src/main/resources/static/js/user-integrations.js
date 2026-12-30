@@ -28,8 +28,6 @@ export async function integrations(refresh) {
         byId('im-status').textContent = !im.config?.scheduled ? '자동 동기화 꺼짐'
             : im.dailyReady ? '매일 ' + im.config.time + ' (한국 시간)' : '자동 동기화 대기 중';
         byId('im-schedule').textContent = '최근 증분 성공 ' + schedule(im.lastSuccess) + ' / 최근 자동 실행 실패 ' + schedule(im.lastFailure);
-        byId('im-secret').textContent = im.passwordSaved ? '같은 연결은 저장된 비밀번호로 테스트할 수 있습니다. 접속 대상이나 계정명을 바꾸면 비밀번호를 입력하세요.'
-            : '연결 테스트는 설정을 저장하지 않습니다. 연결 저장을 누르면 입력한 비밀번호가 암호화되어 저장됩니다.';
         byId('im-single').disabled = byId('im-full').disabled = !im.ready;
         byId('im-daily').disabled = !im.dailyReady;
         const note = byId('im-required');
@@ -76,6 +74,7 @@ export async function integrations(refresh) {
         await load();
         revision = im.revision;
         for (const form of [connection, query, daily]) fill(form, im.config);
+        updatePasswordHint();
         updateMappingHint();
         showImSettings(!im.ready);
         byId('im-dialog').showModal();
@@ -94,11 +93,31 @@ export async function integrations(refresh) {
     };
     const message = byId('im-message');
     function report(text) { message.classList.remove('error'); message.textContent = text; message.hidden = false; }
-    function credentials() {
+    function endpoint() {
         const fields = connection.elements;
-        return {connection:{host:fields.host.value, port:fields.port.valueAsNumber,
-            service:fields.service.value, username:fields.username.value}, password:fields.password.value};
+        return {host:fields.host.value, port:fields.port.valueAsNumber,
+            service:fields.service.value, username:fields.username.value};
     }
+    function credentials() {
+        return {connection:endpoint(), password:connection.elements.password.value};
+    }
+    function updatePasswordHint() {
+        const field = connection.elements.password;
+        const same = Object.entries(endpoint()).every(([key, value]) => im.config?.[key] === value);
+        const stored = same && (im.passwordSaved || im.passwordFromEnvironment);
+        // The mask is a placeholder only. An empty value keeps the server-side password.
+        field.placeholder = stored ? '••••••••' : 'DB 비밀번호 입력';
+        const hint = byId('im-secret');
+        let text;
+        if (field.value) text = '입력한 비밀번호를 적용하려면 연결 저장을 누르세요.';
+        else if (same && im.passwordSaved) text = '비밀번호 저장됨 · 변경할 때만 새 비밀번호를 입력하세요.';
+        else if (im.passwordSaved) text = '접속 대상이나 계정명이 변경됐습니다. 비밀번호를 다시 입력하세요.';
+        else if (im.passwordFromEnvironment) text = same ? 'WAS에 설정된 비밀번호를 사용합니다.'
+            : '비워 두고 저장하면 WAS 설정을 사용합니다. 저장 전에 연결을 테스트하려면 비밀번호를 입력하세요.';
+        else text = '연결 저장을 누르면 비밀번호가 암호화되어 저장됩니다.';
+        if (hint.textContent !== text) hint.textContent = text;
+    }
+    connection.oninput = updatePasswordHint;
     function saveSection(form, section, label, values) {
         form.onsubmit = event => {
             event.preventDefault();
@@ -106,8 +125,10 @@ export async function integrations(refresh) {
                 const data = values();
                 im = await request(base+'im/'+section,'PUT',{revision,...data});
                 revision = im.revision;
-                if (form === connection && connection.elements.password.value === data.password)
-                    connection.elements.password.value = '';
+                if (form === connection) {
+                    if (connection.elements.password.value === data.password) connection.elements.password.value = '';
+                    updatePasswordHint();
+                }
                 updateStatus();
                 report(label + (im.config.scheduled && !im.dailyReady ? ' 연결과 속성 매핑을 저장하면 자동 동기화가 시작됩니다.' : ''));
                 if (form === query) await refresh();

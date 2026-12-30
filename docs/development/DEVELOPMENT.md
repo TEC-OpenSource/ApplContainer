@@ -29,6 +29,7 @@ PostgreSQL의 데이터 디렉터리는 명명된 볼륨 `database`에 저장합
 | --- | --- | --- |
 | `APP_BIND`, `APP_PORT` | `127.0.0.1`, `8080` | 웹 접속 주소 |
 | `EXCEL_FILE_LIMIT`, `EXCEL_REQUEST_LIMIT`, `EXCEL_ROW_LIMIT` | 4MB, 5MB, 10000 | 파일·요청·등록 행 수 한도 |
+| `EXCEL_UNCOMPRESSED_LIMIT` | 16MB | Excel 미리보기와 등록 시 통합 문서 내부 파일의 압축 해제 크기 합계. 양수만 허용하며 CSV에는 적용하지 않음 |
 | `IM_SETTINGS_KEY`, `IM_DB_PASSWORD` | 없음 | IM 비밀번호 저장용 Base64 키 또는 WAS에서 제공하는 Oracle 조회 비밀번호 |
 | `GRID_LIMIT` | 3000 | Table Explorer와 Data Editor 화면의 최대 조회 행 수 |
 | `QUERY_LIMIT` | 10000 | SQL 결과 최대 행 수 |
@@ -44,7 +45,7 @@ PostgreSQL의 데이터 디렉터리는 명명된 볼륨 `database`에 저장합
 1. `env.properties`가 없는 디렉터리에서 다음 명령을 실행합니다. TLS를 사용하면 `db/tls/`에 [DB 서버의 CA 인증서](../database/DB-TLS.txt)를 등록합니다.
 
 ```sh
-podman build -f Containerfile -t localhost/applcontainer:2.4.0 .
+podman build -f Containerfile -t localhost/applcontainer:2.5.0 .
 cp deploy/application/env.properties.example env.properties
 mkdir -p db/tls db-site
 umask 077

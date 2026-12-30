@@ -57,6 +57,8 @@ public interface Dialect {
 
     String create(TableDefinition table);
 
+    void createBusinessTable(Connection connection, TableDefinition definition) throws SQLException;
+
     Map<String, String> constraints(Connection connection, String name)
             throws SQLException;
 

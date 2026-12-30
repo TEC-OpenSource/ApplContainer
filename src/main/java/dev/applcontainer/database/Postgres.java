@@ -1,6 +1,7 @@
 package dev.applcontainer.database;
 
 import dev.applcontainer.metadata.TableInfo;
+import dev.applcontainer.schema.TableDefinition;
 import dev.applcontainer.web.Problem;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -39,6 +40,21 @@ public class Postgres extends SqlDialect {
 
     public String rows(String name) {
         return "ONLY " + table(name);
+    }
+
+    @Override
+    public void createBusinessTable(Connection c, TableDefinition definition) throws SQLException {
+        // PostgreSQL stores comments separately and uses the database encoding and collation.
+        try (var statement = c.createStatement()) {
+            statement.execute(create(definition));
+            String target = table(definition.name());
+            for (var column : definition.columns()) {
+                if (column.comment() != null)
+                    statement.addBatch("COMMENT ON COLUMN " + target + "." + quote(column.name())
+                            + " IS " + literal(column.comment()));
+            }
+            statement.executeBatch();
+        }
     }
 
     public void readOnly(Connection c, int seconds) throws SQLException {

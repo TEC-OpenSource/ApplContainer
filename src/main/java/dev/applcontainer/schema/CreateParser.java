@@ -38,7 +38,7 @@ public class CreateParser extends Tokens {
                 String name = name();
                 var type = type();
                 boolean nullable = true, identity = false, always = false, hasDefault = false;
-                String value = null;
+                String value = null, comment = null;
                 while (!at(",") && !at(")")) {
                     if (take("NOT")) {
                         expect("NULL");
@@ -60,17 +60,44 @@ public class CreateParser extends Tokens {
                     } else if (take("DEFAULT") && !hasDefault) {
                         hasDefault = true;
                         value = literal();
+                    } else if (take("COMMENT")) {
+                        if (comment != null) throw previousError("컬럼 설명은 한 번만 지정하세요.");
+                        if (!peek().startsWith("'")) throw error("COMMENT 뒤에 작은따옴표로 감싼 설명을 입력하세요.");
+                        comment = literal();
                     } else throw error("컬럼 정의를 확인하세요. 다음 컬럼 앞에는 쉼표가, 마지막 컬럼 뒤에는 닫는 괄호가 필요합니다.");
                 }
                 columns.add(
                         new ColumnDefinition(
-                                name, type, nullable, identity, always, hasDefault, value));
+                                name, type, nullable, identity, always, hasDefault, value, comment));
             }
         } while (take(","));
         expect(")");
+        var options = EnumSet.noneOf(TableOption.class);
+        while (at("ENGINE") || at("DEFAULT") || at("CHARSET") || at("CHARACTER") || at("COLLATE")) {
+            if (!options.add(tableOption())) throw previousError("같은 테이블 옵션을 두 번 지정할 수 없습니다.");
+        }
         take(";");
         if (!peek().isEmpty()) throw error("닫는 괄호 뒤에 다른 입력이 있습니다. CREATE TABLE 문은 하나만 실행하세요.");
-        return new TableDefinition(table, columns, constraints);
+        return new TableDefinition(table, columns, constraints, Set.copyOf(options));
+    }
+
+    private TableOption tableOption() {
+        if (take("ENGINE")) {
+            take("=");
+            expect("InnoDB");
+            return TableOption.INNODB;
+        }
+        take("DEFAULT");
+        if (take("COLLATE")) {
+            take("=");
+            expect("utf8mb4_unicode_ci");
+            return TableOption.UTF8MB4_UNICODE_CI;
+        }
+        if (take("CHARACTER")) expect("SET");
+        else expect("CHARSET");
+        take("=");
+        expect("utf8mb4");
+        return TableOption.UTF8MB4;
     }
 
     private boolean primaryOrUnique() {

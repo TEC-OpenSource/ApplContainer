@@ -299,6 +299,13 @@ dialog pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .null-value { font-style: italic; color: #647783; }
 
 .grid .ag-cell-focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+[data-page="explorer"] .grid .ag-tooltip {
+    max-width: min(420px, 85vw);
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+    transition: none;
+}
 
 .integration-options { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
 .integration-options > div { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 16px; }

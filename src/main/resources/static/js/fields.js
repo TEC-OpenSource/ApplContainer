@@ -103,7 +103,7 @@ export function columnOptions(column, index, getter) {
         cellClassRules: {'null-value': params => params.value === null},
         context: {column}, cellDataType: false, filter: 'agTextColumnFilter',
         minWidth, flex: minWidth,
-        ...(['INTEGER', 'DECIMAL', 'REAL'].includes(column.type) ? {type: 'rightAligned', comparator: numericOrder} : {})
+        ...(['INTEGER', 'DECIMAL', 'REAL'].includes(column.type) ? {comparator: numericOrder} : {})
     };
 }
 

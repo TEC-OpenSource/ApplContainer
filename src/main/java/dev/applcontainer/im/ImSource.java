@@ -1,5 +1,6 @@
 package dev.applcontainer.im;
 
+import dev.applcontainer.sql.SqlLayout;
 import dev.applcontainer.web.Problem;
 import org.springframework.stereotype.Component;
 
@@ -59,10 +60,44 @@ public class ImSource {
         String sql(Mode mode) {
             String value = mode == Mode.DAILY ? dailyQuery : query;
             if (value == null || value.isBlank()) throw Problem.invalid("조회 SQL을 입력하세요.");
-            String select = value.strip().replaceFirst(";\\s*$", "");
-            if (!select.matches("(?is)^(SELECT|WITH)\\b.*") || select.contains(";") || select.contains("?"))
+            String select = normalize(value);
+            if (!select.matches("(?is)^(SELECT|WITH)\\b.*"))
                 throw Problem.invalid("바인드 변수 없는 단일 조회문을 입력하세요.");
             return "SELECT * FROM (\n" + select + "\n) im_source";
+        }
+
+        // Normalize only the statement sent to JDBC. Keep the original text for the settings form.
+        private String normalize(String value) {
+            if (value.indexOf(0) >= 0) throw Problem.invalid("조회 SQL에 지원하지 않는 문자가 있습니다.");
+            var sql = new StringBuilder(value.length());
+            for (int i = 0; i < value.length();) {
+                int start = SqlLayout.ORACLE.skip(value,i);
+                if (start == value.length()) break;
+                char ch = value.charAt(start);
+                if (ch == ';' && SqlLayout.ORACLE.skip(value,start+1) == value.length()) break;
+                if (ch == ';' || ch == '?') throw Problem.invalid("바인드 변수 없는 단일 조회문을 입력하세요.");
+                if (start > i && !sql.isEmpty()) sql.append(' ');
+                i = start+1;
+                if ((ch == 'q' || ch == 'Q') && i+1 < value.length() && value.charAt(i) == '\'') {
+                    char close = switch (value.charAt(i+1)) {
+                        case '[' -> ']';
+                        case '{' -> '}';
+                        case '(' -> ')';
+                        case '<' -> '>';
+                        default -> value.charAt(i+1);
+                    };
+                    int end = value.indexOf(close + "'",i+2);
+                    if (end < 0) throw Problem.invalid("조회 SQL의 문자열 따옴표를 확인하세요.");
+                    i = end+2;
+                } else if (ch == '\'' || ch == '"') {
+                    // Doubled quotes form adjacent quoted spans.
+                    int end = value.indexOf(ch,i);
+                    if (end < 0) throw Problem.invalid("조회 SQL의 따옴표를 확인하세요.");
+                    i = end+1;
+                }
+                sql.append(value,start,i);
+            }
+            return sql.toString();
         }
 
         private void column(String name) {

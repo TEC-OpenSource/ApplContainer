@@ -134,10 +134,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
         }
         return ddl.transaction(
                 c -> {
-                    if (create != null)
-                        try (var s = c.createStatement()) {
-                            s.execute(dialect.create(create));
-                        }
+                    if (create != null) dialect.createBusinessTable(c, create);
                     return finishRegistration(c, actor, name, create != null, null);
                 });
     }

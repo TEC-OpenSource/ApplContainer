@@ -46,6 +46,7 @@ IM_KEY = 'im-secrets/IM_SETTINGS_KEY'
 IM_TARGET = '/run/secrets/IM_SETTINGS_KEY'
 IM_MOUNT = f'./{IM_KEY}:{IM_TARGET}:ro,z'
 IM_FINGERPRINT = '.vault/im-key.sha256'
+EXCEL_LIMIT_ENTRY = 'EXCEL_UNCOMPRESSED_LIMIT: ${EXCEL_UNCOMPRESSED_LIMIT:-16MB}'
 
 
 def run(args, data=None):
@@ -148,6 +149,15 @@ def with_im_mount(compose):
         return compose
     anchor = r'(?m)^([ \t]*- +)\./\.vault/application:/run/appl-vault:ro,z[ \t]*$'
     return re.sub(anchor, lambda m: m[0] + '\n' + m[1] + IM_MOUNT, compose, count=1)
+
+
+def with_was_settings(compose):
+    # Older upgrade scripts retain the installed compose.yaml. Extend the packaged WAS environment once.
+    compose = with_im_mount(compose)
+    if re.search(r'(?m)^[ \t]*(?:-[ \t]*)?EXCEL_UNCOMPRESSED_LIMIT[ \t]*[:=]', compose):
+        return compose
+    anchor = r'(?m)^([ \t]+)EXCEL_ROW_LIMIT:[ \t]*\$\{EXCEL_ROW_LIMIT:-10000\}[ \t]*$'
+    return re.sub(anchor, lambda m: m[0] + '\n' + m[1] + EXCEL_LIMIT_ENTRY, compose, count=1)
 
 
 def prepare_im_key(root, compose, check=False):
@@ -884,7 +894,7 @@ def main():
         if marker.exists() and args.action == 'check':
             path = ROOT / 'compose.yaml'
             original = path.read_text()
-            compose = with_im_mount(original)
+            compose = with_was_settings(original)
             prepare_im_key(ROOT, compose)
             if compose != original:
                 atomic(path, compose.encode(), path.stat().st_mode & 0o777)

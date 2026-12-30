@@ -35,7 +35,8 @@ public record TableInfo(
             boolean primary,
             boolean generated,
             boolean autoIncrement,
-            boolean editable) {
+            boolean editable,
+            String comment) {
         public Object bind(String value) {
             return type.bind(value, jdbcType, length > 0 ? length : precision, scale, nullable);
         }

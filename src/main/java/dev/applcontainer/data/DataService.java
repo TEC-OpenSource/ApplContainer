@@ -13,6 +13,7 @@ import dev.applcontainer.web.Problem;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.util.unit.DataSize;
 
 import java.util.*;
 
@@ -28,6 +29,7 @@ public class DataService {
     private final BulkUpdates bulkUpdates;
     private final ExcelUpload uploads;
     private final int max;
+    private final long excelUncompressedBytes;
 
     @Value("${app.excel-limit}")
     private int excelLimit;
@@ -41,6 +43,7 @@ public class DataService {
             UpdateUndoRepository updates,
             BulkUpdates bulkUpdates,
             ExcelUpload uploads,
+            @Value("${app.excel-uncompressed-limit}") DataSize excelUncompressedLimit,
             @Value("${app.grid-limit}") int max) {
         this.crud = crud;
         this.access = access;
@@ -50,6 +53,8 @@ public class DataService {
         this.updates = updates;
         this.bulkUpdates = bulkUpdates;
         this.uploads = uploads;
+        this.excelUncompressedBytes = excelUncompressedLimit.toBytes();
+        if (excelUncompressedBytes < 1) throw new IllegalArgumentException("EXCEL_UNCOMPRESSED_LIMIT");
         if (max < 1 || max == Integer.MAX_VALUE) throw new IllegalArgumentException("GRID_LIMIT");
         this.max = max;
     }
@@ -288,7 +293,7 @@ public class DataService {
                     var table = metadata.inspect(c, entry.name());
                     if (!table.readOnlyReason().isEmpty())
                         throw Problem.invalid(table.readOnlyReason());
-                    return format.read(file, table, excelLimit).preview();
+                    return format.read(file, table, excelLimit, excelUncompressedBytes).preview();
                 }));
     }
 
@@ -314,7 +319,7 @@ public class DataService {
                                     var table = metadata.inspect(c, entry.name());
                                     if (!table.readOnlyReason().isEmpty())
                                         throw Problem.invalid(table.readOnlyReason());
-                                    var parsed = format.read(file, table, excelLimit);
+                                    var parsed = format.read(file, table, excelLimit, excelUncompressedBytes);
                                     if (!parsed.errors().isEmpty())
                                         throw new ExcelRows.Invalid(parsed.errors());
                                     var rows = parsed.rows();

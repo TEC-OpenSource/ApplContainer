@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from credentials import (IM_FINGERPRINT, IM_KEY, IM_TARGET, ROOT, VAULT, atomic, check_full_properties,
-                         check_port, env_path, prepare_im_key, read_settings, with_im_mount)
+                         check_port, env_path, prepare_im_key, read_settings, with_was_settings)
 
 
 # Only compare public values baked into the container by Compose. Application
@@ -19,6 +19,7 @@ WAS_DEFAULTS = {
     'GRID_LIMIT': '3000', 'QUERY_LIMIT': '10000', 'QUERY_TIMEOUT': '10',
     'QUERY_CONCURRENCY': '3', 'EXCEL_FILE_LIMIT': '4MB',
     'EXCEL_REQUEST_LIMIT': '5MB', 'EXCEL_ROW_LIMIT': '10000',
+    'EXCEL_UNCOMPRESSED_LIMIT': '16MB',
 }
 
 
@@ -37,6 +38,8 @@ def was_settings(full=False):
 
 def changed_settings(item, expected):
     env = dict(entry.split('=', 1) for entry in item['Config'].get('Env', []) if '=' in entry)
+    # A WAS upgraded from an older package already uses the same default when this key is absent.
+    env.setdefault('EXCEL_UNCOMPRESSED_LIMIT', WAS_DEFAULTS['EXCEL_UNCOMPRESSED_LIMIT'])
     bindings = item['HostConfig'].get('PortBindings') or {}
     ports = bindings.get('8080/tcp') or []
     changed = [key for key, value in expected.items()
@@ -455,7 +458,7 @@ if __name__ == '__main__':
             if sys.argv[1] == 'check':
                 if engine:
                     protect_database(project, engine)
-                prepare_im_key(ROOT, with_im_mount((ROOT / 'compose.yaml').read_text()), check=True)
+                prepare_im_key(ROOT, with_was_settings((ROOT / 'compose.yaml').read_text()), check=True)
                 if engine or not replacement(project, preflight=True):
                     current, _ = startup_project(project, engine, preflight=True)
                     print('기동할 WAS: ' + check_version(current), flush=True)

@@ -258,8 +258,12 @@ function updateCount() {
 }
 
 function configureGrid() {
-    const columns = details.metadata.columns.map((column, i) =>
-        columnOptions(column, i, p => p.data?.values[column.name]));
+    const columns = details.metadata.columns.map((column, i) => {
+        const options = columnOptions(column, i, p => p.data?.values[column.name]);
+        const comment = column.comment?.trim();
+        if (!isCrud && comment) options.headerTooltip = comment + '\n' + options.headerTooltip;
+        return options;
+    });
     if (isCrud && !admin && pageInfo.canEditRows) {
         const allowed = hasEditableColumn() ? '수정·삭제' : '삭제';
         columns.unshift({colId: 'row-permission', headerName: '내 권한',
@@ -410,7 +414,7 @@ export async function start() {
             suppressScrollOnNewData: true,
             rowSelection: {mode: 'singleRow', checkboxes: false, enableClickSelection: true},
             onSelectionChanged: event => chooseRow(event.api.getSelectedRows()[0])
-        } : {})
+        } : {tooltipShowDelay: 350})
     });
     const [api, tables] = await Promise.all([loading, request('/api/tables')]);
     grid = api;

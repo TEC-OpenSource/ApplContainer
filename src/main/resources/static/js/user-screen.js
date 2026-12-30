@@ -68,13 +68,23 @@ async function refresh() {
         request('/api/admin/users/integrations/im/attribute-keys')]);
     mappedKeys = new Set(mapping);
     columns = keys;
-    byId('account-head').replaceChildren(row([...keys,'로그인 ID','계정 상태','관리자 여부','계정 설정'], true));
-    byId('account-list').replaceChildren(...users.map(user => {
+    const headings = [...keys,'로그인 ID','계정 상태','관리자 여부','계정 설정'];
+    const current = [], deleted = [];
+    for (const user of users) {
         const values = keys.map(key => visibleAttribute(user,key));
         const role = user.mainAdmin ? '메인 관리자' : user.role === 'ADMIN' ? '관리자' : '일반 사용자';
         const status = !user.active ? '비활성' : user.mainAdmin ? '로컬 관리자' : !user.imManaged ? '로컬 계정' : user.imEmployed ? 'IM 재직' : 'IM 로그인 차단';
-        return row([...values,user.username,status,role,accountButton(user)]);
-    }));
+        const list = user.imManaged && !user.imEmployed ? deleted : current;
+        list.push(row([...values,user.username,status,role,accountButton(user)]));
+    }
+    byId('account-head').replaceChildren(row(headings,true));
+    byId('account-list').replaceChildren(...current);
+    byId('deleted-account-head').replaceChildren(row(headings,true));
+    byId('deleted-account-list').replaceChildren(...deleted);
+    byId('deleted-account-table').hidden = !deleted.length;
+    byId('deleted-account-note').textContent = deleted.length
+        ? 'IM 전체 조회에서 누락됐거나 재직이 확인되지 않은 계정입니다. 재직 상태로 다시 동기화되면 사용자 목록에 표시됩니다.'
+        : '삭제된 사용자가 없습니다.';
 }
 
 export async function start() {

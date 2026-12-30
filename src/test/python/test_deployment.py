@@ -66,6 +66,9 @@ class DeploymentTest(unittest.TestCase):
                     path = directory / engine / (role + '.yaml')
                     compose = yaml.safe_load(path.read_text())
                     services = compose['services']
+                    self.assertEqual(services['application']['environment']['EXCEL_UNCOMPRESSED_LIMIT'],
+                                     '${EXCEL_UNCOMPRESSED_LIMIT:-16MB}')
+                    self.assertNotIn('EXCEL_UNCOMPRESSED_LIMIT', services.get(engine, {}).get('environment', {}))
                     self.assertIn('${DB_TLS_DIR:-./db/tls}:/etc/appl-tls:ro,z', services['application']['volumes'])
                     key = './im-secrets/IM_SETTINGS_KEY:/run/secrets/IM_SETTINGS_KEY:ro,z'
                     self.assertEqual(services['application']['volumes'].count(key), 1)
@@ -395,6 +398,28 @@ class DeploymentTest(unittest.TestCase):
         self.assertTrue(needs_creation(current, 'postgres', '35432', settings))
         current['postgres']['Config']['Labels']['dev.applcontainer.db-port'] = '35432'
         self.assertFalse(needs_creation(current, 'postgres', '35432', settings))
+
+    def test_existing_was_uses_uncompressed_default_until_configured(self):
+        import credentials
+        from unittest.mock import patch
+        self.prepare()
+        service = runpy.run_path(str(ROOT / 'scripts/full-service.py'))
+        defaults = service['WAS_DEFAULTS']
+        current = self.was_container({k: v for k, v in defaults.items() if k != 'EXCEL_UNCOMPRESSED_LIMIT'})
+        self.assertFalse(service['changed_settings'](current, defaults))
+        (self.package / 'env.properties').write_text('EXCEL_UNCOMPRESSED_LIMIT=64MB\n')
+        with patch.object(credentials, 'ROOT', self.package):
+            expected = service['was_settings']()
+        self.assertEqual(expected['EXCEL_UNCOMPRESSED_LIMIT'], '64MB')
+        self.assertEqual(service['changed_settings'](current, expected), ['EXCEL_UNCOMPRESSED_LIMIT'])
+        for path in (self.package / 'compose').glob('*/*.yaml'):
+            original = path.read_text()
+            legacy = ''.join(line for line in original.splitlines(True) if credentials.EXCEL_LIMIT_ENTRY not in line)
+            updated = credentials.with_was_settings(legacy)
+            self.assertEqual(yaml.safe_load(updated), yaml.safe_load(original))
+            self.assertEqual(credentials.with_was_settings(updated), updated)
+            custom = original.replace(credentials.EXCEL_LIMIT_ENTRY, 'EXCEL_UNCOMPRESSED_LIMIT: 32MB')
+            self.assertEqual(credentials.with_was_settings(custom), custom)
 
     def test_application_recreates_only_stopped_was_for_setting_changes(self):
         from unittest.mock import patch

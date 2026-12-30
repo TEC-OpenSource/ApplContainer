@@ -24,8 +24,8 @@ public class ImSync {
             Map<String,String> attributes) {}
     public record DailyEdit(long revision, boolean scheduled, String time, String dailyQuery, String updatedColumn) {}
     public record Probe(ImSource.Endpoint connection, String password) {}
-    public record View(long revision, ImSource.Config config, boolean passwordSaved, String watermark,
-            String lastSuccess, String lastFailure, boolean ready, boolean dailyReady) {}
+    public record View(long revision, ImSource.Config config, boolean passwordSaved, boolean passwordFromEnvironment,
+            String watermark, String lastSuccess, String lastFailure, boolean ready, boolean dailyReady) {}
     private record State(long revision, ImSource.Config config, String secret, String watermark,
             String success, String failure, String attempt) {}
     private static final ZoneId ZONE = ZoneId.of("Asia/Seoul");
@@ -61,8 +61,9 @@ public class ImSync {
     }
 
     private View view(State s) {
-        return new View(s.revision(),s.config(),s.secret()!=null,s.watermark(),s.success(),s.failure(),
-                ready(s,ImSource.Mode.FULL),ready(s,ImSource.Mode.DAILY));
+        boolean saved = s.secret() != null;
+        return new View(s.revision(),s.config(),saved,!saved && secrets.configured(null),
+                s.watermark(),s.success(),s.failure(),ready(s,ImSource.Mode.FULL),ready(s,ImSource.Mode.DAILY));
     }
 
     private boolean ready(State s, ImSource.Mode mode) {

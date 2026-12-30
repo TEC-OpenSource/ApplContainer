@@ -168,6 +168,27 @@ v2.1 이하 배포본은 chmod u+x scripts/*.sh로 실행 권한을 먼저 부�
    EXCEL_FILE_LIMIT          4MB        Excel·CSV 한 파일의 크기 한도
    EXCEL_REQUEST_LIMIT       5MB        업로드 요청 전체 크기 한도
    EXCEL_ROW_LIMIT           10000      한 번에 등록할 행 수 한도
+   EXCEL_UNCOMPRESSED_LIMIT  16MB       .xlsx 내부 파일의 압축 해제 크기 합계
+
+   Excel 39열, 데이터 20,000행을 한 번에 등록할 때 사용한 설정 예시입니다.
+   ./scripts/stop.sh로 중지하고 env.properties의 값을 변경한 뒤 ./scripts/start.sh로 기동합니다.
+
+     EXCEL_FILE_LIMIT=20MB
+     EXCEL_REQUEST_LIMIT=25MB
+     EXCEL_ROW_LIMIT=20000
+     EXCEL_UNCOMPRESSED_LIMIT=64MB
+
+   첫 행의 컬럼 이름은 행 수에서 제외합니다. GRID_LIMIT과 QUERY_LIMIT은 조회 한도입니다.
+   업로드만 할 때는 변경할 필요가 없습니다. 요청 크기 한도는 파일 크기 한도보다 크게 설정합니다.
+
+   .xlsx는 첫 시트만 읽지만 압축 해제 한도에는 다른 시트와 이미지 등 내부 파일을 모두 포함합니다.
+   일반 .xlsx 파일은 unzip -l "파일명.xlsx" | tail -1 로 합계를 확인합니다. 64MB는 67,108,864바이트입니다.
+   DRM 적용 파일은 WAS에서 복호화한 뒤 검사합니다. CSV에는 압축 해제 한도를 적용하지 않습니다.
+   EXCEL_UNCOMPRESSED_LIMIT은 양수로 지정합니다. 설정하지 않으면 기존 한도인 16MB를 사용합니다.
+
+   데이터 길이나 서식에 따라 같은 행 수라도 필요한 메모리가 달라집니다. 대량 등록 전에는 WAS의
+   메모리 여유를 확인하고 필요한 만큼만 한도를 올립니다. 메모리가 부족하면 파일을 나눠 등록합니다.
+   각 파일의 첫 행에 같은 헤더를 넣습니다. 등록과 취소는 파일 단위입니다.
 
    APP_BIND는 서버가 요청을 받을 주소입니다. 사용자는 실제 호스트 이름이나 서비스 IP로 접속합니다.
    초기 관리자 ID와 비밀번호를 다시 설정해도 이미 생성한 DB의 계정은 바뀌지 않습니다.

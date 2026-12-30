@@ -135,11 +135,14 @@ public class Stores {
         config.setReadOnly(readOnly);
         if (schemas().mysql()) {
             config.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
+            // Connector/J reads the escape mode at connect time and can add STRICT_TRANS_TABLES
+            // afterwards. Keep its string binding and the final session mode in sync.
+            String mode = "sql_mode='STRICT_ALL_TABLES,NO_BACKSLASH_ESCAPES,ANSI_QUOTES,ONLY_FULL_GROUP_BY'";
+            config.addDataSourceProperty("sessionVariables", mode);
             config.setConnectionInitSql(
-                    "SET SESSION"
-                        + " sql_mode='STRICT_ALL_TABLES,NO_BACKSLASH_ESCAPES,ANSI_QUOTES,ONLY_FULL_GROUP_BY',"
-                        + " time_zone='+00:00', innodb_lock_wait_timeout=5, lock_wait_timeout=5,"
-                        + " information_schema_stats_expiry=0");
+                    "SET SESSION " + mode
+                            + ", time_zone='+00:00', innodb_lock_wait_timeout=5, lock_wait_timeout=5,"
+                            + " information_schema_stats_expiry=0");
         } else
             config.setConnectionInitSql("SET search_path TO pg_catalog; SET lock_timeout TO '5s'");
         return new Store(new HikariDataSource(config), schemas());

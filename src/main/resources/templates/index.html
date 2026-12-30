@@ -205,8 +205,8 @@
                             <label>포트<input name="port" type="number" min="1" max="65535" required></label>
                             <label>서비스 이름<input name="service" required></label>
                             <label>계정명<input name="username" autocomplete="off" required></label>
-                            <label class="wide">DB 비밀번호<input name="password" type="password" autocomplete="new-password"></label>
-                            <small class="hint wide" id="im-secret"></small>
+                            <label class="wide">DB 비밀번호<input name="password" type="password" autocomplete="new-password" aria-describedby="im-secret"></label>
+                            <small class="hint wide" id="im-secret" role="status"></small>
                             <div class="actions wide">
                                 <button type="button" id="im-test">연결 테스트</button>
                                 <button type="submit" class="primary">연결 저장</button>
@@ -252,7 +252,7 @@
         </section>
         <section class="card" th:if="${page == 'users'}">
             <div class="panel-bar"><h2>사용자 목록</h2><button type="button" id="edit-attributes">속성 설정</button></div>
-            <div class="table-scroll"><table class="user-table"><thead id="account-head"></thead><tbody id="account-list"></tbody></table></div>
+            <div class="table-scroll"><table class="user-table" aria-label="사용자 목록"><thead id="account-head"></thead><tbody id="account-list"></tbody></table></div>
             <dialog id="account-dialog" aria-labelledby="account-heading" aria-describedby="account-title">
                 <header class="panel-bar"><h2 id="account-heading">사용자 수정</h2><span id="account-title" class="hint"></span></header>
                 <div class="form-fields" id="account-settings">
@@ -269,6 +269,13 @@
                 <p id="account-error" class="notice error" role="alert" hidden></p>
                 <footer class="dialog-actions"><button type="button" id="account-cancel">취소</button><button type="button" id="account-save" class="primary">저장</button></footer>
             </dialog>
+        </section>
+        <section class="card" th:if="${page == 'users'}" aria-labelledby="deleted-account-heading">
+            <header class="panel-bar"><h2 id="deleted-account-heading">삭제된 사용자 목록</h2></header>
+            <p class="context-note" id="deleted-account-note" role="status"></p>
+            <div class="table-scroll" id="deleted-account-table" hidden>
+                <table class="user-table" aria-labelledby="deleted-account-heading"><thead id="deleted-account-head"></thead><tbody id="deleted-account-list"></tbody></table>
+            </div>
         </section>
         <th:block th:if="${page == 'query'}">
             <section class="card" id="query-input">

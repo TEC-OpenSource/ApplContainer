@@ -23,6 +23,32 @@ export TESTCONTAINERS_RYUK_DISABLED=true
 
 Linux Rootless Podman은 사용자 소켓을 활성화한 뒤 `DOCKER_HOST=unix://${XDG_RUNTIME_DIR}/podman/podman.sock`으로 설정할 수 있습니다. 테스트는 실제 PostgreSQL과 MySQL 컨테이너를 사용합니다. 최초 실행 전에 두 DB 이미지가 필요합니다. [Testcontainers 런타임 문서](https://java.testcontainers.org/supported_docker_environment/)
 
+## Excel 39열, 20,000행 일괄 등록
+
+대량 등록 테스트는 `APPL_TEST_LARGE_EXCEL=true`일 때 실행합니다. 저장소 루트에서 다음 명령을 실행하면 두 DB에 각각 임시 테이블을 만들고 Excel 파일 한 개를 미리 본 뒤 한 번에 등록합니다.
+
+```sh
+APPL_TEST_LARGE_EXCEL=true EXCEL_ROW_LIMIT=20000 EXCEL_UNCOMPRESSED_LIMIT=64MB \
+EXCEL_FILE_LIMIT=20MB EXCEL_REQUEST_LIMIT=25MB \
+./mvnw -Dappl.test.mysql=docker.io/library/mysql:8.4.7 -DargLine=-Xmx2g \
+  '-Dtest=PlatformTest#importsTwentyThousandRowsInOneWorkbook,MysqlPlatformTest#importsTwentyThousandRowsInOneWorkbook' test
+```
+
+정수 3열, 날짜 2열, 한글 텍스트 34열로 구성한 파일을 사용했습니다. 압축을 푼 내부 파일 합계는 47,166,059바이트입니다. PostgreSQL 18.7과 MySQL 8.4.7에서 등록 후 780,000개 값을 원본과 비교했습니다. 같은 작업 ID로 행별 INSERT 이력 20,000건과 EXCEL_IMPORT 이력 1건을 확인했습니다.
+
+테스트 JVM의 최대 힙은 2GiB로 지정했습니다. 압축 해제 한도는 JVM 메모리 한도와 별개입니다. 실제 파일의 데이터와 서식에 따라 메모리 사용량과 처리 시간이 달라집니다. [운영 환경 등록 한도 설정](../operations/OPERATIONS.txt)
+
+## v2.5.0 폐쇄망 배포본 검증
+
+2026-12-30에 macOS ARM64, Rootless Podman 6.1.4, podman-compose 1.0.6에서 확인했습니다. Temurin JDK 25, PostgreSQL 18.7과 MySQL 9.7.4.1 이미지로 대량 등록을 포함한 Maven 테스트 221건이 통과했습니다. Whale 브라우저 검사를 포함한 Python 테스트 134건도 모두 통과했습니다.
+
+- **배포 파일** · AMD64와 ARM64 tar의 SHA-256, 내부 파일 각 141개의 체크섬, 설치 스크립트 실행 권한, OCI 이미지의 CPU와 레이어 해시를 확인했습니다. 두 WAS 이미지의 JAR은 동일했습니다.
+- **ARM64 PostgreSQL FULL** · 기존 v2.4.0에 예제 데이터를 등록하고 v2.5.0으로 올렸습니다. 같은 DB 컨테이너를 유지했고 설정, 암호화 키와 데이터가 일치했습니다. 새 스크립트를 다시 실행해 반입 파일이 `upgrade/completed/`로 옮겨지는 것을 확인했습니다. 이후 행 수와 압축 해제 한도를 바꿔 재기동하고 20,000행과 64MB가 적용됐는지 확인했습니다.
+- **신규 설치** · ARM64에서 MySQL FULL, AMD64 에뮬레이션에서 PostgreSQL FULL을 설치했습니다. 로그인, 데이터 등록, 여러 조건을 조합한 조회, SQL 주석, 컬럼 설명과 Excel 한도를 확인했습니다.
+- **화면 확인** · Table Explorer의 컬럼 설명과 읽기 전용 동작, Excel 다운로드와 업로드 미리보기, SQL Query에서 Data Editor로 이동, 삭제된 사용자 목록 표시를 확인했습니다.
+
+테스트 종료 중 IM 스케줄러가 이미 종료된 테스트 DB에 접속을 시도해 연결 오류가 한 번 기록됐습니다. 실제 AMD64 장비, Podman 4.4.1, 사내 Oracle과 DRM 제품은 이번 배포 검증에 포함하지 않았습니다.
+
 ## v2.4.0 폐쇄망 배포본 검증
 
 2026-12-30에 macOS ARM64, Rootless Podman 6.1.4, podman-compose 1.0.6에서 확인했습니다. PostgreSQL 18.7과 MySQL 9.7.4.1을 사용한 Maven 테스트 163건이 통과했습니다.

@@ -7,6 +7,8 @@ APP_HOME은 scripts 디렉터리의 상위 폴더입니다. 다음 중 필요한
    같은 버전 이동    새 위치에 같은 버전을 풀고 ./scripts/relocate.sh를 실행합니다. docs/operations/OPERATIONS.txt 참고
    기존 경로 업그레이드   v2.2.0 이하에서 올릴 때는 새 tar를 별도 폴더에 풀고 새 폴더에서 ./scripts/upgrade.sh를 실행합니다.
                          v2.3.0 이상이 설치돼 있으면 기존 폴더에 새 tar와 .sha256을 넣고 ./scripts/upgrade.sh를 실행합니다.
+                         여러 버전이 있으면 같은 CPU용 최신 버전을 선택합니다. v2.4.0 이하의 스크립트에는 한 쌍만 넣습니다.
+                         설치 폴더에 넣은 두 파일은 성공 후 APP_HOME/upgrade/completed/로 이동합니다.
                          자세한 절차는 docs/operations/UPGRADE.txt 2번을 참고합니다.
 
 기존 설치를 유지하려면 원래 폴더를 지우지 않습니다. 이동과 업그레이드 때는 2번의 설치 방식을 다시 선택하지 않습니다.
@@ -20,7 +22,7 @@ APP_HOME은 scripts 디렉터리의 상위 폴더입니다. 다음 중 필요한
    그대로 사용합니다. 기본값은 applcontainer입니다. 기존 컨테이너를 먼저 삭제할 필요가 없습니다.
 
    Application
-     v2.1.2에서 기존 WAS 확인 중 오류가 났다면 아래 1번에 따라 v2.4.0을 빈 폴더에 풉니다.
+     v2.1.2에서 기존 WAS 확인 중 오류가 났다면 아래 1번에 따라 v2.5.0을 빈 폴더에 풉니다.
      이미 ApplContainer가 설치된 외부 MySQL에 연결할 때는 새 폴더에서 다음 순서로 진행합니다.
 
        python3 scripts/select-install.py mysql application
@@ -46,7 +48,7 @@ APP_HOME은 scripts 디렉터리의 상위 폴더입니다. 다음 중 필요한
    빈 디렉터리에 tar와 .tar.sha256을 두고 실제 파일명으로 아래 명령을 실행합니다.
    두 번의 체크섬 검사가 모두 성공한 뒤 설정을 수정합니다.
 
-   archive=applcontainer-2.4.0-linux-amd64.tar
+   archive=applcontainer-2.5.0-linux-amd64.tar
    sha256sum -c "$archive.sha256"
    tar -xf "$archive"
    cd applcontainer

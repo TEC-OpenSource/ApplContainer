@@ -125,7 +125,8 @@ public class MetadataRepository {
                                 !keys.contains(col)
                                         && !generated
                                         && !identity
-                                        && type != Values.OTHER));
+                                        && type != Values.OTHER,
+                                r.getString("REMARKS")));
             }
         }
         cols.sort(Comparator.comparingInt(TableInfo.Column::position));

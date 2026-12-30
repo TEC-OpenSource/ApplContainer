@@ -10,7 +10,7 @@ WAS 버전과 이미지 ID가 모두 같으면 WAS를 중지하지 않고 변경
    작업 중 다른 설치, 재기동, 초기화, DB 계정 변경을 실행하지 않습니다.
    설치 경로에 새 WAS 이미지 파일을 복사할 여유 공간과 Podman 이미지 저장 공간을 확보합니다.
 
-   v2.2.0 이하에서 v2.4.0으로 올릴 때는 2번의 B 또는 C에 따라 새 배포본의 upgrade.sh를 실행합니다.
+   v2.2.0 이하에서 v2.5.0으로 올릴 때는 2번의 B 또는 C에 따라 새 배포본의 upgrade.sh를 실행합니다.
    이전 스크립트로 WAS를 교체하면 IM 키가 자동으로 연결되지 않습니다. 새 스크립트는 기존 키를 유지하고
    키가 없으면 생성합니다. 기존 IM 비밀번호를 계속 사용한다면 OPERATIONS.txt 4번에서 키 위치를 확인합니다.
    Podman 4.4.1에서 WAS 시작 명령을 문자열로 전달하는 경우도 지원합니다.
@@ -43,7 +43,8 @@ WAS 버전과 이미지 ID가 모두 같으면 WAS를 중지하지 않고 변경
                  프로시저를 사용했다면 docs/installation/DBA-MYSQL.txt 4번과 8번을 확인합니다.
 
    기존 경로를 유지합니다. 예를 들어 기존 설치가 /app/applcontainer이고 새 파일은 /app/incoming에
-   있다고 가정합니다. 설치할 CPU에 맞는 새 tar와 같은 이름의 .sha256 한 쌍만 준비합니다.
+   있다고 가정합니다. 설치할 CPU에 맞는 새 tar와 같은 이름의 .sha256을 준비합니다.
+   v2.4.0 이하의 기존 스크립트를 사용하거나 직접 압축을 풀 때는 설치할 파일 한 쌍만 둡니다.
    기존 폴더에 압축을 덮어 풀거나 원래 설치 파일을 지우지 않습니다. 최초 설치 SQL을 실행하지 않습니다.
 
 2. 교체
@@ -55,17 +56,35 @@ WAS 버전과 이미지 ID가 모두 같으면 WAS를 중지하지 않고 변경
 
      cd /app/applcontainer
      cp /app/incoming/applcontainer-*.tar* .
+     ./scripts/upgrade.sh --check
      ./scripts/upgrade.sh
 
-   scripts가 있는 기존 설치 폴더가 APP_HOME입니다. tar와 .sha256은 APP_HOME 또는 APP_HOME/upgrade
-   안에 둡니다. 스크립트가 체크섬을 확인하고 임시 디렉터리에 압축을 풉니다. 작업 후 임시 디렉터리는
-   삭제됩니다. 전달한 두 파일은 보존합니다. 다음 업그레이드 전에는 다른 곳으로 옮깁니다.
+   scripts가 있는 기존 설치 폴더가 APP_HOME입니다. APP_HOME과 APP_HOME/upgrade에서 기존 WAS와
+   CPU가 같은 배포본을 찾습니다. applcontainer-X.Y.Z-linux-arm64.tar 또는 amd64.tar의 X, Y, Z를
+   차례로 숫자로 비교합니다. 파일을 복사한 시각과 관계없이 2.9.9, 2.10.1, 2.10.11 중 2.10.11을 선택합니다.
+   --check 출력에서 선택된 경로를 확인합니다.
+
+   가장 높은 버전이 두 곳에 있으면 ./scripts/upgrade.sh 뒤에 사용할 tar 또는 폴더 경로를 지정합니다.
+   최신 파일의 체크섬이 없거나 파일 이름과 내부 IMAGES.txt의 버전·CPU가 다르면 교체 전에 중단합니다.
+   이때 이전 버전으로 자동 진행하지 않습니다.
+
+   체크섬을 확인한 뒤 임시 디렉터리에 압축을 풀고 작업이 끝나면 임시 디렉터리를 삭제합니다.
+   WAS가 정상 기동하면 사용한 tar와 .sha256만 APP_HOME/upgrade/completed/로 옮깁니다.
+   나머지 파일은 그대로 두며 다음 업그레이드에서는 completed/를 검색하지 않습니다.
+
+   이전 스크립트로 업그레이드해 tar와 .sha256이 그대로 남았다면 기존 설치 폴더에서 ./scripts/upgrade.sh를
+   한 번 더 실행합니다. WAS 이미지와 운영 스크립트가 이미 적용됐고 WAS가 정상이면 파일만 옮깁니다.
+   --check로 점검하거나 교체에 실패한 경우에는 두 파일을 그대로 둡니다. 설치 폴더 밖에서 지정한 파일과
+   직접 압축을 푼 폴더도 이동하지 않습니다.
+
+   보관 경로에 같은 이름이 있거나 두 경로의 파일시스템이 다르면 덮어쓰지 않습니다. 보관 실패 안내가
+   나오면 WAS 상태와 양쪽 체크섬을 확인하고 반입 파일을 별도로 보관합니다. WAS는 교체된 상태로 유지됩니다.
 
    직접 압축을 푼 경우 APP_HOME/upgrade/applcontainer, APP_HOME/upgrade 또는 APP_HOME/applcontainer
    중 한 곳에 IMAGES.txt와 SHA256SUMS가 보이면 됩니다. 이때 원본 tar는 APP_HOME 밖에 둡니다.
-   대상이 여러 개면 실행하지 않습니다. 이 방식은 자동 탐색이 포함된 upgrade.sh에서 지원합니다.
+   압축을 푼 배포본은 IMAGES.txt의 버전과 CPU를 기준으로 tar 파일과 함께 비교합니다.
 
-   B. 새 배포 파일을 별도 위치에 풀고 실행 (v2.2.0 이하에서 v2.4.0으로 올릴 때 권장)
+   B. 새 배포 파일을 별도 위치에 풀고 실행 (v2.2.0 이하에서 v2.5.0으로 올릴 때 권장)
 
      cd /app/incoming
      sha256sum -c applcontainer-*.tar.sha256

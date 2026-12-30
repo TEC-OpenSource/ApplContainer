@@ -11,6 +11,8 @@ import java.util.function.Function;
 
 /** Parse a bounded SELECT grammar; render only validated relations, fields and operators. */
 public class SelectParser extends Tokens {
+    private static final int MAX_CONDITION_DEPTH = 32;
+
     public record Query(String sql, List<Object> parameters) {}
 
     private record Field(String owner, String name) {}
@@ -94,9 +96,8 @@ public class SelectParser extends Tokens {
                         .append(" FROM ")
                         .append(from);
         if (take("WHERE")) {
-            sql.append(" WHERE ").append(predicate());
-            while (at("AND") || at("OR"))
-                sql.append(take("AND") ? " AND " : consumeOr()).append(predicate());
+            sql.append(" WHERE ");
+            conditions(sql, 0);
         }
         if (take("GROUP")) {
             expect("BY");
@@ -193,9 +194,20 @@ public class SelectParser extends Tokens {
                 : "l." + projected.get(field);
     }
 
-    private String consumeOr() {
-        expect("OR");
-        return " OR ";
+    private void conditions(StringBuilder sql, int depth) {
+        // Preserve grouping and let SQL apply AND before OR. BETWEEN consumes its own AND.
+        while (true) {
+            if (take("(")) {
+                if (depth >= MAX_CONDITION_DEPTH)
+                    throw previousError("WHERE 조건의 괄호는 " + MAX_CONDITION_DEPTH + "단계까지 중첩할 수 있습니다.");
+                conditions(sql.append("("), depth + 1);
+                expect(")");
+                sql.append(")");
+            } else sql.append(predicate());
+            if (take("AND")) sql.append(" AND ");
+            else if (take("OR")) sql.append(" OR ");
+            else return;
+        }
     }
 
     private String predicate() {
@@ -207,8 +219,28 @@ public class SelectParser extends Tokens {
             expect("NULL");
             return sql + (neg ? " IS NOT NULL" : " IS NULL");
         }
-        String op = next().toUpperCase(Locale.ROOT);
-        if (!Set.of("=", "!=", "<>", "<", ">", "<=", ">=", "LIKE").contains(op)) throw error();
+        if (take("BETWEEN")) {
+            String lower = parameter(col);
+            expect("AND");
+            return sql + " BETWEEN " + lower + " AND " + parameter(col);
+        }
+        boolean negated = take("NOT");
+        if (take("IN")) {
+            expect("(");
+            var values = new StringJoiner(", ");
+            do {
+                values.add(parameter(col));
+            } while (take(","));
+            expect(")");
+            return sql + (negated ? " NOT IN (" : " IN (") + values + ")";
+        }
+        if (take("LIKE")) return sql + (negated ? " NOT LIKE " : " LIKE ") + parameter(col);
+        if (negated) throw error("NOT 뒤에는 IN 또는 LIKE를 입력하세요.");
+        if (!Set.of("=", "!=", "<>", "<", ">", "<=", ">=").contains(peek())) throw error();
+        return sql + " " + next() + " " + parameter(col);
+    }
+
+    private String parameter(TableInfo.Column col) {
         String val = literal();
         try {
             // A comparison needs a typed parameter, even if it exceeds the column's storage size.
@@ -222,7 +254,7 @@ public class SelectParser extends Tokens {
                     "WHERE 조건의 %s 컬럼(%s) 값을 확인하세요. %s"
                             .formatted(col.name(), col.nativeType(), invalid.getMessage()));
         }
-        return sql + " " + op + " ?";
+        return "?";
     }
 
     private String source() {

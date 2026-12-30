@@ -21,7 +21,7 @@ services:
       timeout: 3s
       retries: 30
   application:
-    image: localhost/applcontainer:2.4.0
+    image: localhost/applcontainer:2.5.0
     build:
       context: .
       dockerfile: Containerfile
@@ -40,6 +40,7 @@ services:
       EXCEL_FILE_LIMIT: ${EXCEL_FILE_LIMIT:-4MB}
       EXCEL_REQUEST_LIMIT: ${EXCEL_REQUEST_LIMIT:-5MB}
       EXCEL_ROW_LIMIT: ${EXCEL_ROW_LIMIT:-10000}
+      EXCEL_UNCOMPRESSED_LIMIT: ${EXCEL_UNCOMPRESSED_LIMIT:-16MB}
       GRID_LIMIT: ${GRID_LIMIT:-3000}
       QUERY_LIMIT: ${QUERY_LIMIT:-10000}
       QUERY_TIMEOUT: ${QUERY_TIMEOUT:-10}

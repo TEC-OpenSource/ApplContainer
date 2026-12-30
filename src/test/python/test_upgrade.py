@@ -63,6 +63,17 @@ class UpgradeTest(unittest.TestCase):
     def record(self, directory):
         return upgrade['application'](directory, upgrade['checksums'](directory))
 
+    def download(self, folder):
+        folder.mkdir(parents=True, exist_ok=True)
+        version = upgrade['TAG'].fullmatch(self.record(self.package)[0])[1]
+        path = folder / f'applcontainer-{version}-linux-arm64.tar'
+        with tarfile.open(path, 'w') as archive:
+            for name in (*upgrade['checksums'](self.package), 'SHA256SUMS'):
+                archive.add(self.package / name, 'applcontainer/' + name)
+        checksum = path.with_name(path.name + '.sha256')
+        checksum.write_text(upgrade['digest'](path) + '  ' + path.name + '\n')
+        return path, checksum
+
     def update_file(self, directory, name, content):
         path = directory / name
         path.write_text(content)
@@ -101,17 +112,62 @@ class UpgradeTest(unittest.TestCase):
         self.assertEqual(resolve(self.root, self.root, str(self.package)), pair)
         with patch.dict(resolve.__globals__, find_installation=lambda: self.root), patch('builtins.input', self.fail):
             self.assertEqual(resolve(self.package, self.package, None), pair)
-        with self.assertRaisesRegex(ValueError, '한 개만'):
+        with self.assertRaisesRegex(ValueError, '0개'):
             resolve(self.root, self.root, None)
         incoming = self.root / 'upgrade/applcontainer'
-        incoming.mkdir(parents=True)
-        (incoming / 'IMAGES.txt').touch()
+        self.package_files(incoming, '3.0.0')
+        (incoming / 'deployment-target').unlink()
         self.assertEqual(resolve(self.root, self.package, None), (self.root, incoming))
+        older = self.root / 'applcontainer-2.99.99-linux-arm64.tar'
+        older.touch()
+        self.assertEqual(resolve(self.root, self.root, None), (self.root, incoming))
         (self.root / 'applcontainer-3.0.0-linux-arm64.tar').touch()
         with self.assertRaisesRegex(ValueError, '2개'):
             resolve(self.root, self.root, None)
         with self.assertRaisesRegex(ValueError, '별도의 빈 폴더'):
             resolve(self.root, self.root, str(self.root))
+
+    def test_latest_release_by_numeric_version_and_installed_cpu(self):
+        resolve = upgrade['directories']
+        folder = self.root / 'upgrade'
+        (folder / 'completed').mkdir(parents=True)
+        (folder / 'completed/applcontainer-12.0.0-linux-arm64.tar').touch()
+        (folder / 'applcontainer-11.0.0-linux-amd64.tar').touch()
+        (self.root / 'applcontainer-11.0.0-rc1-linux-arm64.tar').touch()
+        with self.assertRaisesRegex(ValueError, 'arm64'):
+            resolve(self.root, self.root, None)
+        older = self.root / 'applcontainer-2.9.99-linux-arm64.tar'
+        older.touch()
+        for index, number in enumerate(('2.10.0', '2.10.9', '2.10.10', '9.0.0', '10.0.0')):
+            latest = (self.root if index % 2 else folder) / f'applcontainer-{number}-linux-arm64.tar'
+            latest.touch()
+            os.utime(latest, (1, 1))
+            self.assertEqual(resolve(self.root, self.root, None), (self.root, latest))
+        self.assertEqual(resolve(self.root, self.root, str(older)), (self.root, older))
+        (self.root / latest.name).touch()
+        with self.assertRaisesRegex(ValueError, '10.0.0.*2개'):
+            resolve(self.root, self.root, None)
+
+    def test_invalid_newest_download_never_falls_back(self):
+        older = self.download(self.root)
+        latest = self.root / 'applcontainer-1.10.0-linux-arm64.tar'
+        checksum = latest.with_name(latest.name + '.sha256')
+        latest.write_bytes(older[0].read_bytes())
+        apply = upgrade['apply_package']
+        with patch.dict(apply.__globals__, upgrade=self.fail):
+            pair = upgrade['directories'](self.root, self.root, None)
+            self.assertEqual(pair, (self.root, latest))
+            with self.assertRaisesRegex(ValueError, '일반 파일'):
+                apply(*pair)
+            checksum.write_text('0' * 64 + '  ' + latest.name + '\n')
+            with self.assertRaisesRegex(ValueError, '체크섬'):
+                apply(*pair)
+            checksum.write_text(upgrade['digest'](latest) + '  ' + latest.name + '\n')
+            for check in (True, False):
+                with self.assertRaisesRegex(ValueError, 'IMAGES.txt'):
+                    apply(*pair, check=check)
+        self.assertTrue(all(path.exists() for path in (*older, latest, checksum)))
+        self.assertFalse((self.root / 'upgrade/completed').exists())
 
     def test_verified_tar_under_installation_and_unsafe_entries(self):
         path = self.root / 'applcontainer-1.4.0-linux-arm64.tar'
@@ -133,6 +189,89 @@ class UpgradeTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, '경로'), upgrade['unpack'](path):
                     self.fail()
             self.assertFalse(list(self.root.glob('.incoming-*')))
+
+    def test_already_installed_verified_download_moves_only_after_health_check(self):
+        self.package_files(self.package, '1.3.0')
+        for path in (self.root / 'scripts').glob('*.sh'):
+            path.chmod(0o755)
+        files = self.download(self.root / 'upgrade')
+        completed = self.root / 'upgrade/completed'
+        apply = upgrade['apply_package']
+        with patch.dict(apply.__globals__, active_was=lambda *_: self.app, podman=self.fail,
+                        stage_files=self.fail, healthy=lambda _: True), patch('builtins.print'):
+            apply(self.root, files[0], check=True)
+            with patch.dict(apply.__globals__, healthy=lambda _: False), self.assertRaisesRegex(ValueError, '상태'):
+                apply(self.root, files[0])
+            self.assertFalse(completed.exists())
+            original = {path: path.read_bytes() for path in files}
+            apply(self.root, files[0])
+            for path, content in original.items():
+                self.assertFalse(path.exists())
+                self.assertEqual((completed / path.name).read_bytes(), content)
+            with self.assertRaisesRegex(ValueError, '0개'):
+                upgrade['directories'](self.root, self.root, None)
+            self.update_file(self.package, upgrade['ARCHIVE'], 'other')
+            tar, checksum = self.download(self.root)
+            with self.assertRaisesRegex(ValueError, '설치본과 다릅니다'):
+                apply(self.root, tar)
+            self.assertTrue(tar.exists() and checksum.exists())
+
+    def test_preserve_external_download_unpacked_directory_and_unrelated_files(self):
+        external = self.download(self.root.parent)
+        (self.package / 'deployment-target').unlink()
+        local = self.package.rename(self.root / 'applcontainer')
+        apply = upgrade['apply_package']
+        with patch.dict(apply.__globals__, upgrade=lambda *_: None):
+            apply(self.root, external[0])
+            apply(self.root, local)
+        self.assertTrue(local.is_dir() and all(p.exists() for p in external))
+        self.assertFalse((self.root / 'upgrade').exists())
+
+    def test_archive_collision_links_and_unlink_failure_preserve_both_files(self):
+        tar, checksum = self.download(self.root)
+        alias = self.root.parent / 'alias.tar'
+        alias.symlink_to(tar)
+        with self.assertRaisesRegex(ValueError, '심볼릭 링크'):
+            upgrade['directories'](self.root, self.root, str(alias))
+        completed = self.root / 'upgrade/completed'
+        completed.parent.mkdir()
+        completed.symlink_to(self.package)
+        originals = {p: p.read_bytes() for p in (tar, checksum)}
+        apply = upgrade['apply_package']
+        unlink = Path.unlink
+
+        def fail_checksum(path, *args, **kwargs):
+            if path == checksum:
+                raise OSError('unlink failed')
+            unlink(path, *args, **kwargs)
+
+        with patch.dict(apply.__globals__, upgrade=lambda *_: None):
+            with self.assertRaisesRegex(ValueError, '심볼릭 링크'):
+                apply(self.root, tar)
+            self.assertFalse((self.package / tar.name).exists())
+            completed.unlink()
+            completed.mkdir()
+            other = completed / checksum.name
+            other.write_text('other')
+            with self.assertRaisesRegex(ValueError, '보관하지 못했습니다'):
+                apply(self.root, tar)
+            self.assertEqual(other.read_text(), 'other')
+            self.assertFalse((completed / tar.name).exists())
+            other.unlink()
+            with patch.object(Path, 'unlink', fail_checksum), self.assertRaisesRegex(ValueError, 'unlink failed'):
+                apply(self.root, tar)
+        self.assertFalse(list(completed.iterdir()))
+        self.assertEqual(originals, {p: p.read_bytes() for p in originals})
+
+    def test_archive_does_not_move_a_replaced_input(self):
+        tar, checksum = self.download(self.root)
+        apply = upgrade['apply_package']
+        with patch.dict(apply.__globals__, upgrade=lambda *_: checksum.write_text('changed')):
+            with self.assertRaisesRegex(ValueError, '반입 파일이 변경'):
+                apply(self.root, tar)
+        self.assertTrue(tar.is_file())
+        self.assertEqual(checksum.read_text(), 'changed')
+        self.assertFalse(list((self.root / 'upgrade/completed').iterdir()))
 
     def test_find_single_was_or_fail_before_modifying_anything(self):
         find = upgrade['find_installation']
@@ -251,6 +390,26 @@ class UpgradeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'IM_SETTINGS_KEY'):
             create(self.app, self.old[0], self.new[0], self.root, compose)
 
+    def test_upgrade_adds_uncompressed_limit_to_legacy_was_once(self):
+        original = (self.root / 'compose.yaml').read_text() + '      EXCEL_ROW_LIMIT: ${EXCEL_ROW_LIMIT:-10000}\n'
+        (self.root / 'compose.yaml').write_text(original)
+        stage = self.root / 'stage'
+        upgrade['stage_files'](self.root, self.package, stage, upgrade['checksums'](self.root),
+                               upgrade['checksums'](self.package), self.old, self.new, [])
+        compose = (stage / 'next/compose.yaml').read_text()
+        self.assertEqual(compose.count(credentials.EXCEL_LIMIT_ENTRY), 1)
+        self.assertEqual((self.root / 'compose.yaml').read_text(), original)
+        create = upgrade['creation_args']
+        baseline = create(self.app, self.old[0], self.new[0])
+        self.assertEqual(create(self.app, self.old[0], self.new[0], self.root, compose), baseline)
+        setting = 'EXCEL_UNCOMPRESSED_LIMIT=64MB'
+        (self.root / 'env.properties').write_text(setting + '\n')
+        command = create(self.app, self.old[0], self.new[0], self.root, compose)
+        self.assertEqual(command[-3:], ['-e', setting, self.new[0]])
+        self.app['Config']['Env'] = [setting]
+        self.app['Config']['CreateCommand'][-1:-1] = ['-e', setting]
+        self.assertEqual(create(self.app, self.old[0], self.new[0], self.root, compose), command)
+
     def test_podman_entrypoint_formats_must_match_the_exact_was_command(self):
         create = upgrade['creation_args']
         expected = create(self.app, self.old[0], self.new[0])
@@ -321,6 +480,11 @@ class UpgradeTest(unittest.TestCase):
         key = self.root / credentials.IM_KEY
         self.app['Mounts'] = [dict(Destination=credentials.IM_TARGET, Source=str(key), RW=False)]
         self.app['Config']['CreateCommand'][-1:-1] = ['-v', f'{key}:{credentials.IM_TARGET}:ro,z']
+        tar, checksum = self.download(self.root)
+        self.package_files(self.package, '1.3.9')
+        older = self.download(self.root / 'upgrade')
+        selected = upgrade['directories'](self.root, self.root, None)
+        self.assertEqual(selected, (self.root, tar))
         before = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
         calls = []
 
@@ -346,11 +510,19 @@ class UpgradeTest(unittest.TestCase):
                 patch('subprocess.run') as exists, patch('builtins.print'):
             exists.return_value.returncode = 0
             with patch('os.replace', side_effect=fail_manifest), self.assertRaisesRegex(ValueError, '복구와 상태 확인'):
-                upgrade['upgrade'](self.root, self.package)
+                upgrade['apply_package'](*selected)
             self.assertIn(('start', 'old'), calls)
             self.assertNotIn(('rm', 'old'), calls)
             self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
-            upgrade['upgrade'](self.root, self.package)
+            upgrade['apply_package'](*selected)
+        for path in older:
+            self.assertEqual(path.read_bytes(), before[path])
+        for path in (tar, checksum):
+            self.assertFalse(path.exists())
+            self.assertEqual((self.root / 'upgrade/completed' / path.name).read_bytes(), before[path])
+        incoming = self.root / 'applcontainer-1.5.0-linux-arm64.tar'
+        incoming.touch()
+        self.assertEqual(upgrade['directories'](self.root, self.root, None), (self.root, incoming))
         self.assertEqual(self.record(self.root), self.new)
         self.assertEqual(key.read_bytes(), before[key])
         self.assertEqual(compose.read_text().count(credentials.IM_MOUNT), 1)

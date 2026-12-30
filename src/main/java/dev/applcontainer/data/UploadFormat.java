@@ -22,7 +22,9 @@ public enum UploadFormat {
         throw Problem.invalid("Excel(.xlsx) 또는 CSV(.csv) 파일을 선택하세요.");
     }
 
-    ExcelRows.Parsed read(byte[] file, TableInfo table, int limit) {
-        return this == CSV ? ExcelRows.readCsv(file, table, limit) : ExcelRows.read(file, table, limit);
+    ExcelRows.Parsed read(byte[] file, TableInfo table, int limit, long uncompressedBytes) {
+        return this == CSV
+                ? ExcelRows.readCsv(file, table, limit)
+                : ExcelRows.read(file, table, limit, uncompressedBytes);
     }
 }

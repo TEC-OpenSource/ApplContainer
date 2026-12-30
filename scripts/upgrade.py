@@ -16,12 +16,15 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from credentials import IM_KEY, IM_TARGET, prepare_im_key, with_im_mount
+from credentials import (EXCEL_LIMIT_ENTRY, IM_KEY, IM_TARGET, env_path, prepare_im_key,
+                         read_settings, with_was_settings)
 
 ARCHIVE = 'archives/application.oci.tar'
 REGISTRY_GRANT = 'db/migration/postgresql/V15__drop_registration.sql'
 REGISTRY_GRANT_SQL = b'GRANT DELETE ON "${policies}".table_registry TO ddl_user;\n'
-TAG = re.compile(r'localhost/applcontainer:([0-9]+\.[0-9]+\.[0-9]+)-(amd64|arm64)')
+RELEASE = r'([0-9]+\.[0-9]+\.[0-9]+)'
+TAG = re.compile(r'localhost/applcontainer:' + RELEASE + r'-(amd64|arm64)')
+DOWNLOAD = re.compile(r'applcontainer-' + RELEASE + r'-linux-(amd64|arm64)\.tar')
 ENTRYPOINT = ['/bin/sh', '/opt/appl-scripts/start-service.sh', 'application']
 # start-service.sh is shared with the DB container and checked by compatible().
 HOST_TOOLS = (
@@ -243,6 +246,11 @@ def creation_args(app, old, new, root=None, compose=''):
             or args.count('--name=' + app['Name'].lstrip('/')) != 1):
         raise ValueError('지원하는 Podman Compose WAS 생성 설정을 확인할 수 없습니다.')
     args = [arg for arg in args[2:-1] if arg not in ('-d', '--detach')]
+    if (root and EXCEL_LIMIT_ENTRY in compose and env_path(root).is_file()
+            and not any(v.startswith('EXCEL_UNCOMPRESSED_LIMIT=') for v in app['Config'].get('Env', []))):
+        limit = read_settings({'EXCEL_UNCOMPRESSED_LIMIT'}, root).get('EXCEL_UNCOMPRESSED_LIMIT')
+        if limit:
+            args.extend(['-e', 'EXCEL_UNCOMPRESSED_LIMIT=' + limit])
     if root and f'./{IM_KEY}:{IM_TARGET}:' in compose:
         mounted = [m for m in app.get('Mounts', []) if m['Destination'] == IM_TARGET]
         if not mounted:
@@ -296,7 +304,7 @@ def stage_files(root, package, stage, installed, incoming, old, new, tools):
         changes['IMAGES.txt'] = (root / 'IMAGES.txt').read_text().replace(old[3], new[3])
         for name in ['compose.yaml', *[n for n in installed if re.fullmatch(
                 r'compose/(postgres|mysql)/(application|full)\.yaml', n)]]:
-            changes[name] = with_im_mount(replace_tag((root / name).read_text(), old[0], new[0]))
+            changes[name] = with_was_settings(replace_tag((root / name).read_text(), old[0], new[0]))
         archive = staged / ARCHIVE
         archive.parent.mkdir(parents=True)
         shutil.copyfile(package / ARCHIVE, archive)
@@ -382,16 +390,21 @@ def upgrade(root, package, check=False):
         raise ValueError('이전 작업 파일이 남아 있습니다. .was-upgrade와 컨테이너 상태를 확인하세요.')
     additions = compatible(root, package, installed, incoming, engine)
     tools = tool_changes(root, package, installed, incoming) + additions
+    previous, name = app['Id'], app['Name'].lstrip('/')
+    if not healthy(previous):
+        raise ValueError('기존 WAS 상태를 먼저 확인하세요.')
     if not replace_was and not tools:
-        print('이미 같은 WAS 이미지와 운영 스크립트가 설치되어 있습니다.')
+        # The previous upgrade script may have left its input tar in APP_HOME.
+        verify(root, installed, ARCHIVE)
+        verify(package, incoming, ARCHIVE)
+        if installed[ARCHIVE] != incoming[ARCHIVE]:
+            raise ValueError('같은 버전의 WAS 이미지 파일이 설치본과 다릅니다. 배포 파일을 확인하세요.')
+        print('이미 같은 WAS 이미지와 운영 스크립트가 설치되어 있습니다. DB와 설치 파일은 변경하지 않습니다.')
         return
     print(f'{mode.upper()} / {engine}  {old[0]} -> {new[0]}', flush=True)
     if tools:
         print('운영 파일 갱신 대상: ' + ', '.join(tools), flush=True)
-    previous, name = app['Id'], app['Name'].lstrip('/')
-    if not healthy(previous):
-        raise ValueError('기존 WAS 상태를 먼저 확인하세요.')
-    compose = with_im_mount((root / 'compose.yaml').read_text())
+    compose = with_was_settings((root / 'compose.yaml').read_text())
     prepare_im_key(root, compose, check=True)
     if replace_was:
         command = creation_args(app, old[0], new[0], root, compose)
@@ -455,21 +468,52 @@ def interrupt(signum, frame):
     raise KeyboardInterrupt()
 
 
+def download_tag(path):
+    match = DOWNLOAD.fullmatch(path.name)
+    if match:
+        return f'localhost/applcontainer:{match[1]}-{match[2]}'
+
+
+def latest_package(home):
+    installed = application(home, checksums(home))[0]
+    cpu = TAG.fullmatch(installed)[2]
+    candidates = {}
+    for path in (home / 'upgrade/applcontainer', home / 'upgrade', home / 'applcontainer'):
+        if (path / 'IMAGES.txt').is_file():
+            if path.resolve() != path:
+                raise ValueError('새 배포본은 심볼릭 링크가 아닌 실제 경로에 두세요.')
+            candidates[path] = application(path, checksums(path))[0]
+    for folder in (home / 'upgrade', home):
+        for path in folder.glob('applcontainer-*-linux-*.tar'):
+            tag = download_tag(path)
+            if tag:
+                candidates[path] = tag
+
+    # Rank before checking the tar. A broken newest release must not select an older one.
+    versions = {path: version(tag) for path, tag in candidates.items() if TAG.fullmatch(tag)[2] == cpu}
+    if not versions:
+        raise ValueError(f'{home} 또는 upgrade 폴더에서 {cpu} 배포본을 찾지 못했습니다. '
+                         f'applcontainer-X.Y.Z-linux-{cpu}.tar와 .sha256 또는 압축을 푼 폴더가 필요합니다. 발견: 0개')
+    latest = max(versions.values())
+    matches = [path for path, number in versions.items() if number == latest]
+    if len(matches) != 1:
+        number = '.'.join(map(str, latest))
+        raise ValueError(f'{cpu} 최신 버전 {number}의 배포본이 {len(matches)}개입니다. '
+                         '사용할 tar 또는 폴더 경로를 ./scripts/upgrade.sh 뒤에 지정하세요.')
+    return matches[0]
+
+
 def directories(home, current, other):
     installed = (home / 'deployment-target').is_file()
     if other:
-        path = Path(other).expanduser().resolve(strict=True)
+        path = Path(other).expanduser()
+        if installed and path.is_symlink():
+            raise ValueError('새 배포본은 심볼릭 링크가 아닌 실제 경로에 두세요.')
+        path = path.resolve(strict=True)
     elif not installed:
         path = current if (current / 'deployment-target').is_file() else find_installation()
     else:
-        choices = [p for p in (home / 'upgrade/applcontainer', home / 'upgrade', home / 'applcontainer')
-                   if (p / 'IMAGES.txt').is_file()]
-        for folder in (home / 'upgrade', home):
-            choices.extend(folder.glob('applcontainer-*-linux-*.tar'))
-        if len(choices) != 1:
-            raise ValueError(f'{home} 또는 upgrade 폴더에 새 배포본 한 개만 두세요. '
-                             f'tar와 .sha256 파일 또는 압축을 푼 applcontainer 폴더가 필요합니다. 발견: {len(choices)}개')
-        path = choices[0]
+        path = latest_package(home)
         if path.resolve() != path:
             raise ValueError('새 배포본은 심볼릭 링크가 아닌 실제 경로에 두세요.')
     root, package = (home, path) if installed else (path, home)
@@ -484,7 +528,8 @@ def unpack(package):
         yield package
         return
     checksum = package.with_name(package.name + '.sha256')
-    if not checksum.is_file() or checksum.read_text().split() != [digest(package), package.name]:
+    if (package.is_symlink() or not package.is_file() or checksum.is_symlink() or not checksum.is_file()
+            or checksum.read_text().split() != [digest(package), package.name]):
         raise ValueError('배포 파일과 .sha256 파일의 이름 및 체크섬을 확인하세요.')
     # Do not extract links, devices, absolute paths or traversal entries, even on Python 3.9.
     with tempfile.TemporaryDirectory(dir=package.parent, prefix='.incoming-') as tmp:
@@ -506,11 +551,66 @@ def unpack(package):
         yield directory
 
 
+def archive_download(root, files):
+    # Keep the two input locations available for the next upgrade. Never replace existing files.
+    directory = root / 'upgrade/completed'
+    if directory.resolve() != directory:
+        raise ValueError('배포 파일 보관 경로에 심볼릭 링크를 사용할 수 없습니다.')
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    linked = {}
+    try:
+        for source, original in files.items():
+            current = source.lstat()
+            if (not os.path.samestat(original, current) or original.st_size != current.st_size
+                    or original.st_mtime_ns != current.st_mtime_ns):
+                raise ValueError('작업 중 반입 파일이 변경되었습니다: ' + source.name)
+            target = directory / source.name
+            os.link(source, target, follow_symlinks=False)
+            linked[source] = target
+        # Both files are now present in completed, even if removing the originals fails.
+        for source, target in linked.items():
+            if not os.path.samestat(source.lstat(), target.lstat()):
+                raise ValueError('작업 중 반입 파일이 변경되었습니다: ' + source.name)
+            source.unlink()
+    except (OSError, ValueError, KeyboardInterrupt):
+        for source, target in linked.items():
+            if not source.exists():
+                os.link(target, source)
+            if os.path.samestat(source.lstat(), target.lstat()):
+                target.unlink()
+        raise
+    print(f'반입한 tar와 .sha256 보관 완료: {directory}', flush=True)
+
+
+def apply_package(root, package, check=False):
+    files = {}
+    expected = download_tag(package)
+    if expected and not package.is_file():
+        raise ValueError('배포 tar 파일을 확인하세요: ' + package.name)
+    if not check and expected and package.parent in (root, root / 'upgrade'):
+        for path in (package, package.with_name(package.name + '.sha256')):
+            if not path.is_file() or path.is_symlink():
+                raise ValueError('반입한 tar와 체크섬은 일반 파일이어야 합니다.')
+            files[path] = path.lstat()
+    with unpack(package) as incoming:
+        if (incoming / 'deployment-target').exists():
+            raise ValueError('새 배포본에서는 설치 방식을 선택하지 마세요.')
+        if expected and expected != application(incoming, checksums(incoming))[0]:
+            raise ValueError('tar 파일 이름의 버전 또는 CPU가 IMAGES.txt와 다릅니다: ' + package.name)
+        upgrade(root, incoming, check)
+    if files:
+        try:
+            archive_download(root, files)
+        except (OSError, ValueError) as error:
+            raise ValueError('WAS는 정상입니다. 반입 파일만 보관하지 못했습니다. '
+                             f'{package.parent}와 {root / "upgrade/completed"}를 확인하세요. {error}') from None
+
+
 if __name__ == '__main__':
     os.umask(0o077)
     signal.signal(signal.SIGTERM, interrupt)
     parser = argparse.ArgumentParser(prog='./scripts/upgrade.sh', description='설치 폴더의 새 배포본으로 WAS와 운영 스크립트를 교체합니다.')
-    parser.add_argument('directory', nargs='?', help='새 배포본에서 실행하면 기존 설치 폴더, 기존 설치에서 실행하면 새 배포본 폴더')
+    parser.add_argument('directory', nargs='?', help='새 배포본에서 실행하면 기존 설치 폴더, 기존 설치에서 실행하면 새 tar 또는 배포본 폴더')
     parser.add_argument('--check', action='store_true', help='교체하지 않고 설치 상태와 새 배포본을 점검')
     args = parser.parse_args()
     try:
@@ -521,10 +621,7 @@ if __name__ == '__main__':
         with (root / '.install.lock').open('a') as install, (root / '.vault/.lock').open('a') as vault:
             for lock in (install, vault):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with unpack(package) as incoming:
-                if (incoming / 'deployment-target').exists():
-                    raise ValueError('새 배포본에서는 설치 방식을 선택하지 마세요.')
-                upgrade(root, incoming, args.check)
+            apply_package(root, package, args.check)
     except BlockingIOError:
         sys.exit('다른 설치 또는 설정 작업이 진행 중입니다.')
     except (OSError, ValueError, tarfile.TarError) as error:

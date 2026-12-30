@@ -59,7 +59,7 @@ public final class ExcelRows {
 
     private ExcelRows() {}
 
-    private static void checkArchive(byte[] file) throws IOException {
+    private static void checkArchive(byte[] file, long uncompressedBytes) throws IOException {
         try (var zip = new ZipInputStream(new ByteArrayInputStream(file))) {
             int entries = 0;
             long total = 0;
@@ -73,8 +73,9 @@ public final class ExcelRows {
                     throw Problem.invalid("매크로·외부 참조 또는 허용 범위를 벗어난 통합 문서입니다.");
                 int n;
                 while ((n = zip.read(buffer)) != -1)
-                    if ((total += n) > 16 * 1024 * 1024)
-                        throw Problem.invalid("Excel 압축 해제 크기를 초과했습니다.");
+                    if ((total += n) > uncompressedBytes)
+                        throw Problem.invalid("Excel 압축 해제 크기가 한도(" + uncompressedBytes
+                                + "바이트)를 초과했습니다. 파일을 나누거나 EXCEL_UNCOMPRESSED_LIMIT 설정을 확인하세요.");
             }
         }
     }
@@ -128,7 +129,7 @@ public final class ExcelRows {
                                 && number.abs().compareTo(new BigDecimal("1e15")) >= 0))
                     throw Problem.invalid("15자리를 초과하는 숫자는 텍스트 셀로 입력하세요.");
                 if (number.signum() == 0 && number.scale() > 15) yield "0";
-                if (formula && col.type() == Values.INTEGER) number = number.stripTrailingZeros();
+                if (col.type() == Values.INTEGER) number = number.stripTrailingZeros();
                 yield number.toPlainString();
             }
             default -> throw Problem.invalid("오류 셀은 등록할 수 없습니다.");
@@ -227,9 +228,9 @@ public final class ExcelRows {
         return new Parsed(rows, issues, 0);
     }
 
-    public static Parsed read(byte[] file, TableInfo table, int maxRows) {
+    public static Parsed read(byte[] file, TableInfo table, int maxRows, long uncompressedBytes) {
         try {
-            checkArchive(file);
+            checkArchive(file, uncompressedBytes);
             try (var book = new XSSFWorkbook(new ByteArrayInputStream(file))) {
                 if (book.getNumberOfSheets() < 1) throw Problem.invalid("워크시트가 없습니다.");
                 var sheet = book.getSheetAt(0);

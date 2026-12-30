@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import dev.applcontainer.database.Values;
 import dev.applcontainer.metadata.TableInfo;
+import dev.applcontainer.web.Problem;
 
 import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.FormulaError;
@@ -11,12 +12,17 @@ import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.*;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.sql.Types;
 import java.util.List;
+import java.util.zip.ZipInputStream;
 
 class ExcelRowsTest {
+    private static final long UNCOMPRESSED_LIMIT = 16L * 1024 * 1024;
+
     final TableInfo table =
             new TableInfo(
                     "table_data",
@@ -25,10 +31,10 @@ class ExcelRowsTest {
                     List.of(
                             new TableInfo.Column(
                                     "code", 1, Values.TEXT, Types.VARCHAR, "varchar", 30, 0, 0,
-                                    false, null, true, false, false, false),
+                                    false, null, true, false, false, false, null),
                             new TableInfo.Column(
                                     "amount", 2, Values.DECIMAL, Types.DECIMAL, "decimal", 0, 10, 2,
-                                    true, null, false, false, false, true)),
+                                    true, null, false, false, false, true, null)),
                     List.of());
 
     private XSSFSheet sheet(XSSFWorkbook book) {
@@ -48,7 +54,29 @@ class ExcelRowsTest {
     private ExcelRows.Parsed read(XSSFWorkbook book) throws IOException {
         var out = new ByteArrayOutputStream();
         book.write(out);
-        return ExcelRows.read(out.toByteArray(), table, 100);
+        return ExcelRows.read(out.toByteArray(), table, 100, UNCOMPRESSED_LIMIT);
+    }
+
+    @Test
+    void countsEveryUncompressedEntryAndAllowsTheExactLimit() throws Exception {
+        byte[] bytes;
+        try (var book = new XSSFWorkbook(); var out = new ByteArrayOutputStream()) {
+            amount(sheet(book), 1, "first").setCellValue(1);
+            amount(sheet(book), 1, "second").setCellValue(2);
+            book.write(out);
+            bytes = out.toByteArray();
+        }
+        long total = 0;
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(bytes))) {
+            while (zip.getNextEntry() != null) total += zip.transferTo(OutputStream.nullOutputStream());
+        }
+        assertTrue(total > bytes.length);
+        assertEquals(1, UploadFormat.XLSX.read(bytes, table, 100, total).rows().size());
+        long below = total - 1;
+        var error = assertThrows(Problem.class, () -> UploadFormat.XLSX.read(bytes, table, 100, below));
+        assertTrue(error.getMessage().contains("EXCEL_UNCOMPRESSED_LIMIT"));
+        var csv = "code,amount\none,1".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        assertEquals(1, UploadFormat.CSV.read(csv, table, 100, 1).rows().size());
     }
 
     @Test
@@ -135,21 +163,23 @@ class ExcelRowsTest {
     }
 
     @Test
-    void integerFormulasAcceptWholeNumbersAndRejectFractions() throws Exception {
+    void integerCellsAndFormulasAcceptWholeNumbersAndRejectFractions() throws Exception {
         var integers = new TableInfo("table_data", "integer_fixture", 1, List.of(
                 table.columns().getFirst(),
                 new TableInfo.Column("amount", 2, Values.INTEGER, Types.INTEGER, "integer", 0, 10, 0,
-                        true, null, false, false, false, true)), List.of());
+                        true, null, false, false, false, true, null)), List.of());
         try (var book = new XSSFWorkbook(); var out = new ByteArrayOutputStream()) {
             var first = sheet(book);
             amount(first, 1, "whole").setCellFormula("4/2");
             amount(first, 2, "fraction").setCellFormula("5/2");
+            amount(first, 3, "integer").setCellValue(12.0);
+            amount(first, 4, "decimal").setCellValue(12.5);
             book.getCreationHelper().createFormulaEvaluator().evaluateAll();
             book.write(out);
-            var result = ExcelRows.read(out.toByteArray(), integers, 100);
+            var result = ExcelRows.read(out.toByteArray(), integers, 100, UNCOMPRESSED_LIMIT);
             assertEquals("2", result.rows().getFirst().values().get("amount"));
-            assertEquals(1, result.errors().size());
-            assertEquals(3, result.errors().getFirst().row());
+            assertEquals("12", result.rows().get(2).values().get("amount"));
+            assertEquals(List.of(3, 5), result.errors().stream().map(ExcelRows.Issue::row).toList());
         }
     }
 

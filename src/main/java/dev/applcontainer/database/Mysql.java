@@ -4,6 +4,7 @@ import dev.applcontainer.audit.EventContext;
 import dev.applcontainer.metadata.TableInfo;
 import dev.applcontainer.schema.TableDefinition;
 import dev.applcontainer.schema.TableDefinition.Action;
+import dev.applcontainer.schema.TableDefinition.TableOption;
 import dev.applcontainer.web.Problem;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -438,10 +439,26 @@ public final class Mysql extends SqlDialect {
         }
     }
 
+    @Override
+    String inlineComment(String value) {
+        if (value.codePointCount(0, value.length()) > 1024)
+            throw Problem.invalid("MySQL 컬럼 설명은 1,024자까지 입력할 수 있습니다.");
+        return " COMMENT " + literal(value);
+    }
+
+    @Override
+    public String create(TableDefinition definition) {
+        var options = definition.options();
+        return super.create(definition) + " ENGINE=InnoDB"
+                + (options.contains(TableOption.UTF8MB4) ? " DEFAULT CHARSET=utf8mb4" : "")
+                + (options.contains(TableOption.UTF8MB4_UNICODE_CI) ? " COLLATE=utf8mb4_unicode_ci" : "");
+    }
+
+    @Override
     public void createBusinessTable(Connection c, TableDefinition definition) throws SQLException {
         if (objectsByDba) throw Problem.denied();
         try (var s = c.createStatement()) {
-            s.execute(create(definition) + " ENGINE=InnoDB");
+            s.execute(create(definition));
         }
         if (!was && managedIds()) attachTriggers(c, definition.name());
     }

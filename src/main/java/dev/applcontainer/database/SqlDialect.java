@@ -22,6 +22,10 @@ abstract class SqlDialect implements Dialect {
 
     abstract String identity(boolean always);
 
+    String inlineComment(String value) {
+        return "";
+    }
+
     public String page() {
         return " LIMIT ? OFFSET ?";
     }
@@ -52,6 +56,7 @@ abstract class SqlDialect implements Dialect {
             if (column.identity()) sql += identity(column.always());
             if (!column.nullable()) sql += " NOT NULL";
             if (column.hasDefault()) sql += " DEFAULT " + defaultValue(type, column.defaultValue());
+            if (column.comment() != null) sql += inlineComment(column.comment());
             parts.add(sql);
         }
         for (var key : t.constraints())

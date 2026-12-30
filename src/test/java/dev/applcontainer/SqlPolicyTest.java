@@ -36,13 +36,14 @@ class SqlPolicyTest {
                                     true,
                                     false,
                                     false,
-                                    false)),
+                                    false,
+                                    null)),
                     List.of());
 
     @Test
     void createErrorsLocateInvalidInputWithoutEchoingSql() {
         var location = assertThrows(Problem.class, () -> new CreateParser(
-                "CREATE TABLE trial (\n  label VARCHAR(40) DEFAULT 'private-value',\n  bad\u00a0INT)"));
+                "CREATE TABLE trial (\n  label VARCHAR(40) DEFAULT 'private-value',\n  bad\u200bINT)"));
         assertTrue(location.getMessage().contains("3행 6열"));
         assertFalse(location.getMessage().contains("private-value"));
         var duplicate = assertThrows(Problem.class, () -> new CreateParser(
@@ -82,6 +83,29 @@ class SqlPolicyTest {
     }
 
     @Test
+    void createKeepsQuotedCommentsAndOnlyEmitsSupportedTableOptionsForMysql() {
+        var mysql = new Mysql(new SchemaNames("data", "staff", "logs", true, java.util.Map.of()));
+        String sql = """
+                CREATE TABLE trial (
+                    k INT PRIMARY KEY COMMENT '순번',
+                    label VARCHAR(80) DEFAULT 'A' COMMENT 'A''s (이름, 영문); -- <text>'
+                ) ENGINE = InnoDB
+                  DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+                """;
+        var definition = new CreateParser(sql, true).parse(mysql.schema());
+        assertEquals(definition, new CreateParser(sql).parse(dialect.schema()));
+        assertEquals("A's (이름, 영문); -- <text>", definition.columns().get(1).comment());
+        assertEquals("A", definition.columns().get(1).defaultValue());
+        String ddl = mysql.create(definition);
+        assertTrue(ddl.contains("COMMENT 'A''s (이름, 영문); -- <text>'"));
+        assertTrue(ddl.endsWith(") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"));
+        assertFalse(dialect.create(definition).contains("COMMENT"));
+        assertFalse(dialect.create(definition).contains("ENGINE"));
+        assertThrows(Problem.class, () -> mysql.create(new CreateParser(
+                "CREATE TABLE trial (k INT COMMENT '" + "한".repeat(1025) + "')", true).parse(mysql.schema())));
+    }
+
+    @Test
     void selectBindsTextAndResolvesColumns() {
         var q =
                 new SelectParser(
@@ -95,12 +119,79 @@ class SqlPolicyTest {
         assertTrue(q.sql().contains("\"table_data\".\"trial\""));
     }
 
+    @Test
+    void skipsCommentsBeforeParsingWithoutMergingTokensOrChangingQuotedValues() {
+        var expected = new SelectParser("SELECT k FROM trial WHERE k = 'A''s  -- /*note*/\tB'", dialect, n -> demo).parse();
+        var query = new SelectParser("\ufeff--조회\rSELECT\u00a0k/* outer /* inner */ end */FROM\u3000trial"
+                + "\r\nWHERE\tk = 'A''s  -- /*note*/\tB' ; -- ? ;", dialect, n -> demo).parse();
+        assertEquals(expected, query);
+        var ddl = new CreateParser("-- table\nCREATE/**/TABLE trial (\"--id\" INT PRIMARY KEY,"
+                + " label TEXT COMMENT ' /* a */ -- 두  칸 '); /* done */").parse(dialect.schema());
+        assertEquals("--id", ddl.columns().getFirst().name());
+        assertEquals(" /* a */ -- 두  칸 ", ddl.columns().get(1).comment());
+        var invalid = assertThrows(Problem.SqlSyntax.class,
+                () -> new SelectParser("/*한글*/\r\n-- 보기\r  /* 열린 주석", dialect, n -> demo));
+        assertEquals(3, invalid.line);
+        assertEquals(3, invalid.column);
+    }
+
+    @Test
+    void mysqlHonorsHashAndRequiresWhitespaceAfterDoubleDash() {
+        var mysql = new Mysql(new SchemaNames("data", "staff", "logs", true, java.util.Map.of()));
+        var plain = "SELECT k FROM trial WHERE k = '# -- /* */'";
+        var query = new SelectParser("# header\nSELECT k -- field\r\nFROM trial # ? ;\nWHERE k = '# -- /* */';",
+                mysql, n -> demo).parse();
+        assertEquals(new SelectParser(plain, mysql, n -> demo).parse(), query);
+        var ddl = new CreateParser("CREATE TABLE trial (`a#--/*` TEXT)", true);
+        assertEquals("a#--/*", ddl.parse(mysql.schema()).columns().getFirst().name());
+        for (String suffix : List.of("--not_a_comment", " /*!12345 note */", " /*M! note */"))
+            assertThrows(Problem.class, () -> new SelectParser(plain + suffix, mysql, n -> demo).parse());
+    }
+
+    @Test
+    void groupedConditionsBindOnlyValuesInInputOrder() {
+        var query = new SelectParser(
+                "SELECT t.k FROM trial t WHERE (t.k in ('A''B', '001') OR (t.k NOT LIKE 'X%'"
+                        + " AND t.k BETWEEN 'K' AND 'Z')) AND t.k NOT IN ('O', 'P') LIMIT 2 OFFSET 1",
+                dialect, n -> demo).parse();
+        assertEquals(List.of("A'B", "001", "X%", "K", "Z", "O", "P", 2, 1), query.parameters());
+        assertTrue(query.sql().endsWith(
+                "WHERE (\"t\".\"k\" IN (?, ?) OR (\"t\".\"k\" NOT LIKE ? AND \"t\".\"k\" BETWEEN ? AND ?))"
+                        + " AND \"t\".\"k\" NOT IN (?, ?) LIMIT ? OFFSET ?"));
+    }
+
+    @Test
+    void limitsNestingWithoutCountingTheParenthesesOfInLists() {
+        String select = "SELECT k FROM trial WHERE ";
+        String group = "(".repeat(32) + "k IN ('a')" + ")".repeat(32);
+        new SelectParser(select + group, dialect, n -> demo).parse();
+        assertThrows(Problem.class, () -> new SelectParser(select + "(" + group + ")", dialect, n -> demo).parse());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "()", "(k = 'A' OR)", "k IN ()", "k IN ('A',)", "k IN ('A', other)",
+        "k IN (SELECT k FROM trial)", "k NOT IN (lower('AB'))", "k BETWEEN 'X' OR 'Y'",
+        "k BETWEEN 'X' AND", "k NOT LIKE other", "k NOT = 'Y'", "k NOT LIKE 'a' OR 1=1",
+        "k IN ('a') AND (missing LIKE 'x')", "(k IN ('a')); SELECT * FROM trial"
+    })
+    void restrictConditionsToKnownColumnsAndLiteralValues(String condition) {
+        assertThrows(Problem.class,
+                () -> new SelectParser("SELECT k FROM trial WHERE " + condition, dialect, n -> demo).parse());
+    }
+
     @ParameterizedTest
     @ValueSource(
             strings = {
                 "DELETE FROM trial",
                 "SELECT * FROM hr_data.users",
                 "SELECT k FROM trial; SELECT k FROM trial",
+                "/* only */ -- no query",
+                "SEL/**/ECT k FROM trial",
+                "SELECT k FROM trial WHERE k = 1/**/2",
+                "SELECT k FROM trial; /* ; */ SELECT k FROM trial",
+                "SELECT k FROM trial /* not closed",
+                "SELECT k FROM trial -- comment\n WHERE missing = 1",
                 "WITH changed AS (DELETE FROM trial) SELECT * FROM changed",
                 "SELECT unlisted(k) FROM trial",
                 "SELECT k INTO another FROM trial",
@@ -121,6 +212,15 @@ class SqlPolicyTest {
                 "CREATE TABLE hr_data.trial (k INT)",
                 "CREATE TABLE trial (k INT); CREATE TABLE t (k INT)",
                 "CREATE TABLE trial (k TEXT DEFAULT unlisted())",
+                "CREATE TABLE trial (k INT COMMENT NULL)",
+                "CREATE TABLE trial (k INT COMMENT 12)",
+                "CREATE TABLE trial (k INT COMMENT 'x' COMMENT 'y')",
+                "CREATE TABLE trial (k INT COMMENT 'x') ENGINE=MyISAM",
+                "CREATE TABLE trial (k INT) DEFAULT CHARSET=latin1",
+                "CREATE TABLE trial (k INT) COLLATE=utf8mb4_bin",
+                "CREATE TABLE trial (k INT) CHARSET=utf8mb4 DEFAULT CHARACTER SET utf8mb4",
+                "CREATE TABLE trial (k INT) ENGINE=InnoDB DATA DIRECTORY='/tmp'",
+                "CREATE TABLE trial (k INT COMMENT 'x') ENGINE=InnoDB; DROP TABLE trial",
                 "CREATE TABLE trial (k JSON)",
                 "CREATE TABLE trial (k VARCHAR(0))",
                 "CREATE TABLE trial (k INT, PRIMARY KEY(x))"

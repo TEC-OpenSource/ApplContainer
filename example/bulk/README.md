@@ -32,6 +32,7 @@
 | --- | --- | --- |
 | [count.sql](count.sql) | COUNT | 3,000행 |
 | [where.sql](where.sql) | WHERE | `R0001`의 그룹 `G01`, 숫자 값 `-0.25` |
+| [where-conditions.sql](where-conditions.sql) | 괄호, IN, NOT IN, BETWEEN, NOT LIKE | `R0001`, `R0003` 두 행 |
 | [inner-join.sql](inner-join.sql) | INNER JOIN, 정렬, LIMIT | 그룹이 있는 행 중 코드순으로 처음 10행 |
 | [missing-group.sql](missing-group.sql) | LEFT JOIN, IS NULL | 그룹이 없는 30행. 첫 코드는 `R0100` |
 | [group-count.sql](group-count.sql) | GROUP BY, COUNT | G01, G02, G03은 각각 990행, G04는 0행 |
