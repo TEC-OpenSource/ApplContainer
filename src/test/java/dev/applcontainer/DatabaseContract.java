@@ -2256,6 +2256,93 @@ abstract class DatabaseContract {
     }
 
     @Test
+    void workbookStoresCellAndFormulaErrorsAsExplicitNulls() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("""
+                CREATE TABLE sheet_cell_errors (
+                    code INT PRIMARY KEY, note VARCHAR(30) DEFAULT 'none' COMMENT '비고',
+                    flag BOOLEAN DEFAULT TRUE, units INT DEFAULT 7
+                )
+                """);
+        byte[] file = workbookWithCellErrors();
+        var preview = uploadExcel(admin, id, "/preview?version=1", file, 200);
+        assertTrue(preview.get("errors").isEmpty(), preview.get("errors").toString());
+        assertEquals(1, preview.get("formulaCount").asInt());
+        assertEquals(3, preview.get("nullConversionCount").asInt());
+        var changes = preview.get("nullConversions");
+        assertEquals(3, changes.size());
+        assertEquals("#N/A", changes.at("/0/original").asString());
+        assertEquals("#REF!", changes.at("/1/original").asString());
+        assertEquals("#DIV/0!", changes.at("/2/original").asString());
+        var sample = preview.get("sample");
+        assertEquals("#N/A", sample.at("/0/values/note").asString());
+        var columns = List.of("note", "flag", "units");
+        for (int i = 0; i < columns.size(); i++) {
+            assertEquals(3, changes.get(i).get("row").asInt());
+            assertEquals(columns.get(i), changes.get(i).get("column").asString());
+            assertTrue(sample.at("/1/values/" + columns.get(i)).isNull());
+        }
+        var applied = uploadExcel(admin, id, "?version=1&requestId=" + UUID.randomUUID(), file, 200);
+        assertEquals(2, applied.get("count").asInt());
+        var rows = admin.api("GET", "/tables/" + id + "/rows", null, 200).get("rows");
+        assertEquals(2, rows.size());
+        for (int i = 0; i < rows.size(); i++)
+            assertEquals(sample.get(i).get("values"), rows.get(i).get("values"));
+    }
+
+    @Test
+    void workbookRejectsCellAndFormulaErrorsInRequiredColumns() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("""
+                CREATE TABLE sheet_required_errors (
+                    code INT PRIMARY KEY, note VARCHAR(30) NOT NULL DEFAULT 'none' COMMENT '비고',
+                    flag BOOLEAN DEFAULT TRUE, units INT NOT NULL DEFAULT 7
+                )
+                """);
+        byte[] file = workbookWithCellErrors();
+        var preview = uploadExcel(admin, id, "/preview?version=1", file, 200);
+        assertEquals(1, preview.get("nullConversionCount").asInt());
+        assertEquals("flag", preview.at("/nullConversions/0/column").asString());
+        assertEquals("#REF!", preview.at("/nullConversions/0/original").asString());
+        var errors = preview.get("errors");
+        assertEquals(2, errors.size(), errors.toString());
+        for (var error : errors) {
+            assertEquals(3, error.get("row").asInt());
+            assertTrue(error.get("reason").asString().contains("NOT NULL"));
+        }
+        assertEquals("note", errors.at("/0/column").asString());
+        assertEquals("#N/A", errors.at("/0/value").asString());
+        assertEquals("units", errors.at("/1/column").asString());
+        assertEquals("#DIV/0!", errors.at("/1/value").asString());
+        var failure = uploadExcel(admin, id, "?version=1&requestId=" + UUID.randomUUID(), file, 400);
+        assertEquals(errors, failure.get("errors"));
+        assertTrue(admin.api("GET", "/tables/" + id + "/rows", null, 200).get("rows").isEmpty());
+    }
+
+    private byte[] workbookWithCellErrors() throws Exception {
+        try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook();
+                var out = new java.io.ByteArrayOutputStream()) {
+            var sheet = book.createSheet();
+            var header = sheet.createRow(0);
+            for (var name : List.of("code", "비고", "flag", "units"))
+                header.createCell(header.getPhysicalNumberOfCells()).setCellValue(name);
+            var first = sheet.createRow(1);
+            first.createCell(0).setCellValue(1);
+            first.createCell(1).setCellValue("#N/A");
+            first.createCell(2).setCellValue(false);
+            first.createCell(3).setCellValue(12);
+            var second = sheet.createRow(2);
+            second.createCell(0).setCellValue(2);
+            second.createCell(1).setCellErrorValue(org.apache.poi.ss.usermodel.FormulaError.NA);
+            second.createCell(2).setCellErrorValue(org.apache.poi.ss.usermodel.FormulaError.REF);
+            second.createCell(3).setCellFormula("1/0");
+            book.getCreationHelper().createFormulaEvaluator().evaluateAll();
+            book.write(out);
+            return out.toByteArray();
+        }
+    }
+
+    @Test
     void workbookRejectsLossyConversionsAndOverlongValuesAsOneUpload() throws Exception {
         var admin = new Browser("admin", "admin");
         long id = admin.create("CREATE TABLE sheet_bounds (code VARCHAR(3) PRIMARY KEY, units INT)");
@@ -2320,7 +2407,7 @@ abstract class DatabaseContract {
     }
 
     @Test
-    void missingOrErroredFormulaResultsRejectTheEntireWorkbook() throws Exception {
+    void workbookDistinguishesMissingResultsFromSavedFormulaErrors() throws Exception {
         var admin = new Browser("admin", "admin");
         long id = admin.create("CREATE TABLE sheet_invalid(code varchar(12) PRIMARY KEY, amount decimal(10,2))");
         for (String formula : List.of("B2*2", "B2/0")) {
@@ -2334,17 +2421,34 @@ abstract class DatabaseContract {
                 first.createCell(0).setCellValue("valid");
                 first.createCell(1).setCellValue(10);
                 var second = sheet.createRow(2);
-                second.createCell(0).setCellValue("invalid");
+                second.createCell(0).setCellValue("formula");
                 second.createCell(1).setCellFormula(formula);
                 if (formula.equals("B2/0")) book.getCreationHelper().createFormulaEvaluator().evaluateAll();
                 book.write(out);
                 byte[] file = out.toByteArray();
                 var preview = uploadExcel(admin, id, "/preview?version=1", file, 200);
-                assertEquals(3, preview.at("/errors/0/row").asInt());
-                assertEquals("amount", preview.at("/errors/0/column").asString());
-                var failure = uploadExcel(admin, id, "?version=1&requestId=" + UUID.randomUUID(), file, 400);
-                assertEquals(preview.get("errors"), failure.get("errors"));
-                assertTrue(admin.api("GET", "/tables/" + id + "/rows", null, 200).get("rows").isEmpty());
+                String apply = "?version=1&requestId=" + UUID.randomUUID();
+                if (formula.equals("B2*2")) {
+                    assertEquals(3, preview.at("/errors/0/row").asInt());
+                    assertEquals("amount", preview.at("/errors/0/column").asString());
+                    assertTrue(preview.at("/errors/0/reason").asString().contains("저장된 계산 결과"));
+                    var failure = uploadExcel(admin, id, apply, file, 400);
+                    assertEquals(preview.get("errors"), failure.get("errors"));
+                    assertTrue(admin.api("GET", "/tables/" + id + "/rows", null, 200).get("rows").isEmpty());
+                } else {
+                    assertTrue(preview.get("errors").isEmpty());
+                    assertEquals(3, preview.at("/nullConversions/0/row").asInt());
+                    assertEquals("amount", preview.at("/nullConversions/0/column").asString());
+                    assertEquals("#DIV/0!", preview.at("/nullConversions/0/original").asString());
+                    assertEquals(2, uploadExcel(admin, id, apply, file, 200).get("count").asInt());
+                    var rows = admin.api("GET", "/tables/" + id + "/rows", null, 200).get("rows");
+                    assertEquals(2, rows.size());
+                    for (var row : rows) {
+                        var amount = row.at("/values/amount");
+                        if (row.at("/values/code").asString().equals("formula")) assertTrue(amount.isNull());
+                        else assertEquals("10.00", amount.asString());
+                    }
+                }
             }
         }
     }

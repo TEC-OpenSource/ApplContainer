@@ -131,8 +131,6 @@ public final class ExcelRows {
         // POI can read a missing numeric or boolean result as zero or false.
         String raw = cell.getRawValue();
         CellType type = cell.getCachedFormulaResultType();
-        if (type == CellType.ERROR)
-            throw Problem.invalid("수식의 계산 결과가 오류입니다. Excel에서 수식을 수정하고 다시 저장하세요.");
         if (raw == null || (raw.isBlank() && cell.getCTCell().getT() != STCellType.STR))
             throw Problem.invalid("저장된 계산 결과가 없습니다. Excel에서 다시 계산하고 저장하세요.");
         if (type == CellType.BOOLEAN && !raw.equals("0") && !raw.equals("1"))
@@ -322,7 +320,7 @@ public final class ExcelRows {
                             String value = input.convert(col, formatter);
                             col.bind(value);
                             values.put(col.name(), value);
-                            if (value == null && !raw.isBlank() && !raw.equals("#NULL")) {
+                            if (input.type() == CellType.ERROR || (value == null && !raw.isBlank() && !raw.equals("#NULL"))) {
                                 nullChanges.add(line, col, name, raw);
                             } else if (converted(input, col.type(), value)) {
                                 conversionCount++;

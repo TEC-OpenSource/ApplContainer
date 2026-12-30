@@ -6,7 +6,7 @@ from xml.etree import ElementTree
 from zipfile import ZipFile
 
 
-def add_formula(source, target, keep_result, text_column=False):
+def add_formula(source, target, keep_result, text_column=False, error=None):
     # Keep the downloaded amount (25.75) even though evaluating the expression would yield 2.
     ns = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
     with ZipFile(source) as original, ZipFile(target, 'w') as output:
@@ -22,8 +22,11 @@ def add_formula(source, target, keep_result, text_column=False):
                     cell.set('r', 'B2')
                     ElementTree.SubElement(cell, ns + 'v').text = value
                 formula = ElementTree.Element(ns + 'f')
-                formula.text = '1+1'
+                formula.text = 'NA()' if error else '1+1'
                 cell.insert(0, formula)
+                if error:
+                    cell.set('t', 'e')
+                    cell.find(ns + 'v').text = error
                 if not keep_result:
                     cell.remove(cell.find(ns + 'v'))
                 content = ElementTree.tostring(sheet, encoding='utf-8')
@@ -114,11 +117,30 @@ class ExcelTest(unittest.TestCase):
                         expect(page.locator('#excel-confirm')).to_be_disabled()
                     page.click('#excel-cancel')
                     expect(notice).to_be_hidden()
+                nulls = page.locator('#excel-nulls')
+                for required in (False, True):
+                    target = Path(directory) / f'error-{required}.xlsx'
+                    add_formula(files[0], target, True, text_column=required, error='#N/A')
+                    page.set_input_files('#xlsx', target)
+                    page.click('#excel-import')
+                    expect(notice).to_contain_text('수식 셀 1개')
+                    if required:
+                        expect(nulls).to_be_hidden()
+                        expect(page.locator('#excel-preview-data')).to_contain_text('#N/A')
+                        expect(page.locator('#excel-preview-data')).to_contain_text('NOT NULL')
+                        expect(page.locator('#excel-confirm')).to_be_disabled()
+                    else:
+                        expect(nulls.locator('summary')).to_contain_text('NULL로 변환할 셀 1개')
+                        expect(nulls.locator('pre')).to_contain_text('2행 · amount (DECIMAL) · "#N/A" → NULL')
+                        expect(page.locator('#excel-preview-data')).to_contain_text('"amount":null')
+                        expect(page.locator('#excel-confirm')).to_be_enabled()
+                    page.click('#excel-cancel')
                 for target in files:
                     page.set_input_files('#xlsx', target)
                     page.click('#excel-import')
                     expect(page.locator('#excel-summary')).to_contain_text('등록 예정 1행')
                     expect(notice).to_be_hidden()
+                    expect(nulls).to_be_hidden()
                     expect(page.locator('#excel-preview-data')).to_contain_text('"code":"S001"')
                     expect(page.locator('#excel-preview-data')).to_contain_text('"amount":"25.75"')
                     page.click('#excel-cancel')

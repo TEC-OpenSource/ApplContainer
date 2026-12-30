@@ -36,18 +36,28 @@ record ExcelCell(XSSFCell cell, CellType type, String raw) {
         String raw = switch (type) {
             case STRING -> cell.getStringCellValue();
             case BOOLEAN -> Boolean.toString(cell.getBooleanCellValue());
+            // Keep the workbook's error token, including codes unknown to POI.
+            case ERROR -> {
+                String error = cell.getRawValue();
+                yield error == null || error.isBlank() ? "Excel 오류" : error;
+            }
             // Never round an identifier or a cached result through a double.
             case NUMERIC -> {
                 var n = number(cell.getRawValue());
                 if (outsideRange(n)) throw Problem.invalid("Excel 숫자 범위를 초과했습니다.");
                 yield n.stripTrailingZeros().toPlainString();
             }
-            default -> throw Problem.invalid("오류 셀은 등록할 수 없습니다.");
+            default -> throw Problem.invalid("지원하지 않는 셀 형식입니다.");
         };
         return new ExcelCell(cell, type, raw);
     }
 
     String convert(TableInfo.Column column, DataFormatter formatter) {
+        if (type == CellType.ERROR) {
+            if (!column.nullable() || column.primary())
+                throw Problem.invalid("NOT NULL 컬럼에는 Excel 오류 값을 등록할 수 없습니다.");
+            return null;
+        }
         try {
             return convert(column.type(), formatter);
         } catch (Unparseable ex) {

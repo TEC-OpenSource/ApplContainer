@@ -380,13 +380,44 @@ class ExcelRowsTest {
             amount(sheet, 1, "masked").setCellValue("알 수 없음");
             amount(sheet, 2, "overflow").setCellValue("2147483648");
             amount(sheet, 3, "no-cache").setCellFormula("1+1");
-            amount(sheet, 4, "bad-cache").setCellErrorValue(FormulaError.NA);
+            amount(sheet, 4, "masked-error").setCellErrorValue(FormulaError.NA);
             var preview = read(book, target).preview();
-            assertEquals(1, preview.nullConversionCount());
+            assertEquals(2, preview.nullConversionCount());
+            assertEquals(2, preview.nullConversions().getFirst().count());
             assertNull(preview.nullConversions().getFirst().original());
             assertEquals("***", preview.sample().getFirst().values().get("amount"));
-            assertEquals(List.of(3, 4, 5), preview.errors().stream().map(ExcelRows.Issue::row).toList());
+            assertEquals(List.of(3, 4), preview.errors().stream().map(ExcelRows.Issue::row).toList());
             assertTrue(preview.errors().stream().allMatch(issue -> issue.value() == null));
+        }
+    }
+
+    @Test
+    void convertsAllExcelErrorsIncludingNewerCodesAndCachedErrors() throws Exception {
+        try (var book = new XSSFWorkbook()) {
+            var first = sheet(book);
+            var tokens = List.of("#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A",
+                    "#GETTING_DATA", "#SPILL!", "#CALC!");
+            for (int i = 0; i < tokens.size(); i++) {
+                var direct = amount(first, 2 * i + 1, "direct-" + i);
+                var formula = amount(first, 2 * i + 2, "formula-" + i);
+                formula.setCellFormula("NA()");
+                for (var cell : List.of(direct, formula)) {
+                    cell.setCellErrorValue(FormulaError.NA);
+                    cell.getCTCell().setV(tokens.get(i));
+                }
+            }
+            var result = read(book);
+            assertTrue(result.errors().isEmpty(), result.errors().toString());
+            assertEquals(tokens.size(), result.formulaCount());
+            assertEquals(tokens.size() * 2, result.nullConversionCount());
+            assertEquals(0, result.conversionCount());
+            for (var row : result.rows()) {
+                assertTrue(row.values().containsKey("amount"));
+                assertNull(row.values().get("amount"));
+            }
+            for (int i = 0; i < tokens.size(); i++)
+                assertEquals(new ExcelRows.NullConversion(2 * i + 2, "amount", Values.DECIMAL, tokens.get(i), 2),
+                        result.preview().nullConversions().get(i));
         }
     }
 
@@ -412,7 +443,7 @@ class ExcelRowsTest {
     }
 
     @Test
-    void rejectsMissingEmptyOrInvalidNumericCacheAndErrorsWithCellLocations() throws Exception {
+    void rejectsMissingEmptyOrInvalidNumericCacheAndPrimaryKeyErrorsWithCellLocations() throws Exception {
         try (var book = new XSSFWorkbook()) {
             var first = sheet(book);
             amount(first, 1, "absent").setCellFormula("1+1");
@@ -422,14 +453,16 @@ class ExcelRowsTest {
             var invalid = amount(first, 3, "invalid");
             invalid.setCellFormula("1+1");
             invalid.getCTCell().setV("bad");
-            amount(first, 4, "error").setCellErrorValue(FormulaError.DIV0);
+            first.createRow(4).createCell(0).setCellErrorValue(FormulaError.DIV0);
             var errors = read(book).errors();
             assertEquals(List.of(2, 3, 4, 5), errors.stream().map(ExcelRows.Issue::row).toList());
-            assertTrue(errors.stream().allMatch(issue -> "amount".equals(issue.column())));
+            assertEquals(List.of("amount", "amount", "amount", "code"),
+                    errors.stream().map(ExcelRows.Issue::column).toList());
             assertTrue(errors.getFirst().reason().contains("다시 계산"));
             assertTrue(errors.get(1).reason().contains("다시 계산"));
             assertTrue(errors.get(2).reason().contains("숫자"));
-            assertTrue(errors.get(3).reason().contains("오류 셀"));
+            assertEquals("#DIV/0!", errors.get(3).value());
+            assertTrue(errors.get(3).reason().contains("NOT NULL"));
         }
     }
 
