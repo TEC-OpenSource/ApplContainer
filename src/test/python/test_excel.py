@@ -6,7 +6,7 @@ from xml.etree import ElementTree
 from zipfile import ZipFile
 
 
-def add_formula(source, target, keep_result):
+def add_formula(source, target, keep_result, text_column=False):
     # Keep the downloaded amount (25.75) even though evaluating the expression would yield 2.
     ns = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
     with ZipFile(source) as original, ZipFile(target, 'w') as output:
@@ -14,12 +14,18 @@ def add_formula(source, target, keep_result):
             content = original.read(name)
             if name == 'xl/worksheets/sheet1.xml':
                 sheet = ElementTree.fromstring(content)
-                amount = sheet.find(f".//{ns}c[@r='C2']")
+                cell = sheet.find(f".//{ns}c[@r='C2']")
+                if text_column:
+                    value = cell.find(ns + 'v').text
+                    cell = sheet.find(f".//{ns}c[@r='B2']")
+                    cell.clear()
+                    cell.set('r', 'B2')
+                    ElementTree.SubElement(cell, ns + 'v').text = value
                 formula = ElementTree.Element(ns + 'f')
                 formula.text = '1+1'
-                amount.insert(0, formula)
+                cell.insert(0, formula)
                 if not keep_result:
-                    amount.remove(amount.find(ns + 'v'))
+                    cell.remove(cell.find(ns + 'v'))
                 content = ElementTree.tostring(sheet, encoding='utf-8')
             output.writestr(name, content)
 
@@ -80,6 +86,18 @@ class ExcelTest(unittest.TestCase):
                 toggle.click()
                 expect(page.locator('#xlsx-name')).to_have_text(files[0].name)
                 notice = page.locator('#excel-formulas')
+                conversions = page.locator('#excel-conversions')
+                target = Path(directory) / 'text-formula.xlsx'
+                add_formula(files[0], target, True, text_column=True)
+                page.set_input_files('#xlsx', target)
+                page.click('#excel-import')
+                expect(conversions.locator('summary')).to_contain_text('컬럼 타입에 맞춰 변환한 셀 1개')
+                expect(conversions.locator('pre')).to_be_visible()
+                expect(conversions.locator('pre')).to_contain_text('2행 · note (TEXT)')
+                expect(conversions.locator('pre')).to_contain_text('→ "25.75"')
+                expect(page.locator('#excel-preview-data')).to_contain_text('"note":"25.75"')
+                page.click('#excel-cancel')
+                expect(conversions).to_be_hidden()
                 for cached in (True, False):
                     target = Path(directory) / f'formula-{cached}.xlsx'
                     add_formula(files[0], target, cached)
@@ -87,6 +105,7 @@ class ExcelTest(unittest.TestCase):
                     page.click('#excel-import')
                     expect(notice).to_contain_text('수식 셀 1개')
                     expect(notice).to_contain_text('마지막으로 저장된 계산 결과')
+                    expect(conversions).to_be_hidden()
                     if cached:
                         expect(page.locator('#excel-preview-data')).to_contain_text('"amount":"25.75"')
                         expect(page.locator('#excel-confirm')).to_be_enabled()

@@ -159,7 +159,7 @@
                 </div>
             </div>
             <section class="upload-bar" id="upload-panel" aria-labelledby="upload-toggle" hidden th:if="${admin && page == 'crud'}">
-                <p class="hint">Excel은 첫 시트의 숨긴 행과 필터로 가려진 행도 읽습니다. 수식이 있으면 Excel에서 다시 계산하고 저장하세요.</p>
+                <p class="hint">Excel 첫 행에는 컬럼명이나 컬럼 설명(COMMENT)을 입력하세요. 첫 시트의 숨긴 행과 필터로 가려진 행도 읽습니다. 수식이 있으면 Excel에서 다시 계산하고 저장하세요.</p>
                 <div class="upload-fields"><input type="file" id="xlsx" accept=".xlsx,.csv" hidden>
                 <button type="button" id="choose-xlsx" aria-describedby="xlsx-name">Excel·CSV 파일 선택</button>
                 <span class="hint" id="xlsx-name" role="status">선택한 파일 없음</span>
@@ -418,11 +418,14 @@
         </th:block>
     </main>
 </div>
-<dialog th:if="${page == 'crud' && admin}" id="excel-dialog" aria-labelledby="excel-title" aria-describedby="excel-summary excel-formulas">
+<dialog th:if="${page == 'crud' && admin}" id="excel-dialog" aria-labelledby="excel-title" aria-describedby="excel-summary excel-null-summary excel-formulas">
     <header class="panel-bar"><h2 id="excel-title">파일 등록 확인</h2></header>
     <div class="form-fields">
         <p id="excel-summary"></p>
+        <details id="excel-nulls" hidden><summary id="excel-null-summary"></summary><pre></pre></details>
         <p class="notice" id="excel-formulas" hidden></p>
+        <details id="excel-mappings" hidden><summary></summary><pre></pre></details>
+        <details id="excel-conversions" hidden><summary></summary><pre></pre></details>
         <pre id="excel-preview-data"></pre>
         <p class="hint" id="excel-retry" hidden></p>
     </div>

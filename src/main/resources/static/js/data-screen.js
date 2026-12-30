@@ -134,6 +134,33 @@ function updateUpload() {
     byId('excel-import').disabled = byId('choose-xlsx').disabled || !file;
 }
 
+function showUploadChanges({headerMappings = [], conversions = [], conversionCount = 0,
+    nullConversions = [], nullConversionCount = 0, errors = []} = {}) {
+    function section(id, title, lines, open) {
+        const panel = byId(id);
+        panel.hidden = !lines.length;
+        panel.open = !panel.hidden && open;
+        panel.querySelector('summary').textContent = panel.hidden ? '' : title;
+        panel.querySelector('pre').textContent = lines.join('\n');
+    }
+    const omitted = nullConversionCount - nullConversions.reduce((sum, item) => sum + item.count, 0);
+    const nullLines = nullConversions.map(item => {
+        const rows = item.count > 1 ? item.row + '행 외 ' + comma(item.count - 1) + '건' : item.row + '행';
+        const original = item.original == null ? '***' : JSON.stringify(item.original);
+        return rows + ' · ' + item.column + ' (' + item.target + ') · ' + original + ' → NULL';
+    });
+    if (omitted > 0) nullLines.push('그 외 ' + comma(omitted) + '개 셀은 표시하지 않았습니다.');
+    section('excel-nulls', 'NULL로 변환할 셀 ' + comma(nullConversionCount) + '개 · 원래 값은 저장되지 않습니다.',
+        nullLines, true);
+    section('excel-mappings', '컬럼 설명으로 연결한 열 ' + comma(headerMappings.length) + '개',
+        headerMappings.map(item => item.header + ' → ' + item.column), headerMappings.length <= 3);
+    const limit = conversionCount > conversions.length ? ' (처음 ' + conversions.length + '개 표시)' : '';
+    section('excel-conversions', '컬럼 타입에 맞춰 변환한 셀 ' + comma(conversionCount) + '개' + limit,
+        conversions.map(item => item.row + '행 · ' + item.column + ' (' + item.target + ') · ' + item.source
+            + (item.original == null ? '' : ' ' + JSON.stringify(item.original)) + ' → '
+            + (item.value == null ? 'NULL' : item.target === 'TEXT' ? JSON.stringify(item.value) : item.value)), !errors.length);
+}
+
 function setupUpload() {
     const toggle = byId('upload-toggle'), panel = byId('upload-panel');
     const input = byId('xlsx'), dialog = byId('excel-dialog'), summary = byId('excel-summary');
@@ -156,9 +183,11 @@ function setupUpload() {
         summary.textContent = byId('excel-preview-data').textContent = '';
         summary.classList.remove('error');
         showNote('excel-formulas', '');
+        showUploadChanges();
         showNote('excel-retry', '');
     };
-    function excelIssues(error) {
+    function excelIssues(error, preview) {
+        showUploadChanges(preview);
         const network = !error.status && !error.issues;
         showError(network ? new Error('서버 응답을 확인하지 못했습니다.') : error, summary, input.files[0].name + ' · ');
         byId('excel-preview-data').textContent = (error.issues || []).map(e =>
@@ -193,10 +222,11 @@ function setupUpload() {
                 ? '수식 셀 ' + comma(preview.formulaCount) + '개 · Excel에 마지막으로 저장된 계산 결과를 사용합니다. 서버에서 다시 계산하지 않습니다.'
                 : '');
             if (preview.errors.length) {
-                excelIssues({message: '입력 오류 (최대 100건)', issues: preview.errors});
+                excelIssues({message: '입력 오류 (최대 100건)', issues: preview.errors}, preview);
                 return;
             }
             pending = {id: currentId, form, file};
+            showUploadChanges(preview);
             summary.textContent = file.name + ' · ' + details.metadata.name + ' · 등록 예정 ' + preview.count + '행 (처음 20행 표시)';
             byId('excel-preview-data').textContent = preview.sample.map(r => r.number + '행  ' + JSON.stringify(r.values)).join('\n');
             confirm.disabled = false;

@@ -6,16 +6,17 @@ import dev.applcontainer.metadata.TableInfo;
 import dev.applcontainer.web.Problem;
 
 import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.ss.util.CellReference;
 import org.apache.poi.xssf.usermodel.*;
 import org.openxmlformats.schemas.spreadsheetml.x2006.main.STCellType;
 
 import java.io.*;
-import java.math.BigDecimal;
 import java.util.*;
 import java.util.regex.Pattern;
 import java.util.zip.*;
 
 public final class ExcelRows {
+    private static final int SAMPLE_LIMIT = 20;
     private static final Pattern WORKBOOK_REFERENCE =
             Pattern.compile("\\[[^\\[\\]]+\\][^\\[\\](),;!+*/&=<>]*!");
 
@@ -24,23 +25,61 @@ public final class ExcelRows {
     public record Issue(
             int row, String header, String column, String value, String type, String reason) {}
 
-    public record Preview(int count, int formulaCount, List<Input> sample, List<Issue> errors) {}
+    public record HeaderMapping(String header, String column) {}
 
-    public record Parsed(List<Input> rows, List<Issue> errors, int formulaCount) {
+    public record Conversion(
+            int row, String column, String source, String original, Values target, String value) {}
+
+    public record NullConversion(int row, String column, Values target, String original, int count) {}
+
+    // Keep repeated placeholders from crowding later values out of the preview.
+    private static final class NullChanges {
+        private record Key(String column, String original) {}
+
+        private final Map<Key, NullConversion> groups = new LinkedHashMap<>();
+        private int count;
+
+        void add(int row, TableInfo.Column column, String header, String raw) {
+            count++;
+            String original = Audit.sensitive(column.name()) || Audit.sensitive(header) ? null : raw;
+            var key = new Key(column.name(), original);
+            var first = groups.get(key);
+            if (first != null || groups.size() < 100)
+                groups.put(key, new NullConversion(first == null ? row : first.row(), column.name(),
+                        column.type(), original, first == null ? 1 : first.count() + 1));
+        }
+    }
+
+    public record Preview(
+            int count, int formulaCount, List<Input> sample, List<Issue> errors,
+            List<HeaderMapping> headerMappings, int conversionCount, List<Conversion> conversions,
+            int nullConversionCount, List<NullConversion> nullConversions) {}
+
+    public record Parsed(
+            List<Input> rows, List<Issue> errors, int formulaCount,
+            List<HeaderMapping> headerMappings, int conversionCount, List<Conversion> conversions,
+            int nullConversionCount, List<NullConversion> nullConversions) {
+        Parsed(List<Input> rows, List<Issue> errors, int formulaCount) {
+            this(rows, errors, formulaCount, List.of(), 0, List.of(), 0, List.of());
+        }
+
         Preview preview() {
+            var masked = new HashSet<String>();
+            for (var mapping : headerMappings)
+                if (Audit.sensitive(mapping.header())) masked.add(mapping.column());
             return new Preview(
                     rows.size(),
                     formulaCount,
                     rows.stream()
-                            .limit(20)
+                            .limit(SAMPLE_LIMIT)
                             .map(
                                     row -> {
                                         var safe = new LinkedHashMap<>(row.values());
-                                        safe.replaceAll((k, v) -> Audit.sensitive(k) ? "***" : v);
+                                        safe.replaceAll((k, v) -> masked.contains(k) || Audit.sensitive(k) ? "***" : v);
                                         return new Input(row.number(), safe);
                                     })
                             .toList(),
-                    errors);
+                    errors, headerMappings, conversionCount, conversions, nullConversionCount, nullConversions);
         }
     }
 
@@ -101,39 +140,25 @@ public final class ExcelRows {
         return type;
     }
 
-    private static String value(XSSFCell cell, CellType type, TableInfo.Column col) {
-        boolean formula = type == CellType.FORMULA;
-        return switch (formula ? cachedType(cell) : type) {
-            case STRING -> textValue(cell.getStringCellValue());
-            case BOOLEAN -> Boolean.toString(cell.getBooleanCellValue());
-            case NUMERIC -> {
-                if (col.type() == Values.TEXT) throw Problem.invalid("식별자와 문자 컬럼은 텍스트 셀로 입력하세요.");
-                BigDecimal number;
-                try {
-                    number = new BigDecimal(cell.getRawValue());
-                } catch (NumberFormatException ex) {
-                    throw Problem.invalid("Excel에 저장된 숫자를 확인하세요.");
-                }
-                // Check Excel's floating-point range before expanding scientific notation.
-                double numeric = number.doubleValue();
-                if (!Double.isFinite(numeric) || (numeric == 0 && number.signum() != 0))
-                    throw Problem.invalid("Excel 숫자 범위를 초과했습니다.");
-                if (DateUtil.isCellDateFormatted(cell)) {
-                    var date = cell.getLocalDateTimeCellValue();
-                    yield col.type() == Values.DATE
-                            ? date.toLocalDate().toString()
-                            : date.toString();
-                }
-                if (number.stripTrailingZeros().precision() > 15
-                        || (col.type() == Values.INTEGER
-                                && number.abs().compareTo(new BigDecimal("1e15")) >= 0))
-                    throw Problem.invalid("15자리를 초과하는 숫자는 텍스트 셀로 입력하세요.");
-                if (number.signum() == 0 && number.scale() > 15) yield "0";
-                if (col.type() == Values.INTEGER) number = number.stripTrailingZeros();
-                yield number.toPlainString();
-            }
-            default -> throw Problem.invalid("오류 셀은 등록할 수 없습니다.");
+    private static boolean converted(ExcelCell input, Values target, String value) {
+        if (value == null && input.raw().equals("#NULL")) return false;
+        return switch (target) {
+            case TEXT -> input.type() != CellType.STRING || input.cell().getCellType() == CellType.FORMULA;
+            case INTEGER, DECIMAL, REAL -> input.type() != CellType.NUMERIC;
+            case BOOLEAN -> input.type() != CellType.BOOLEAN;
+            default -> !input.raw().equals(value);
         };
+    }
+
+    private static Conversion conversion(ExcelCell input, String header, TableInfo.Column col, String value) {
+        boolean masked = Audit.sensitive(col.name()) || Audit.sensitive(header);
+        String source = input.cell().getCellType() == CellType.FORMULA ? "수식 결과" : switch (input.type()) {
+            case NUMERIC -> "숫자";
+            case BOOLEAN -> "Boolean";
+            default -> "문자";
+        };
+        return new Conversion(input.cell().getRowIndex() + 1, col.name(), source,
+                masked ? null : input.raw(), col.type(), masked ? "***" : value);
     }
 
     private static boolean required(TableInfo.Column col) {
@@ -151,7 +176,7 @@ public final class ExcelRows {
             String value,
             String reason) {
         if (issues.size() >= 100) return;
-        String visible = col == null || Audit.sensitive(header) ? null : value;
+        String visible = col == null || Audit.sensitive(header) || Audit.sensitive(col.name()) ? null : value;
         issues.add(
                 new Issue(
                         row,
@@ -164,17 +189,33 @@ public final class ExcelRows {
                         reason));
     }
 
-    private static String textValue(String text) {
+    static String textValue(String text) {
         return text.equals("#NULL") ? null : text.equals("##NULL") ? "#NULL" : text;
     }
 
-    private static List<TableInfo.Column> columns(TableInfo table, List<String> headers, List<Issue> issues) {
+    private static List<TableInfo.Column> columns(
+            TableInfo table, List<String> headers, List<Issue> issues, UploadFormat format) {
         var cols = new ArrayList<TableInfo.Column>();
         for (String name : headers) {
             var col = table.columns().stream().filter(c -> c.name().equals(name)).findFirst().orElse(null);
-            if (col == null || cols.contains(col) || col.generated() || col.autoIncrement()
-                    || col.type() == Values.OTHER)
-                issue(issues, 1, name, col, null, "컬럼명, 중복 및 자동 생성 여부를 확인하세요.");
+            String error = null;
+            if (format == UploadFormat.XLSX && col == null && !name.isBlank()) {
+                var matches = table.columns().stream()
+                        .filter(c -> c.comment() != null && c.comment().strip().equals(name))
+                        .toList();
+                if (matches.size() == 1) col = matches.getFirst();
+                else if (matches.size() > 1) error = "같은 설명을 가진 컬럼이 여러 개입니다. 실제 컬럼명을 입력하세요.";
+            }
+            if (error == null) {
+                if (name == null || name.isBlank()) error = "빈 헤더입니다. 컬럼명을 입력하세요.";
+                else if (col == null) error = format == UploadFormat.XLSX
+                        ? "일치하는 컬럼명이나 컬럼 설명이 없습니다." : "일치하는 컬럼명이 없습니다.";
+                else if (cols.contains(col)) error = "같은 컬럼을 두 번 지정했습니다.";
+                else if (col.generated() || col.autoIncrement()) error = "자동 생성 컬럼은 제외하세요.";
+                else if (col.type() == Values.OTHER) error = "등록할 수 없는 컬럼 타입입니다.";
+            }
+            if (error != null)
+                issue(issues, 1, name, col, null, CellReference.convertNumToColString(cols.size()) + "열 · " + error);
             cols.add(col);
         }
         for (var col : table.columns())
@@ -197,7 +238,7 @@ public final class ExcelRows {
         var header = reader.next();
         if (header == null) throw Problem.invalid("첫 행에 컬럼 이름을 입력하세요.");
         var issues = new ArrayList<Issue>();
-        var cols = columns(table, header, issues);
+        var cols = columns(table, header, issues, UploadFormat.CSV);
         var rows = new ArrayList<Input>();
         if (!issues.isEmpty()) return new Parsed(rows, issues, 0);
         int records = 0;
@@ -244,12 +285,20 @@ public final class ExcelRows {
                 for (int i = 0; i < header.getLastCellNum(); i++) {
                     var cell = header.getCell(i);
                     headers.add(cell != null && cell.getCellType() == CellType.STRING
-                            ? cell.getStringCellValue() : "");
+                            ? cell.getStringCellValue().strip() : "");
                 }
                 var issues = new ArrayList<Issue>();
-                var cols = columns(table, headers, issues);
+                var cols = columns(table, headers, issues, UploadFormat.XLSX);
                 var rows = new ArrayList<Input>();
                 if (!issues.isEmpty()) return new Parsed(rows, issues, 0);
+                var mappings = new ArrayList<HeaderMapping>();
+                for (int i = 0; i < cols.size(); i++)
+                    if (!cols.get(i).name().equals(headers.get(i)))
+                        mappings.add(new HeaderMapping(headers.get(i), cols.get(i).name()));
+                var formatter = new DataFormatter(Locale.KOREA);
+                var conversions = new ArrayList<Conversion>();
+                var nullChanges = new NullChanges();
+                int conversionCount = 0;
                 int formulaCount = 0;
                 for (var row : sheet) {
                     if (row.getRowNum() == 0) continue;
@@ -265,19 +314,32 @@ public final class ExcelRows {
                             continue;
                         }
                         var col = cols.get(cell.getColumnIndex());
+                        String name = headers.get(cell.getColumnIndex());
                         String raw = null;
                         try {
-                            raw = value(cell, type, col);
-                            values.put(col.name(), raw);
-                            col.bind(raw);
+                            var input = ExcelCell.read(cell, type == CellType.FORMULA ? cachedType(cell) : type);
+                            raw = input.raw();
+                            String value = input.convert(col, formatter);
+                            col.bind(value);
+                            values.put(col.name(), value);
+                            if (value == null && !raw.isBlank() && !raw.equals("#NULL")) {
+                                nullChanges.add(line, col, name, raw);
+                            } else if (converted(input, col.type(), value)) {
+                                conversionCount++;
+                                if (conversions.size() < SAMPLE_LIMIT)
+                                    conversions.add(conversion(input, name, col, value));
+                            }
                         } catch (Problem ex) {
-                            issue(issues, line, col.name(), col, raw, ex.getMessage());
+                            // A present but invalid cell is not also a missing required value.
+                            values.put(col.name(), null);
+                            issue(issues, line, name, col, raw, ex.getMessage());
                         }
                     }
                     addRow(line, cols, values, rows, issues);
                 }
                 if (rows.isEmpty() && issues.isEmpty()) throw Problem.invalid("등록할 데이터가 없습니다.");
-                return new Parsed(rows, issues, formulaCount);
+                return new Parsed(rows, issues, formulaCount, mappings, conversionCount, conversions,
+                        nullChanges.count, List.copyOf(nullChanges.groups.values()));
             }
         } catch (Problem ex) {
             throw ex;

@@ -1911,7 +1911,8 @@ abstract class DatabaseContract {
     void importsTwentyThousandRowsInOneWorkbook() throws Exception {
         var admin = new Browser("admin", "admin");
         var ddl = new StringBuilder("CREATE TABLE sheet_large (id INT PRIMARY KEY, units INT, total INT, starts DATE, ends DATE");
-        for (int col = 5; col < 39; col++) ddl.append(", field_").append(col).append(" VARCHAR(64)");
+        ddl.append(", item_code VARCHAR(6) COMMENT '품목 번호'");
+        for (int col = 6; col < 39; col++) ddl.append(", field_").append(col).append(" VARCHAR(64)");
         long id = admin.create(ddl.append(')').toString());
         byte[] file;
         try (var book = new org.apache.poi.xssf.streaming.SXSSFWorkbook(100);
@@ -1920,9 +1921,11 @@ abstract class DatabaseContract {
             book.setCompressTempFiles(true);
             var sheet = book.createSheet();
             var header = sheet.createRow(0);
-            for (var name : List.of("id", "units", "total", "starts", "ends"))
+            for (var name : List.of("id", "units", "total", "starts", "ends", "품목 번호"))
                 header.createCell(header.getPhysicalNumberOfCells()).setCellValue(name);
-            for (int col = 5; col < 39; col++) header.createCell(col).setCellValue("field_" + col);
+            for (int col = 6; col < 39; col++) header.createCell(col).setCellValue("field_" + col);
+            var padded = book.createCellStyle();
+            padded.setDataFormat(book.createDataFormat().getFormat("000000"));
             for (int i = 1; i <= 20_000; i++) {
                 var row = sheet.createRow(i);
                 row.createCell(0).setCellValue(i);
@@ -1930,7 +1933,9 @@ abstract class DatabaseContract {
                 row.createCell(2).setCellValue(2 * i);
                 row.createCell(3).setCellValue("2024-02-29");
                 row.createCell(4).setCellValue("2026-12-31");
-                for (int col = 5; col < 39; col++)
+                row.createCell(5).setCellValue(i);
+                row.getCell(5).setCellStyle(padded);
+                for (int col = 6; col < 39; col++)
                     row.createCell(col).setCellValue("항목-" + i + "-" + col);
             }
             book.write(out);
@@ -1947,6 +1952,10 @@ abstract class DatabaseContract {
         assertTrue(preview.get("errors").isEmpty(), preview.get("errors").toString());
         assertEquals(20_000, preview.get("count").asInt());
         assertEquals(39, preview.at("/sample/0/values").size());
+        assertEquals("item_code", preview.at("/headerMappings/0/column").asString());
+        assertEquals(20_000, preview.get("conversionCount").asInt());
+        assertEquals(20, preview.get("conversions").size());
+        assertEquals("000020", preview.at("/conversions/19/value").asString());
         long confirmed = System.nanoTime();
         var applied = uploadExcel(admin, id, "?version=1&requestId=" + request, file, 200);
         assertEquals(20_000, applied.get("count").asInt());
@@ -1964,7 +1973,8 @@ abstract class DatabaseContract {
                     assertEquals(2 * i, rows.getInt(3));
                     assertEquals("2024-02-29", rows.getString(4));
                     assertEquals("2026-12-31", rows.getString(5));
-                    for (int col = 5; col < 39; col++)
+                    assertEquals(String.format(Locale.ROOT, "%06d", i), rows.getString(6));
+                    for (int col = 6; col < 39; col++)
                         assertEquals("항목-" + i + "-" + col, rows.getString(col + 1));
                 }
                 assertFalse(rows.next());
@@ -2030,6 +2040,283 @@ abstract class DatabaseContract {
         assertEquals("25.50", rows.at("/0/values/amount").asString());
         assertEquals("true", rows.at("/0/values/flag").asString());
         assertEquals("2024-02-29", rows.at("/0/values/sale_date").asString());
+    }
+
+    @Test
+    void workbookMapsColumnCommentsAndStoresThePreviewedText() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("""
+                CREATE TABLE sheet_labels (
+                    code VARCHAR(12) PRIMARY KEY COMMENT '품목 번호',
+                    model_no VARCHAR(20) COMMENT '모델 번호',
+                    zone_code VARCHAR(12) COMMENT '구역 코드',
+                    label VARCHAR(30) COMMENT '표시명'
+                )
+                """);
+        byte[] file;
+        try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook();
+                var out = new java.io.ByteArrayOutputStream()) {
+            var sheet = book.createSheet();
+            var header = sheet.createRow(0);
+            for (var name : List.of("품목 번호", "model_no", "구역 코드", "표시명"))
+                header.createCell(header.getPhysicalNumberOfCells()).setCellValue(name);
+            var padded = book.createCellStyle();
+            padded.setDataFormat(book.createDataFormat().getFormat("000000"));
+            var row = sheet.createRow(1);
+            row.createCell(0).setCellValue(42);
+            row.getCell(0).setCellStyle(padded);
+            row.createCell(1).setCellValue(8.25);
+            row.createCell(2).setCellFormula("A2+1");
+            row.getCell(2).setCellStyle(padded);
+            row.createCell(3).setCellFormula("\"00\"&A2");
+            book.getCreationHelper().createFormulaEvaluator().evaluateAll();
+            // Change the source without recalculating either cached result.
+            row.getCell(0).setCellValue(17);
+            book.write(out);
+            file = out.toByteArray();
+        }
+        var preview = uploadExcel(admin, id, "/preview?version=1", file, 200);
+        assertTrue(preview.get("errors").isEmpty(), preview.get("errors").toString());
+        assertEquals(2, preview.get("formulaCount").asInt());
+        assertEquals(3, preview.get("headerMappings").size());
+        assertEquals("품목 번호", preview.at("/headerMappings/0/header").asString());
+        assertEquals("code", preview.at("/headerMappings/0/column").asString());
+        assertEquals(4, preview.get("conversionCount").asInt());
+        assertEquals(4, preview.get("conversions").size());
+        assertEquals("17", preview.at("/conversions/0/original").asString());
+        assertEquals("43", preview.at("/conversions/2/original").asString());
+        var values = preview.at("/sample/0/values");
+        assertEquals("000017", values.get("code").asString());
+        assertEquals("8.25", values.get("model_no").asString());
+        assertEquals("000043", values.get("zone_code").asString());
+        assertEquals("0042", values.get("label").asString());
+        for (var conversion : preview.get("conversions")) {
+            assertEquals(2, conversion.get("row").asInt());
+            assertEquals(values.get(conversion.get("column").asString()), conversion.get("value"));
+        }
+        var applied = uploadExcel(admin, id, "?version=1&requestId=" + UUID.randomUUID(), file, 200);
+        assertEquals(1, applied.get("count").asInt());
+        var rows = admin.api("GET", "/tables/" + id + "/rows", null, 200).get("rows");
+        assertEquals(1, rows.size());
+        assertEquals(values, rows.at("/0/values"));
+    }
+
+    @Test
+    void workbookConvertsCellsByDatabaseTypeBeforePreviewAndInsert() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("""
+                CREATE TABLE sheet_typed (
+                    units INT PRIMARY KEY, ref_text VARCHAR(16), ref_number BIGINT, amount DECIMAL(10,2),
+                    enabled BOOLEAN, archived BOOLEAN, sale_date DATE, serial_no INT, observed TIMESTAMP
+                )
+                """);
+        byte[] file;
+        try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook();
+                var out = new java.io.ByteArrayOutputStream()) {
+            var sheet = book.createSheet();
+            var header = sheet.createRow(0);
+            for (var name : List.of("units", "ref_text", "ref_number", "amount", "enabled", "archived",
+                    "sale_date", "serial_no", "observed"))
+                header.createCell(header.getPhysicalNumberOfCells()).setCellValue(name);
+            var row = sheet.createRow(1);
+            row.createCell(0).setCellValue(" 1,234.00 ");
+            // Store the exact XML number, which would lose the last digit as a double.
+            for (int col : List.of(1, 2)) {
+                var cell = row.createCell(col);
+                cell.setCellValue(0);
+                cell.getCTCell().setV("9007199254740993");
+            }
+            row.createCell(3).setCellFormula("\"2,345.67\"");
+            book.getCreationHelper().createFormulaEvaluator().evaluateFormulaCell(row.getCell(3));
+            row.createCell(4).setCellValue("Y");
+            row.createCell(5).setCellValue(0);
+            row.createCell(6).setCellValue(45351);
+            row.createCell(7).setCellValue(45351);
+            var date = book.createCellStyle();
+            date.setDataFormat(book.createDataFormat().getFormat("yyyy-mm-dd"));
+            row.getCell(7).setCellStyle(date);
+            row.createCell(8).setCellValue("2024/02/29 16:45:23");
+            book.write(out);
+            file = out.toByteArray();
+        }
+        var preview = uploadExcel(admin, id, "/preview?version=1", file, 200);
+        assertTrue(preview.get("errors").isEmpty(), preview.get("errors").toString());
+        assertEquals(1, preview.get("formulaCount").asInt());
+        var values = preview.at("/sample/0/values");
+        assertEquals("1234", values.get("units").asString());
+        assertEquals("9007199254740993", values.get("ref_text").asString());
+        assertEquals("9007199254740993", values.get("ref_number").asString());
+        assertEquals("2345.67", values.get("amount").asString());
+        assertEquals("true", values.get("enabled").asString());
+        assertEquals("false", values.get("archived").asString());
+        assertEquals("2024-02-29", values.get("sale_date").asString());
+        assertEquals("45351", values.get("serial_no").asString());
+        assertEquals("2024-02-29T16:45:23", values.get("observed").asString());
+        var applied = uploadExcel(admin, id, "?version=1&requestId=" + UUID.randomUUID(), file, 200);
+        assertEquals(1, applied.get("count").asInt());
+        var rows = admin.api("GET", "/tables/" + id + "/rows", null, 200).get("rows");
+        assertEquals(1, rows.size());
+        assertEquals(values, rows.at("/0/values"));
+    }
+
+    @Test
+    void workbookStoresUnparseableDatesAndIntegersAsExplicitNulls() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("""
+                CREATE TABLE sheet_nullable (
+                    code INT PRIMARY KEY, end_date DATE DEFAULT '2030-01-01' COMMENT '종료일',
+                    units INT DEFAULT 7 COMMENT '수량', note TEXT
+                )
+                """);
+        byte[] file = workbookWithUnknownValues();
+        var preview = uploadExcel(admin, id, "/preview?version=1", file, 200);
+        assertTrue(preview.get("errors").isEmpty(), preview.get("errors").toString());
+        assertEquals(3, preview.get("count").asInt());
+        assertEquals(3, preview.get("nullConversionCount").asInt());
+        var changes = preview.get("nullConversions");
+        assertEquals(3, changes.size());
+        assertEquals(3, changes.at("/0/row").asInt());
+        assertEquals("end_date", changes.at("/0/column").asString());
+        assertEquals("DATE", changes.at("/0/target").asString());
+        assertEquals("미정", changes.at("/0/original").asString());
+        assertEquals(3, changes.at("/1/row").asInt());
+        assertEquals("units", changes.at("/1/column").asString());
+        assertEquals("INTEGER", changes.at("/1/target").asString());
+        assertEquals("해당없음", changes.at("/1/original").asString());
+        assertEquals(4, changes.at("/2/row").asInt());
+        assertEquals("영구", changes.at("/2/original").asString());
+        var sample = preview.get("sample");
+        assertEquals("2024-02-29", sample.at("/0/values/end_date").asString());
+        assertEquals("12", sample.at("/0/values/units").asString());
+        assertTrue(sample.at("/1/values/end_date").isNull());
+        assertTrue(sample.at("/1/values/units").isNull());
+        assertEquals("해당없음", sample.at("/1/values/note").asString());
+        assertTrue(sample.at("/2/values/end_date").isNull());
+        assertEquals("0", sample.at("/2/values/units").asString());
+        var applied = uploadExcel(admin, id, "?version=1&requestId=" + UUID.randomUUID(), file, 200);
+        assertEquals(3, applied.get("count").asInt());
+        var rows = admin.api("GET", "/tables/" + id + "/rows", null, 200).get("rows");
+        assertEquals(3, rows.size());
+        for (int i = 0; i < rows.size(); i++)
+            assertEquals(sample.get(i).get("values"), rows.get(i).get("values"));
+    }
+
+    @Test
+    void workbookRejectsUnparseableRequiredColumnsEvenWithDefaults() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("""
+                CREATE TABLE sheet_required (
+                    code INT PRIMARY KEY, end_date DATE NOT NULL DEFAULT '2030-01-01' COMMENT '종료일',
+                    units INT NOT NULL DEFAULT 7 COMMENT '수량', note TEXT
+                )
+                """);
+        byte[] file = workbookWithUnknownValues();
+        var preview = uploadExcel(admin, id, "/preview?version=1", file, 200);
+        assertEquals(0, preview.get("nullConversionCount").asInt());
+        var errors = preview.get("errors");
+        assertEquals(3, errors.size(), errors.toString());
+        for (var error : errors) assertTrue(error.get("reason").asString().contains("NOT NULL"));
+        assertEquals(3, errors.at("/0/row").asInt());
+        assertEquals("end_date", errors.at("/0/column").asString());
+        assertEquals(3, errors.at("/1/row").asInt());
+        assertEquals("units", errors.at("/1/column").asString());
+        assertEquals(4, errors.at("/2/row").asInt());
+        assertEquals("end_date", errors.at("/2/column").asString());
+        var failure = uploadExcel(admin, id, "?version=1&requestId=" + UUID.randomUUID(), file, 400);
+        assertEquals(errors, failure.get("errors"));
+        assertTrue(admin.api("GET", "/tables/" + id + "/rows", null, 200).get("rows").isEmpty());
+    }
+
+    private byte[] workbookWithUnknownValues() throws Exception {
+        try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook();
+                var out = new java.io.ByteArrayOutputStream()) {
+            var sheet = book.createSheet();
+            var header = sheet.createRow(0);
+            for (var name : List.of("code", "종료일", "수량", "note"))
+                header.createCell(header.getPhysicalNumberOfCells()).setCellValue(name);
+            var first = sheet.createRow(1);
+            first.createCell(0).setCellValue(1);
+            first.createCell(1).setCellValue("20240229");
+            first.createCell(2).setCellValue("12");
+            first.createCell(3).setCellValue("정상");
+            var second = sheet.createRow(2);
+            second.createCell(0).setCellValue(2);
+            second.createCell(1).setCellValue("미정");
+            second.createCell(2).setCellValue("해당없음");
+            second.createCell(3).setCellValue("해당없음");
+            var third = sheet.createRow(3);
+            third.createCell(0).setCellValue(3);
+            third.createCell(1).setCellFormula("\"영구\"");
+            third.createCell(2).setCellValue(0);
+            third.createCell(3).setCellValue("영구");
+            book.getCreationHelper().createFormulaEvaluator().evaluateAll();
+            book.write(out);
+            return out.toByteArray();
+        }
+    }
+
+    @Test
+    void workbookRejectsLossyConversionsAndOverlongValuesAsOneUpload() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE sheet_bounds (code VARCHAR(3) PRIMARY KEY, units INT)");
+        byte[] file;
+        try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook();
+                var out = new java.io.ByteArrayOutputStream()) {
+            var sheet = book.createSheet();
+            var header = sheet.createRow(0);
+            header.createCell(0).setCellValue("code");
+            header.createCell(1).setCellValue("units");
+            var valid = sheet.createRow(1);
+            valid.createCell(0).setCellValue(12);
+            valid.createCell(1).setCellValue("10.00");
+            var invalid = sheet.createRow(2);
+            invalid.createCell(0).setCellValue(1234);
+            invalid.createCell(1).setCellValue("3.25");
+            book.write(out);
+            file = out.toByteArray();
+        }
+        var preview = uploadExcel(admin, id, "/preview?version=1", file, 200);
+        var errors = preview.get("errors");
+        assertEquals(2, errors.size(), errors.toString());
+        assertEquals(3, errors.at("/0/row").asInt());
+        assertEquals("code", errors.at("/0/column").asString());
+        assertEquals(3, errors.at("/1/row").asInt());
+        assertEquals("units", errors.at("/1/column").asString());
+        var failure = uploadExcel(admin, id, "?version=1&requestId=" + UUID.randomUUID(), file, 400);
+        assertEquals(errors, failure.get("errors"));
+        assertTrue(admin.api("GET", "/tables/" + id + "/rows", null, 200).get("rows").isEmpty());
+    }
+
+    @Test
+    void workbookRejectsAmbiguousCommentsAndDuplicateTargetsBeforeInsert() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("""
+                CREATE TABLE sheet_ambiguous (
+                    code VARCHAR(12) PRIMARY KEY COMMENT '품목 번호',
+                    first_note VARCHAR(30) COMMENT '비고',
+                    other_note VARCHAR(30) COMMENT '비고'
+                )
+                """);
+        for (String name : List.of("비고", "품목 번호")) {
+            try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook();
+                    var out = new java.io.ByteArrayOutputStream()) {
+                var sheet = book.createSheet();
+                var header = sheet.createRow(0);
+                header.createCell(0).setCellValue("code");
+                header.createCell(1).setCellValue(name);
+                var row = sheet.createRow(1);
+                row.createCell(0).setCellValue("001");
+                row.createCell(1).setCellValue("002");
+                book.write(out);
+                var file = out.toByteArray();
+                var preview = uploadExcel(admin, id, "/preview?version=1", file, 200);
+                assertEquals(1, preview.at("/errors/0/row").asInt());
+                assertEquals(name, preview.at("/errors/0/header").asString());
+                var failure = uploadExcel(admin, id, "?version=1&requestId=" + UUID.randomUUID(), file, 400);
+                assertEquals(preview.get("errors"), failure.get("errors"));
+                assertTrue(admin.api("GET", "/tables/" + id + "/rows", null, 200).get("rows").isEmpty());
+            }
+        }
     }
 
     @Test

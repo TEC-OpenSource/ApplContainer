@@ -7,6 +7,7 @@ import dev.applcontainer.metadata.TableInfo;
 import dev.applcontainer.web.Problem;
 
 import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.FormulaError;
 import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.*;
@@ -52,9 +53,182 @@ class ExcelRowsTest {
     }
 
     private ExcelRows.Parsed read(XSSFWorkbook book) throws IOException {
+        return read(book, table);
+    }
+
+    private ExcelRows.Parsed read(XSSFWorkbook book, TableInfo target) throws IOException {
         var out = new ByteArrayOutputStream();
         book.write(out);
-        return ExcelRows.read(out.toByteArray(), table, 100, UNCOMPRESSED_LIMIT);
+        return ExcelRows.read(out.toByteArray(), target, 100, UNCOMPRESSED_LIMIT);
+    }
+
+    @Test
+    void physicalNamesTakePrecedenceAndGeneratedAliasesAreNotWritable() throws Exception {
+        var target = new TableInfo("table_data", "named_columns", 1, List.of(
+                table.columns().getFirst(),
+                new TableInfo.Column("note", 2, Values.TEXT, Types.VARCHAR, "varchar", 30, 0, 0,
+                        true, null, false, false, false, true, "code"),
+                new TableInfo.Column("serial_no", 3, Values.INTEGER, Types.INTEGER, "integer", 0, 10, 0,
+                        false, null, false, false, true, false, "일련번호")), List.of());
+        try (var book = new XSSFWorkbook()) {
+            var sheet = book.createSheet();
+            var header = sheet.createRow(0);
+            header.createCell(0).setCellValue("code");
+            sheet.createRow(1).createCell(0).setCellValue("0012");
+            var result = read(book, target);
+            assertTrue(result.errors().isEmpty());
+            assertTrue(result.preview().headerMappings().isEmpty());
+            assertEquals("0012", result.rows().getFirst().values().get("code"));
+            assertEquals(0, result.preview().conversionCount());
+            header.createCell(1).setCellValue("일련번호");
+            var error = read(book, target).errors().getFirst();
+            assertEquals("serial_no", error.column());
+            assertTrue(error.reason().contains("자동 생성"));
+            assertTrue(error.reason().contains("B열"));
+        }
+    }
+
+    @Test
+    void convertsNumbersToTextWithoutGuessingDigitsOrRecalculatingFormulas() throws Exception {
+        try (var book = new XSSFWorkbook()) {
+            var sheet = sheet(book);
+            var padded = book.createCellStyle();
+            padded.setDataFormat(book.createDataFormat().getFormat("000000"));
+            sheet.createRow(1).createCell(0).setCellValue(123456789012345d);
+            sheet.createRow(2).createCell(0).setCellValue(0.0000000125);
+            sheet.createRow(3).createCell(0).setCellValue(12);
+            var zero = sheet.createRow(4).createCell(0);
+            zero.setCellValue(0);
+            zero.setCellStyle(padded);
+            var formula = sheet.createRow(5).createCell(0);
+            formula.setCellFormula("1+1");
+            formula.getCTCell().setV("7");
+            formula.setCellStyle(padded);
+            var result = read(book);
+            assertTrue(result.errors().isEmpty(), result.errors().toString());
+            assertEquals(List.of("123456789012345", "0.0000000125", "12", "000000", "000007"),
+                    result.rows().stream().map(row -> row.values().get("code")).toList());
+            assertEquals(5, result.preview().conversionCount());
+            assertEquals("7", result.preview().conversions().getLast().original());
+        }
+    }
+
+    @Test
+    void acceptsLongNumbersButChecksLengthAfterConvertingToText() throws Exception {
+        try (var book = new XSSFWorkbook()) {
+            var sheet = sheet(book);
+            sheet.createRow(1).createCell(0).setCellValue(1e15);
+            var padded = book.createCellStyle();
+            padded.setDataFormat(book.createDataFormat().getFormat("0".repeat(31)));
+            var wide = sheet.createRow(2).createCell(0);
+            wide.setCellValue(12);
+            wide.setCellStyle(padded);
+            sheet.createRow(3).createCell(0).setCellFormula("1+1");
+            var parsed = read(book);
+            assertEquals("1000000000000000", parsed.rows().getFirst().values().get("code"));
+            var errors = parsed.errors();
+            assertEquals(2, errors.size());
+            assertTrue(errors.get(0).reason().contains("문자열 길이"));
+            assertTrue(errors.get(1).reason().contains("다시 계산"));
+        }
+    }
+
+    @Test
+    void zeroMaskPreservesAnExactLongIdentifierAndPreviewUsesTheStoredDigits() throws Exception {
+        try (var book = new XSSFWorkbook()) {
+            var cell = sheet(book).createRow(1).createCell(0);
+            cell.setCellValue(1);
+            cell.getCTCell().setV("9007199254740993");
+            var style = book.createCellStyle();
+            style.setDataFormat(book.createDataFormat().getFormat("000000000000000000"));
+            cell.setCellStyle(style);
+            var result = read(book);
+            assertTrue(result.errors().isEmpty());
+            var change = result.preview().conversions().getFirst();
+            assertEquals(Values.TEXT, change.target());
+            assertEquals("9007199254740993", change.original());
+            assertEquals("009007199254740993", change.value());
+            assertEquals(change.value(), result.rows().getFirst().values().get("code"));
+        }
+    }
+
+    @Test
+    void acceptsCompatibleTextAndBooleanInputsAndRejectsMalformedNumbers() throws Exception {
+        try (var book = new XSSFWorkbook()) {
+            var sheet = sheet(book);
+            amount(sheet, 1, " A ").setCellValue(" 12.3% ");
+            amount(sheet, 2, "B").setCellValue(true);
+            amount(sheet, 3, "C").setCellValue("-1,234.50");
+            amount(sheet, 4, "D").setCellValue(" ");
+            amount(sheet, 5, "E").setCellValue("#NULL");
+            amount(sheet, 6, "F").setCellValue("1,2,34");
+            amount(sheet, 7, "G").setCellValue("1e2147483647");
+            var result = read(book);
+            assertEquals(" A ", result.rows().getFirst().values().get("code"));
+            assertEquals("1", result.rows().get(1).values().get("amount"));
+            assertEquals("-1234.50", result.rows().get(2).values().get("amount"));
+            assertNull(result.rows().get(3).values().get("amount"));
+            assertNull(result.rows().get(4).values().get("amount"));
+            assertEquals(List.of(2, 7, 8), result.errors().stream().map(ExcelRows.Issue::row).toList());
+            assertTrue(result.errors().getFirst().reason().contains("소수 자릿수"));
+            assertEquals("true", result.preview().conversions().getFirst().original());
+            assertEquals(Values.DECIMAL, result.preview().conversions().getFirst().target());
+        }
+    }
+
+    @Test
+    void convertsOnlyUnambiguousDatesFlagsAndNumbers() throws Exception {
+        try (var book = new XSSFWorkbook()) {
+            var cell = sheet(book).createRow(1).createCell(0);
+            var formatter = new DataFormatter();
+            for (String flag : List.of("Y", "yes", "참", " 1.0 ", "TRUE"))
+                assertEquals("true", new ExcelCell(cell, CellType.STRING, flag).convert(Values.BOOLEAN, formatter));
+            for (String flag : List.of("N", "No", "거짓", "00", "FALSE"))
+                assertEquals("false", new ExcelCell(cell, CellType.STRING, flag).convert(Values.BOOLEAN, formatter));
+            for (String day : List.of("20240229", "2024. 2. 29.", "2024년 2월 29일", "2024/2/29 9:05"))
+                assertEquals("2024-02-29", new ExcelCell(cell, CellType.STRING, day).convert(Values.DATE, formatter));
+            var serial = new ExcelCell(cell, CellType.NUMERIC, "45351.5");
+            assertEquals("2024-02-29T12:00", serial.convert(Values.TIMESTAMP, formatter));
+            book.getCTWorkbook().getWorkbookPr().setDate1904(true);
+            assertEquals("1904-01-02", new ExcelCell(cell, CellType.NUMERIC, "1").convert(Values.DATE, formatter));
+            assertEquals("0.125", new ExcelCell(cell, CellType.STRING, "12.5%").convert(Values.REAL, formatter));
+            assertEquals("2024-02-29T23:59:59",
+                    new ExcelCell(cell, CellType.NUMERIC, "20240229235959").convert(Values.TIMESTAMP, formatter));
+            assertThrows(Problem.class, () -> serial.convert(Values.TIMESTAMP_TZ, formatter));
+            assertThrows(Problem.class, () -> new ExcelCell(cell, CellType.STRING, "20230229").convert(Values.DATE, formatter));
+            assertThrows(Problem.class, () -> new ExcelCell(cell, CellType.STRING, "maybe").convert(Values.BOOLEAN, formatter));
+        }
+    }
+
+    @Test
+    void masksOriginalAndConvertedValuesForSensitiveNamesAndHeaders() throws Exception {
+        var target = new TableInfo("table_data", "masked_columns", 1, List.of(
+                new TableInfo.Column("token", 1, Values.TEXT, Types.VARCHAR, "varchar", 4, 0, 0,
+                        false, null, true, false, false, false, "코드"),
+                new TableInfo.Column("detail", 2, Values.TEXT, Types.VARCHAR, "varchar", 4, 0, 0,
+                        true, null, false, false, false, true, "비밀번호")), List.of());
+        try (var book = new XSSFWorkbook()) {
+            var sheet = sheet(book);
+            sheet.getRow(0).getCell(0).setCellValue("코드");
+            sheet.getRow(0).getCell(1).setCellValue("비밀번호");
+            var row = sheet.createRow(1);
+            row.createCell(0).setCellValue(12);
+            row.createCell(1).setCellValue(34);
+            var preview = read(book, target).preview();
+            assertEquals(2, preview.conversions().size());
+            for (var conversion : preview.conversions()) {
+                assertNull(conversion.original());
+                assertEquals("***", conversion.value());
+                assertEquals("***", preview.sample().getFirst().values().get(conversion.column()));
+            }
+            row.getCell(0).setCellValue(12345);
+            row.getCell(1).setCellValue(67890);
+            var errors = read(book, target).errors();
+            assertEquals(2, errors.size());
+            assertTrue(errors.stream().allMatch(issue -> issue.value() == null));
+        }
+        var csv = "코드,비밀번호\n12,34".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        assertFalse(ExcelRows.readCsv(csv, target, 100).errors().isEmpty());
     }
 
     @Test
@@ -159,6 +333,60 @@ class ExcelRowsTest {
             assertEquals("", result.rows().getFirst().values().get("code"));
             assertEquals("false", result.rows().get(1).values().get("code"));
             assertEquals(0.0, Double.parseDouble(result.rows().getFirst().values().get("amount")));
+        }
+    }
+
+    @Test
+    void reportsNullReplacementsSeparatelyFromNormalConversionsAndExplicitNulls() throws Exception {
+        var target = new TableInfo("table_data", "nullable_units", 1, List.of(
+                table.columns().getFirst(),
+                new TableInfo.Column("amount", 2, Values.INTEGER, Types.INTEGER, "integer", 0, 10, 0,
+                        true, "7", false, false, false, true, null)), List.of());
+        try (var book = new XSSFWorkbook()) {
+            var sheet = sheet(book);
+            for (int i = 1; i <= 21; i++) amount(sheet, i, "normal" + i).setCellValue("12");
+            amount(sheet, 22, "unset").setCellValue("미정");
+            amount(sheet, 23, "explicit").setCellValue("#NULL");
+            amount(sheet, 24, "again").setCellValue("미정");
+            amount(sheet, 25, "other").setCellValue("알 수 없음");
+            amount(sheet, 26, "blank").setBlank();
+            var result = read(book, target);
+            assertTrue(result.errors().isEmpty());
+            assertEquals(21, result.preview().conversionCount());
+            assertEquals(20, result.preview().conversions().size());
+            assertEquals(3, result.preview().nullConversionCount());
+            assertEquals(List.of(
+                    new ExcelRows.NullConversion(23, "amount", Values.INTEGER, "미정", 2),
+                    new ExcelRows.NullConversion(26, "amount", Values.INTEGER, "알 수 없음", 1)),
+                    result.preview().nullConversions());
+            assertTrue(result.rows().get(21).values().containsKey("amount"));
+            assertNull(result.rows().get(21).values().get("amount"));
+            assertNull(result.rows().get(22).values().get("amount"));
+            assertFalse(result.rows().getLast().values().containsKey("amount"));
+        }
+        var csv = "code,amount\nA,미정".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        assertEquals(1, ExcelRows.readCsv(csv, target, 100).errors().size());
+    }
+
+    @Test
+    void masksNullReplacementsAndKeepsInvalidCachesAndIntegerOverflowAsErrors() throws Exception {
+        var target = new TableInfo("table_data", "private_dates", 1, List.of(
+                table.columns().getFirst(),
+                new TableInfo.Column("amount", 2, Values.INTEGER, Types.INTEGER, "integer", 0, 10, 0,
+                        true, null, false, false, false, true, "비밀번호")), List.of());
+        try (var book = new XSSFWorkbook()) {
+            var sheet = sheet(book);
+            sheet.getRow(0).getCell(1).setCellValue("비밀번호");
+            amount(sheet, 1, "masked").setCellValue("알 수 없음");
+            amount(sheet, 2, "overflow").setCellValue("2147483648");
+            amount(sheet, 3, "no-cache").setCellFormula("1+1");
+            amount(sheet, 4, "bad-cache").setCellErrorValue(FormulaError.NA);
+            var preview = read(book, target).preview();
+            assertEquals(1, preview.nullConversionCount());
+            assertNull(preview.nullConversions().getFirst().original());
+            assertEquals("***", preview.sample().getFirst().values().get("amount"));
+            assertEquals(List.of(3, 4, 5), preview.errors().stream().map(ExcelRows.Issue::row).toList());
+            assertTrue(preview.errors().stream().allMatch(issue -> issue.value() == null));
         }
     }
 
