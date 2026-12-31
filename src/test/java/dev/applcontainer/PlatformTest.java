@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.*;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.*;
 import org.testcontainers.junit.jupiter.*;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -17,11 +18,13 @@ import java.nio.file.Path;
 import java.sql.*;
 import java.util.*;
 
+// JUnit closes extensions in reverse order. Stop Spring's scheduler before the database.
+@Testcontainers
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"app.query-limit=2", "app.query-timeout=1", "app.query-concurrency=1"})
 @ActiveProfiles("prototype")
-@Testcontainers
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class PlatformTest extends DatabaseContract {
     @Container
     static final PostgreSQLContainer postgres =

@@ -13,9 +13,11 @@ import java.util.function.Function;
 public class SelectParser extends Tokens {
     private static final int MAX_CONDITION_DEPTH = 32;
 
-    public record Query(String sql, List<Object> parameters) {}
+    public record Query(String sql, List<Object> parameters, List<String> labels) {}
 
-    private record Field(String owner, String name) {}
+    private record Field(String owner, String name) {
+        boolean wildcard() { return name == null; }
+    }
 
     private record Join(String kind, Source source, Field left, Field right) {}
 
@@ -30,7 +32,7 @@ public class SelectParser extends Tokens {
     private final List<Object> args = new ArrayList<>();
 
     public SelectParser(String sql, Dialect d, Function<String, TableInfo> lookup) {
-        super(sql, d.mysql());
+        super(sql, d.mysql(), true);
         this.d = d;
         this.lookup = lookup;
     }
@@ -74,19 +76,21 @@ public class SelectParser extends Tokens {
             from = new StringBuilder("j" + joins.size());
         }
         var selected = new ArrayList<String>();
+        var labels = new ArrayList<String>();
         for (var i : items) {
-            if (!projected.isEmpty() && i.aggregate() == null && i.field().name().equals("*")) {
-                if (i.field().owner() != null) resolve(i.field());
+            Field resolved = resolve(i.field());
+            appendLabels(labels, i, resolved);
+            if (!projected.isEmpty() && i.aggregate() == null && resolved.wildcard()) {
                 for (var col : projected.entrySet())
-                    if (i.field().owner() == null || col.getKey().owner().equals(i.field().owner()))
+                    if (resolved.owner() == null || col.getKey().owner().equals(resolved.owner()))
                         selected.add(col.getValue() + " AS " + d.quote(col.getKey().name()));
                 continue;
             }
-            String field = render(i.field());
+            String field = render(resolved);
             if (i.aggregate() != null) field = i.aggregate() + "(" + field + ")";
             String label = i.alias();
             if (label == null && !projected.isEmpty() && i.aggregate() == null)
-                label = i.field().name();
+                label = resolved.name();
             selected.add(field + (label == null ? "" : " AS " + d.quote(label)));
         }
         StringBuilder sql =
@@ -103,7 +107,7 @@ public class SelectParser extends Tokens {
             expect("BY");
             var fields = new ArrayList<String>();
             do {
-                fields.add(render(field()));
+                fields.add(render(resolve(field())));
             } while (take(","));
             sql.append(" GROUP BY ").append(String.join(",", fields));
         }
@@ -116,7 +120,7 @@ public class SelectParser extends Tokens {
                         f.owner() == null
                                         && items.stream().anyMatch(i -> f.name().equals(i.alias()))
                                 ? d.quote(f.name())
-                                : render(f);
+                                : render(resolve(f));
                 boolean desc = take("DESC");
                 if (!desc) take("ASC");
                 fields.add(name + (desc ? " DESC" : " ASC"));
@@ -134,13 +138,33 @@ public class SelectParser extends Tokens {
             args.add(number(999999999));
         }
         end();
-        return new Query(prefix + sql, args);
+        return new Query(prefix + sql, args, labels);
+    }
+
+    // Keep display text out of SQL. Comments may repeat or exceed the DB identifier limit.
+    private void appendLabels(List<String> labels, Item item, Field field) {
+        if (field.wildcard() && item.aggregate() == null) {
+            for (var source : sources.values()) {
+                if (field.owner() != null && !field.owner().equals(source.alias())) continue;
+                for (var column : source.table().columns()) labels.add(displayName(column));
+            }
+        } else if (item.alias() != null || field.wildcard()) {
+            labels.add(item.alias());
+        } else {
+            String name = displayName(sources.get(field.owner()).table().column(field.name()));
+            labels.add(item.aggregate() == null ? name : item.aggregate() + "(" + name + ")");
+        }
+    }
+
+    private String displayName(TableInfo.Column column) {
+        String comment = column.comment();
+        return comment == null || comment.isBlank() ? column.name() : comment.strip();
     }
 
     private Field boundField() {
         Field f = field();
-        if (f.name().equals("*")) throw error();
-        return new Field(resolve(f).alias(), f.name());
+        if (f.wildcard()) throw error();
+        return resolve(f);
     }
 
     // Each stage exposes unique column names and a non-null marker, including all-null rows.
@@ -211,8 +235,8 @@ public class SelectParser extends Tokens {
     }
 
     private String predicate() {
-        Field field = field();
-        var col = resolve(field).table().column(field.name());
+        Field field = boundField();
+        var col = sources.get(field.owner()).table().column(field.name());
         String sql = render(field);
         if (take("IS")) {
             boolean neg = take("NOT");
@@ -266,7 +290,7 @@ public class SelectParser extends Tokens {
     }
 
     private String alias(String fallback) {
-        if (take("AS")) return name();
+        if (take("AS")) return fallback == null ? columnReference() : name();
         String token = peek();
         if ((token.startsWith("\"") || token.startsWith("`") || token.matches("[A-Za-z_][A-Za-z_0-9]*"))
                 && !Set.of(
@@ -279,15 +303,15 @@ public class SelectParser extends Tokens {
     private Item item() {
         Field f;
         String agg = null;
-        if (take("*")) f = new Field(null, "*");
+        if (take("*")) f = new Field(null, null);
         else {
-            String name = name();
+            String name = columnReference();
             if (take("(")) {
                 agg = name.toUpperCase(Locale.ROOT);
                 if (!Set.of("COUNT", "MIN", "MAX", "SUM", "AVG").contains(agg)) throw error();
                 if (take("*")) {
                     if (!agg.equals("COUNT")) throw error();
-                    f = new Field(null, "*");
+                    f = new Field(null, null);
                 } else f = field();
                 expect(")");
             } else f = qualified(name);
@@ -297,35 +321,46 @@ public class SelectParser extends Tokens {
     }
 
     private Field field() {
-        return qualified(name());
+        return qualified(columnReference());
     }
 
     private Field qualified(String name) {
-        return take(".") ? new Field(name, take("*") ? "*" : name()) : new Field(null, name);
+        return take(".") ? new Field(name, take("*") ? null : columnReference()) : new Field(null, name);
     }
 
-    private Source resolve(Field f) {
+    private Field resolve(Field f) {
+        Collection<Source> candidates = sources.values();
         if (f.owner() != null) {
             var source = sources.get(f.owner());
             if (source == null) throw error();
-            if (!f.name().equals("*")) source.table().column(f.name());
-            return source;
+            candidates = List.of(source);
         }
-        var matches =
-                sources.values().stream()
-                        .filter(
-                                s ->
-                                        s.table().columns().stream()
-                                                .anyMatch(c -> c.name().equals(f.name())))
-                        .toList();
-        if (matches.size() != 1) throw Problem.invalid("컬럼 이름 또는 테이블 별칭을 확인하세요.");
-        return matches.getFirst();
+        if (f.wildcard()) return f;
+
+        // A physical name in any visible source takes precedence over all comments.
+        Field actual = null;
+        Field comment = null;
+        boolean duplicate = false;
+        for (var source : candidates) {
+            for (var column : source.table().columns()) {
+                if (column.name().equals(f.name())) {
+                    if (actual != null) throw Problem.invalid("컬럼 이름이 중복됩니다. 테이블 별칭을 지정하세요.");
+                    actual = new Field(source.alias(), column.name());
+                } else if (column.comment() != null && column.comment().strip().equals(f.name())) {
+                    if (comment != null) duplicate = true;
+                    comment = new Field(source.alias(), column.name());
+                }
+            }
+        }
+        if (actual != null) return actual;
+        if (duplicate) throw Problem.invalid("컬럼 설명(COMMENT)이 중복됩니다. 실제 컬럼명을 입력하세요.");
+        if (comment != null) return comment;
+        throw Problem.invalid("컬럼 이름이나 설명, 테이블 별칭을 확인하세요.");
     }
 
     private String render(Field f) {
-        if (f.name().equals("*") && f.owner() == null) return "*";
-        var source = resolve(f);
-        if (!projected.isEmpty()) return projected.get(new Field(source.alias(), f.name()));
-        return d.quote(source.alias()) + "." + (f.name().equals("*") ? "*" : d.quote(f.name()));
+        if (f.wildcard()) return f.owner() == null ? "*" : d.quote(f.owner()) + ".*";
+        if (!projected.isEmpty()) return projected.get(f);
+        return d.quote(f.owner()) + "." + d.quote(f.name());
     }
 }

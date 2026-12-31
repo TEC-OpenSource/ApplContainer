@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.*;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
@@ -16,11 +17,13 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
+// JUnit closes extensions in reverse order. Stop Spring's scheduler before the database.
+@Testcontainers
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"app.query-limit=12", "app.query-timeout=2", "app.query-concurrency=1"})
 @ActiveProfiles("prototype")
-@Testcontainers
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class MysqlPlatformTest extends DatabaseContract {
     static GenericContainer<?> server() {
         return new GenericContainer<>(System.getProperty("appl.test.mysql", "mysql:9.7.4.1"))

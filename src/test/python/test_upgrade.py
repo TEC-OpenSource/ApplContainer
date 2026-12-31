@@ -103,6 +103,138 @@ class UpgradeTest(unittest.TestCase):
                 upgrade['upgrade'](self.root, self.package)
                 replace.assert_not_called()
 
+    def property_upgrade(self, settings='env.properties', extra=''):
+        self.package_files(self.package, '1.3.0')
+        self.update_file(self.package, 'scripts/upgrade.py', '# patched\n')
+        self.update_file(self.package, 'env.properties.example',
+                         'GRID_INITIAL_ROWS=500\nCACHE_ENABLED=true\nCACHE_DATA_TTL=60\n' + extra)
+        self.update_file(self.package, 'db.properties.example', (ROOT / 'db.properties.example').read_text())
+        env, db = self.root / settings, self.root / 'db.properties'
+        env.write_bytes(b'# CACHE_ENABLED=false\r\nexport GRID_INITIAL_ROWS=123\r\nLOCAL_KEY=private-value')
+        db.write_text(credentials.full_properties('postgres').replace('DB_PORT=5432', 'DB_PORT=5544'))
+        return env, db
+
+    def test_upgrade_appends_missing_properties_once_after_preflight(self):
+        env, db = self.property_upgrade('.env')
+        original = env.read_bytes()
+        before = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        with patch.dict(upgrade['upgrade'].__globals__, active_was=lambda *_: self.app,
+                        healthy=lambda _: True, podman=self.fail), patch('builtins.print') as output:
+            upgrade['upgrade'](self.root, self.package, check=True)
+            self.assertIn('추가 예정', str(output.call_args_list))
+            self.assertIn('CACHE_ENABLED', str(output.call_args_list))
+            self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
+            upgrade['upgrade'](self.root, self.package)
+            merged = env.read_bytes()
+            self.assertTrue(merged.startswith(original))
+            self.assertEqual(merged.count(b'GRID_INITIAL_ROWS='), 1)
+            for line in (b'CACHE_ENABLED=true', b'CACHE_DATA_TTL=60'):
+                self.assertEqual(merged.splitlines().count(line), 1)
+            self.assertFalse((self.root / 'env.properties').exists())
+            self.assertEqual(db.read_bytes(), before[db])
+            upgrade['upgrade'](self.root, self.package)
+            self.assertEqual(env.read_bytes(), merged)
+            self.assertNotIn('private-value', str(output.call_args_list))
+
+    def test_required_property_stops_upgrade_without_printing_values(self):
+        env, _ = self.property_upgrade(extra='REQUIRED_SETTING=\n')
+        with patch.dict(upgrade['upgrade'].__globals__, active_was=lambda *_: self.app,
+                        healthy=lambda _: True, podman=self.fail), patch('builtins.print') as output:
+            content = env.read_bytes()
+            for check, suffix in ((True, b''), (False, b'\r\nREQUIRED_SETTING=\r\n')):
+                original = content + suffix
+                env.write_bytes(original)
+                with self.assertRaises(ValueError) as error:
+                    upgrade['upgrade'](self.root, self.package, check=check)
+                message = str(error.exception)
+                self.assertIn('REQUIRED_SETTING', message)
+                self.assertIn('env.properties', message)
+                self.assertIn('입력', message)
+                self.assertNotIn('private-value', message + str(output.call_args_list))
+                self.assertEqual(env.read_bytes(), original)
+                self.assertFalse((self.root / '.was-upgrade').exists())
+
+    def test_full_recovers_missing_files_from_public_settings_only(self):
+        env, db = self.property_upgrade()
+        env.unlink()
+        db.unlink()
+        self.update_file(self.package, 'env.properties.example',
+                         (ROOT / 'deploy/application/env.properties.example').read_text())
+        self.app['HostConfig'] = {'PortBindings': {'8080/tcp': [{'HostPort': '9100', 'HostIp': '127.0.0.1'}]}}
+        self.app['Config']['Env'] = ['DB_URL=jdbc:postgresql://postgres:5544/applcontainer?sslmode=prefer',
+                                     'GRID_LIMIT=20000', 'CACHE_ENABLED=false', 'DB_POOL_SIZE=12',
+                                     'APP_PASSWORD=private-value']
+        with patch.dict(upgrade['upgrade'].__globals__, active_was=lambda *_: self.app,
+                        healthy=lambda _: True, podman=self.fail), patch('builtins.print') as output:
+            upgrade['upgrade'](self.root, self.package, check=True)
+            self.assertFalse(env.exists() or db.exists())
+            upgrade['upgrade'](self.root, self.package)
+            for value in ('APP_PORT=9100', 'APP_BIND=127.0.0.1', 'GRID_LIMIT=20000', 'CACHE_ENABLED=false',
+                          'GRID_INITIAL_ROWS=500', 'CACHE_MAX_SIZE_MB=256'):
+                self.assertIn(value, env.read_text().splitlines())
+            with patch.object(credentials, 'ROOT', self.root):
+                self.assertEqual(credentials.check_full_properties('postgres'), '5544')
+            self.assertIn('DB_POOL_SIZE=12', db.read_text().splitlines())
+            self.assertNotIn('private-value', env.read_text() + db.read_text() + str(output.call_args_list))
+            for path in (env, db):
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertNotIn(path.name, upgrade['checksums'](self.root))
+            # With identical tools and images, only the missing setting should be restored.
+            env.write_text(env.read_text().replace('CACHE_DATA_TTL=60\n', ''))
+            upgrade['upgrade'](self.root, self.package)
+            self.assertEqual(env.read_text().splitlines().count('CACHE_DATA_TTL=60'), 1)
+
+    def test_application_requires_external_settings_and_preserves_vault(self):
+        env, db = self.property_upgrade()
+        (self.root / 'deployment-target').write_text('application\n')
+        (self.root / '.vault/ready').write_text('application\n')
+        vault = self.root / '.vault/application/secrets.cms'
+        vault.parent.mkdir()
+        vault.write_bytes(b'encrypted')
+        db.unlink()
+        with patch.dict(upgrade['upgrade'].__globals__, active_was=lambda *_: self.app,
+                        healthy=lambda _: True, podman=self.fail), patch('builtins.print'):
+            with self.assertRaisesRegex(ValueError, 'db.properties'):
+                upgrade['upgrade'](self.root, self.package)
+            self.assertFalse(db.exists())
+            db.write_text('DB_HOST=@vault\nDB_NAME=\nDB_SSL_ENABLED=false\n')
+            with self.assertRaisesRegex(ValueError, 'DB_NAME'):
+                upgrade['upgrade'](self.root, self.package)
+            self.assertNotIn('CACHE_DATA_TTL', env.read_text())
+            db.write_text('DB_HOST=@vault\nDB_NAME=@vault\nDB_SSL_ENABLED=false\n')
+            upgrade['upgrade'](self.root, self.package)
+            self.assertIn('DB_SSL_ENABLED=false', db.read_text().splitlines())
+            for key in credentials.RUNTIME_FIELDS:
+                self.assertIn(key + '=@vault', db.read_text().splitlines())
+            self.assertEqual(vault.read_bytes(), b'encrypted')
+
+    def test_property_changes_roll_back_on_failed_final_health_check(self):
+        _, db = self.property_upgrade()
+        db.write_text(db.read_text().replace('DB_POOL_SIZE=8\n', ''))
+        before = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        checks = iter([True, False])
+        with patch.dict(upgrade['upgrade'].__globals__, active_was=lambda *_: self.app,
+                        healthy=lambda _: next(checks), podman=self.fail), patch('builtins.print'):
+            with self.assertRaisesRegex(ValueError, '운영 파일을 복구'):
+                upgrade['upgrade'](self.root, self.package)
+        self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
+
+    def test_mysql_application_preserves_optional_database_and_vault_references(self):
+        _, db = self.property_upgrade()
+        (self.root / 'deployment-target').write_text('application\n')
+        (self.root / 'deployment-engine').write_text('mysql\n')
+        (self.root / '.vault/ready').write_text('application\n')
+        original = (self.package / 'db.properties.example').read_text().replace('DB_POOL_SIZE=8\n', '')
+        original = original.replace('DB_HOST=\n', 'DB_HOST=@vault\n').replace('users=users', 'users=TEST_USERS')
+        for key in credentials.RUNTIME_FIELDS:
+            original = original.replace(key + '=' + credentials.LOGINS.get(key, '') + '\n', key + '=@vault\n')
+        db.write_text(original)
+        with patch.dict(upgrade['upgrade'].__globals__, active_was=lambda *_: self.app,
+                        healthy=lambda _: True, podman=self.fail), patch('builtins.print'):
+            upgrade['upgrade'](self.root, self.package)
+        self.assertTrue(db.read_text().startswith(original))
+        self.assertEqual(db.read_text().splitlines().count('DB_POOL_SIZE=8'), 1)
+
     def test_directory_selection_without_prompt(self):
         (self.package / 'deployment-target').unlink()
         resolve = upgrade['directories']
@@ -473,8 +605,15 @@ class UpgradeTest(unittest.TestCase):
     def test_publish_and_file_failure_rollback(self):
         grant = upgrade['REGISTRY_GRANT']
         self.update_file(self.package, grant, (ROOT / 'src/main/resources' / grant).read_text())
+        self.update_file(self.package, 'env.properties.example',
+                         (ROOT / 'deploy/application/env.properties.example').read_text())
+        self.update_file(self.package, 'db.properties.example', (ROOT / 'db.properties.example').read_text())
+        env = self.root / 'env.properties'
+        env.write_text('APP_BIND=127.0.0.1\nAPP_PORT=9100\nCACHE_ENABLED=false\n')
+        (self.root / 'db.properties').write_text('DB_PORT=5544\n')
         compose = self.root / 'compose.yaml'
-        compose.write_text(compose.read_text() + '    - ' + credentials.IM_MOUNT + '\n')
+        compose.write_text(compose.read_text() + '    - ' + credentials.IM_MOUNT + '\n'
+                           + '      GRID_LIMIT: ${GRID_LIMIT:-3000}\n')
         with patch.dict(os.environ, IM_SETTINGS_KEY=''):
             credentials.prepare_im_key(self.root, compose.read_text())
         key = self.root / credentials.IM_KEY
@@ -525,6 +664,11 @@ class UpgradeTest(unittest.TestCase):
         self.assertEqual(upgrade['directories'](self.root, self.root, None), (self.root, incoming))
         self.assertEqual(self.record(self.root), self.new)
         self.assertEqual(key.read_bytes(), before[key])
+        for value in ('CACHE_ENABLED=false', 'CACHE_DATA_TTL=60', 'GRID_INITIAL_ROWS=500'):
+            self.assertEqual(env.read_text().splitlines().count(value), 1)
+            for command in (call for call in calls if call[0] == 'create'):
+                self.assertEqual(command.count(value), 1)
+        self.assertIn('DB_PORT=5544', (self.root / 'db.properties').read_text().splitlines())
         self.assertEqual(compose.read_text().count(credentials.IM_MOUNT), 1)
         self.assertEqual((self.root / grant).read_bytes(), upgrade['REGISTRY_GRANT_SQL'])
         self.assertIn(('rm', 'old'), calls)

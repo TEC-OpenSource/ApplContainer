@@ -10,6 +10,7 @@ import org.apache.poi.xssf.usermodel.XSSFCell;
 import org.springframework.http.HttpStatus;
 
 import java.math.BigDecimal;
+import java.text.DecimalFormat;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
@@ -41,7 +42,7 @@ record ExcelCell(XSSFCell cell, CellType type, String raw) {
                 String error = cell.getRawValue();
                 yield error == null || error.isBlank() ? "Excel 오류" : error;
             }
-            // Never round an identifier or a cached result through a double.
+            // Keep the stored digits for numeric columns and the conversion preview.
             case NUMERIC -> {
                 var n = number(cell.getRawValue());
                 if (outsideRange(n)) throw Problem.invalid("Excel 숫자 범위를 초과했습니다.");
@@ -130,16 +131,22 @@ record ExcelCell(XSSFCell cell, CellType type, String raw) {
     private String numericText(DataFormatter formatter) {
         var style = cell.getCellStyle();
         String format = style.getDataFormatString();
-        if (format == null || format.equalsIgnoreCase("General") || format.equals("@")) return raw;
         var n = new BigDecimal(raw);
-        if (format.matches("0+") && n.stripTrailingZeros().scale() <= 0) {
+        boolean integer = n.scale() <= 0;
+        if (format == null || format.isBlank() || format.equalsIgnoreCase("General") || format.equals("@")) {
+            // Keep integer identifiers intact even when General would use scientific notation.
+            return integer ? raw : formatter.formatRawCellContents(n.doubleValue(), 0, "General");
+        }
+        if (integer && format.matches("0+")) {
             String digits = n.abs().toPlainString();
             return (n.signum() < 0 ? "-" : "") + "0".repeat(Math.max(0, format.length() - digits.length())) + digits;
         }
-        if (n.precision() > 15) return raw;
-        String shown = formatter.formatRawCellContents(n.doubleValue(), style.getDataFormat(), format,
+        if (integer && n.precision() > 15) {
+            return formatter.createFormat(cell) instanceof DecimalFormat decimal ? decimal.format(n) : raw;
+        }
+        // Use the stored numeric result for formulas without evaluating the workbook.
+        return formatter.formatRawCellContents(n.doubleValue(), style.getDataFormat(), format,
                 cell.getSheet().getWorkbook().isDate1904());
-        return shown.isBlank() ? raw : shown;
     }
 
     private String temporal(String text, Values target) {

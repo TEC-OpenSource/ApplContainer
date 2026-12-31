@@ -1,3 +1,5 @@
+import {ColumnLabel, ValueFilter} from './value-filter.js';
+
 const vendor = new URL('../vendor/', import.meta.url);
 let gridLibrary;
 let editorLibrary;
@@ -35,11 +37,14 @@ export async function createGrid(element, options = {}) {
         }),
         enableCellTextSelection: true,
         ensureDomOrder: true,
+        popupParent: document.body,
         ...options,
         localeText: {...AG_GRID_LOCALE_KO_KR, ...options.localeText},
         defaultColDef: {
-            sortable: true,
-            filter: true,
+            // Sorting is an explicit action in the filter menu, never a header click or tap.
+            sortable: false,
+            headerComponentParams: {innerHeaderComponent: ColumnLabel},
+            filter: ValueFilter,
             resizable: true,
             ...options.defaultColDef
         },

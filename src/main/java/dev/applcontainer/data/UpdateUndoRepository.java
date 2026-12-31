@@ -53,6 +53,28 @@ public class UpdateUndoRepository {
                 .params(actor, id).update();
     }
 
+    void clear(long actor, long id) {
+        crud.statement("DELETE FROM {logs}.update_undo WHERE actor_id=? AND table_id=?")
+                .params(actor, id).update();
+    }
+
+    // An absent row has no database stamp. Reserve a non-hex prefix in the existing 64-character field.
+    private String deletedStamp(TableInfo table, String key) {
+        return "!" + Records.digest(json.writeValueAsBytes(List.of(table.relation(),
+                Records.keyPrefix(table.primary().getFirst()), key))).substring(1);
+    }
+
+    // Reusing a key invalidates the old deletion for every actor, even if the new row is later removed.
+    void invalidateDeleted(long id, TableInfo table, List<Map<String, String>> rows) {
+        String pk = table.primary().getFirst().name();
+        for (int start = 0; start < rows.size(); start += 256) {
+            var stamps = rows.subList(start, Math.min(start + 256, rows.size())).stream()
+                    .map(row -> deletedStamp(table, row.get(pk))).toList();
+            crud.statement("DELETE FROM {logs}.update_undo WHERE table_id=:id AND row_stamp IN (:stamps)")
+                    .param("id", id).param("stamps", stamps).update();
+        }
+    }
+
     // Bind each bulk proof to its position and total size. A subset cannot be redeemed.
     private String proof(Records.Undo undo, int slot, int size) {
         if (size == 0) return fingerprint(undo);
@@ -66,6 +88,14 @@ public class UpdateUndoRepository {
 
     void remember(Connection c, TableInfo table, long actor, long id, Records.Undo undo, int slot, int bulkSize)
             throws SQLException {
+        save(actor, id, undo, slot, bulkSize, stamp(c, table, undo.change().key()));
+    }
+
+    void rememberDeleted(TableInfo table, long actor, long id, Records.Undo undo, int slot, int count) {
+        save(actor, id, undo, slot, count, deletedStamp(table, undo.change().key()));
+    }
+
+    private void save(long actor, long id, Records.Undo undo, int slot, int bulkSize, String stamp) {
         String onConflict = dialect.mysql() ? " ON DUPLICATE KEY UPDATE "
                 : " ON CONFLICT (actor_id,table_id,row_slot) DO UPDATE SET ";
         crud.statement("INSERT INTO {logs}.update_undo(actor_id,table_id,operation_id,fingerprint,row_stamp,row_slot)"
@@ -73,7 +103,7 @@ public class UpdateUndoRepository {
                         + "operation_id=:op,fingerprint=:proof,row_stamp=:stamp")
                 .param("actor", actor).param("table", id).param("op", crud.names().uuid(undo.operationId()))
                 .param("slot", slot).param("proof", proof(undo, slot, bulkSize))
-                .param("stamp", stamp(c, table, undo.change().key())).update();
+                .param("stamp", stamp).update();
     }
 
     void consume(Connection c, TableInfo table, long actor, long id, Records.Undo undo) throws SQLException {
@@ -82,11 +112,18 @@ public class UpdateUndoRepository {
 
     void consume(Connection c, TableInfo table, long actor, long id, Records.Undo undo, int slot, int bulkSize)
             throws SQLException {
+        consume(actor, id, undo, slot, bulkSize, stamp(c, table, undo.change().key()));
+    }
+
+    void consumeDeleted(TableInfo table, long actor, long id, Records.Undo undo, int slot, int count) {
+        consume(actor, id, undo, slot, count, deletedStamp(table, undo.change().key()));
+    }
+
+    private void consume(long actor, long id, Records.Undo undo, int slot, int bulkSize, String stamp) {
         int found = crud.statement("DELETE FROM {logs}.update_undo WHERE actor_id=? AND table_id=?"
                         + " AND row_slot=? AND operation_id=? AND fingerprint=? AND row_stamp=?")
                 .params(actor, id, slot, crud.names().uuid(undo.operationId()),
-                        proof(undo, slot, bulkSize),
-                        stamp(c, table, undo.change().key())).update();
-        if (found != 1) throw Problem.conflict();
+                        proof(undo, slot, bulkSize), stamp).update();
+        if (found != 1) throw new Problem.StaleUndo();
     }
 }

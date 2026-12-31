@@ -9,11 +9,15 @@ import java.util.regex.*;
 
 /** Shared lexer for queries, row changes and schema changes. */
 public class Tokens {
-    private static final Pattern TOKEN =
-            Pattern.compile(
-                    "\"(?:\"\"|[^\"])*+\"|'(?:''|[^'])*+'|[A-Za-z_][A-Za-z_0-9]*|[0-9]+(?:\\.[0-9]+)?|<>|!=|<=|>=|[(),.;*=<>+-]");
-
-    private static final Pattern MYSQL_TOKEN = Pattern.compile("`(?:``|[^`])*+`|" + TOKEN.pattern());
+    private static final String WORD = "[A-Za-z_][A-Za-z_0-9]*";
+    private static final String QUERY_WORD = "[A-Za-z_\\p{IsHangul}][A-Za-z_0-9\\p{IsHangul}]*";
+    private static final String TOKENS =
+            "\"(?:\"\"|[^\"])*+\"|'(?:''|[^'])*+'|%s|[0-9]+(?:\\.[0-9]+)?|<>|!=|<=|>=|[(),.;*=<>+-]";
+    private static final String MYSQL_TOKENS = "`(?:``|[^`])*+`|" + TOKENS;
+    private static final Pattern TOKEN = Pattern.compile(TOKENS.formatted(WORD));
+    private static final Pattern MYSQL_TOKEN = Pattern.compile(MYSQL_TOKENS.formatted(WORD));
+    private static final Pattern QUERY_TOKEN = Pattern.compile(TOKENS.formatted(QUERY_WORD));
+    private static final Pattern MYSQL_QUERY_TOKEN = Pattern.compile(MYSQL_TOKENS.formatted(QUERY_WORD));
 
     private record Token(String text, int offset) {}
 
@@ -27,6 +31,10 @@ public class Tokens {
     }
 
     protected Tokens(String input, boolean mysql) {
+        this(input, mysql, false);
+    }
+
+    protected Tokens(String input, boolean mysql, boolean select) {
         this.mysql = mysql;
         if (input == null || input.isBlank()) throw Problem.invalid("SQL을 입력하세요.");
         if (input.length() > 32000) throw Problem.invalid("SQL은 32,000자 이내로 입력하세요.");
@@ -34,7 +42,8 @@ public class Tokens {
         int nul = input.indexOf(0);
         if (nul >= 0) throw SqlLayout.errorAt(input, nul, "지원하지 않는 문자입니다.");
         var layout = mysql ? SqlLayout.MYSQL : SqlLayout.POSTGRES;
-        var matcher = (mysql ? MYSQL_TOKEN : TOKEN).matcher(input);
+        var pattern = select ? (mysql ? MYSQL_QUERY_TOKEN : QUERY_TOKEN) : (mysql ? MYSQL_TOKEN : TOKEN);
+        var matcher = pattern.matcher(input);
         int offset = layout.skip(input, 0);
         while (offset < input.length()) {
             matcher.region(offset, input.length());
@@ -83,14 +92,23 @@ public class Tokens {
     }
 
     public String name() {
+        return name(false);
+    }
+
+    protected String columnReference() {
+        return name(true);
+    }
+
+    private String name(boolean columnReference) {
         String value = next();
         if (value.startsWith("\""))
             value = value.substring(1, value.length() - 1).replace("\"\"", "\"");
         else if (mysql && value.startsWith("`"))
             value = value.substring(1, value.length() - 1).replace("``", "`");
-        else if (!value.matches("[A-Za-z_][A-Za-z_0-9]*")) throw error();
+        else if (!value.matches(columnReference ? QUERY_WORD : WORD)) throw error();
         else if (!mysql) value = value.toLowerCase(ROOT);
-        if (value.isEmpty() || (mysql ? value.length() > 64
+        // A column comment can exceed the identifier limit. Only its resolved name reaches SQL.
+        if (value.isEmpty() || !columnReference && (mysql ? value.length() > 64
                 : value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 63))
             throw error();
         return value;

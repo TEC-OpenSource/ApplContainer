@@ -46,7 +46,20 @@ IM_KEY = 'im-secrets/IM_SETTINGS_KEY'
 IM_TARGET = '/run/secrets/IM_SETTINGS_KEY'
 IM_MOUNT = f'./{IM_KEY}:{IM_TARGET}:ro,z'
 IM_FINGERPRINT = '.vault/im-key.sha256'
-EXCEL_LIMIT_ENTRY = 'EXCEL_UNCOMPRESSED_LIMIT: ${EXCEL_UNCOMPRESSED_LIMIT:-16MB}'
+WAS_ADDITIONS = {
+    'EXCEL_UNCOMPRESSED_LIMIT': '16MB',
+    'GRID_INITIAL_ROWS': '500', 'CACHE_ENABLED': 'true',
+    'CACHE_METADATA_TTL': '600', 'CACHE_DATA_TTL': '60', 'CACHE_MAX_SIZE_MB': '256',
+}
+WAS_DEFAULTS = {
+    'APP_BIND': '0.0.0.0', 'APP_PORT': '8080', 'ADMIN_USERNAME': 'admin',
+    'GRID_LIMIT': '3000', 'QUERY_LIMIT': '10000', 'QUERY_TIMEOUT': '10',
+    'QUERY_CONCURRENCY': '3', 'EXCEL_FILE_LIMIT': '4MB',
+    'EXCEL_REQUEST_LIMIT': '5MB', 'EXCEL_ROW_LIMIT': '10000',
+    **WAS_ADDITIONS,
+}
+WAS_ENTRIES = {key: key + ': ${' + key + ':-' + default + '}' for key, default in WAS_ADDITIONS.items()}
+EXCEL_LIMIT_ENTRY = WAS_ENTRIES['EXCEL_UNCOMPRESSED_LIMIT']
 
 
 def run(args, data=None):
@@ -154,10 +167,17 @@ def with_im_mount(compose):
 def with_was_settings(compose):
     # Older upgrade scripts retain the installed compose.yaml. Extend the packaged WAS environment once.
     compose = with_im_mount(compose)
-    if re.search(r'(?m)^[ \t]*(?:-[ \t]*)?EXCEL_UNCOMPRESSED_LIMIT[ \t]*[:=]', compose):
-        return compose
-    anchor = r'(?m)^([ \t]+)EXCEL_ROW_LIMIT:[ \t]*\$\{EXCEL_ROW_LIMIT:-10000\}[ \t]*$'
-    return re.sub(anchor, lambda m: m[0] + '\n' + m[1] + EXCEL_LIMIT_ENTRY, compose, count=1)
+    present = set(re.findall(r'(?m)^[ \t]*(?:-[ \t]*)?([A-Z_]+)[ \t]*[:=]', compose))
+    if 'EXCEL_UNCOMPRESSED_LIMIT' not in present:
+        anchor = r'(?m)^([ \t]+)EXCEL_ROW_LIMIT:[ \t]*\$\{EXCEL_ROW_LIMIT:-10000\}[ \t]*$'
+        compose = re.sub(anchor, lambda m: m[0] + '\n' + m[1] + EXCEL_LIMIT_ENTRY, compose, count=1)
+    missing = [entry for key, entry in WAS_ENTRIES.items()
+               if key != 'EXCEL_UNCOMPRESSED_LIMIT' and key not in present]
+    if missing:
+        anchor = r'(?m)^([ \t]+)GRID_LIMIT:[ \t]*\$\{GRID_LIMIT:-3000\}[ \t]*$'
+        compose = re.sub(anchor, lambda m: m[0] + ''.join('\n' + m[1] + entry for entry in missing),
+                         compose, count=1)
+    return compose
 
 
 def prepare_im_key(root, compose, check=False):
@@ -402,9 +422,9 @@ def schema_mapping(engine, supplied):
     return mapping
 
 
-def full_properties(engine):
+def full_properties(engine, root=None):
     postgres = engine == 'postgres'
-    template = (ROOT / 'db.properties.example').read_text(encoding='utf8')
+    template = ((root or ROOT) / 'db.properties.example').read_text(encoding='utf8')
     _, marker, tables = template.partition('DB_SCHEMA=\n')
     if not marker:
         raise ValueError('Check DB_SCHEMA in db.properties.example')

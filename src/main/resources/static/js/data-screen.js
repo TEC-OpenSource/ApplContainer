@@ -1,14 +1,15 @@
-import {action, admin, byId, comma, fillSelector, page, request, showEmpty, showError, showMessage, showNote, tablePath} from './common.js';
+import {action, admin, byId, comma, fillSelector, page, request, showEmpty, showError, showMessage, showNote, tablePath, withProgress} from './common.js';
 import {columnOptions, fieldControl, renderColumnList} from './fields.js';
 import {bindDownloads} from './downloads.js';
+import {bindEditorToggle} from './editor-layout.js';
 import {createGrid, createSqlEditor, readSql, sqlTableName} from './widgets.js';
 
 let grid, details, currentId, selected, revision = 0, pageInfo, editRow;
 const isCrud = page === 'crud';
 const formControls = new Map();
-const recentUpdates = new Map();
+const recentChanges = new Map();
 
-let sqlMode = false, sqlEditor, pendingSql, bulkPage = 0;
+let sqlMode = false, sqlEditor, pendingSql, setCollapsed, bulkPage = 0;
 
 function displayInputMode() {
     const canWrite = pageInfo?.canInsert || pageInfo?.canEditRows;
@@ -28,11 +29,25 @@ function displayInputMode() {
         const placeholder = 'UPDATE ' + sqlTableName(details.metadata.name) + ' SET 컬럼 = 값 WHERE 컬럼 = 값;';
         sqlEditor.then(editor => editor.updateOptions({placeholder}), showError);
     }
-    const receipt = recentUpdates.get(String(currentId));
+    const {receipt, deletion, bulk} = recentChanges.get(String(currentId)) ?? {};
     const undo = byId('undo-update');
-    undo.hidden = !(canWrite && receipt && (receipt.version ?? receipt.change.version) === details?.version);
-    undo.textContent = receipt?.rows ? '일괄 수정 되돌리기 (' + comma(receipt.rows.length) + '행)' : '최근 수정 되돌리기';
+    // Deleting the last editable row can leave an empty grid. The server rechecks restore access.
+    undo.hidden = !receipt || !details || Boolean(details.readOnlyReason) || (!canWrite && !deletion)
+        || (receipt.version ?? receipt.change.version) !== details.version;
+    const label = deletion ? '삭제' : '수정';
+    undo.textContent = bulk ? '일괄 ' + label + ' 되돌리기 (' + comma(receipt.rows.length) + '행)' : '최근 ' + label + ' 되돌리기';
+    undo.disabled = byId('crud-sql-preview').disabled = loadingRows();
+    if (admin) {
+        byId('insert').disabled = !pageInfo?.canInsert || loadingRows();
+        updateUpload();
+    }
     chooseRow(selected);
+}
+
+function deleteNote(table) {
+    if (!admin && table.editMode === 'ROW') return '삭제하면 해당 행의 지정 권한도 사라져 직접 되돌릴 수 없습니다.';
+    return '이 화면에서 마지막 수정 또는 삭제만 한 번 되돌릴 수 있습니다. 같은 기본 키가 다시 사용되거나 권한이 없으면 전체 복원이 취소됩니다.'
+        + (admin ? ' 삭제로 해제된 행별 권한은 복원되지 않습니다.' : '');
 }
 
 async function previewSql() {
@@ -43,13 +58,21 @@ async function previewSql() {
     if (version !== revision || !sqlMode || sql !== editor.getValue()) return;
     const {operation, before, change, bulk} = preview;
     const apply = byId('crud-sql-apply');
+    const deletion = operation === 'DELETE' || operation === 'BULK_DELETE';
     pendingSql = {id: table.id, version: table.version, operation, change, sql, bulk};
+    byId('crud-sql-title').textContent = deletion ? '삭제 대상 확인' : '변경 내용 확인';
+    apply.classList.toggle('danger', deletion);
+    apply.classList.toggle('primary', !deletion);
     byId('bulk-preview').hidden = !bulk?.count;
-    apply.disabled = bulk?.count === 0;
+    apply.disabled = Boolean(bulk && (!bulk.count || !bulk.confirmation));
+    const note = deletion ? deleteNote(table)
+        : bulk ? '적용한 행은 한 번에 되돌릴 수 있습니다. 한 행이라도 변경되면 전체 되돌리기가 취소됩니다.' : '';
+    showNote('crud-sql-note', apply.disabled ? '' : note);
     if (bulk) {
         bulkPage = 0;
+        byId('bulk-table').setAttribute('aria-label', deletion ? '일괄 삭제 대상' : '일괄 수정 전후 값');
         byId('crud-sql-details').textContent = table.metadata.name + ' · 조건에 맞는 행 ' + comma(bulk.count) + '건\n' + sql;
-        apply.textContent = comma(bulk.count) + '행 수정';
+        apply.textContent = comma(bulk.count) + (deletion ? '행 삭제' : '행 수정');
         if (bulk.count) renderBulkPage();
     } else {
         const lines = [table.metadata.name + ' · ' + operation + ' · 1행'];
@@ -59,12 +82,16 @@ async function previewSql() {
         apply.textContent = {INSERT: '행 등록', UPDATE: '행 수정', DELETE: '행 삭제'}[operation];
     }
     byId('crud-sql-dialog').showModal();
+    byId('crud-sql-details').parentElement.scrollTop = 0;
+    if (bulk?.count) byId('bulk-table').parentElement.scrollTo(0, 0);
 }
 
 function renderBulkPage() {
     const {keyColumn, rows, values, count} = pendingSql.bulk;
-    const names = Object.keys(values);
-    const headings = [keyColumn + ' (PK)', ...names.flatMap(name => [name + ' · 변경 전', name + ' · 변경 후'])];
+    const deletion = pendingSql.operation === 'BULK_DELETE';
+    const names = deletion ? Object.keys(rows[0]).filter(name => name !== keyColumn) : Object.keys(values);
+    const headings = [keyColumn + ' (PK)', ...(deletion ? names
+        : names.flatMap(name => [name + ' · 변경 전', name + ' · 변경 후']))];
     byId('bulk-columns').replaceChildren(...headings.map(name => {
         const th = document.createElement('th');
         th.textContent = name;
@@ -73,56 +100,91 @@ function renderBulkPage() {
     const size = 50, start = bulkPage * size, end = Math.min(start + size, count);
     byId('bulk-rows').replaceChildren(...rows.slice(start, end).map(row => {
         const tr = document.createElement('tr');
-        for (const value of [row[keyColumn], ...names.flatMap(name => [row[name], values[name]])]) {
+        const cells = deletion ? names.map(name => row[name]) : names.flatMap(name => [row[name], values[name]]);
+        for (const value of [row[keyColumn], ...cells]) {
             tr.insertCell().textContent = value === null ? 'NULL' : value === '' ? '""' : value;
         }
         return tr;
     }));
     byId('bulk-prev').disabled = start === 0;
     byId('bulk-next').disabled = end === count;
+    byId('bulk-table').parentElement.scrollTop = 0;
     byId('bulk-range').textContent = comma(start + 1) + '–' + comma(end) + ' / ' + comma(count) + '행';
 }
 
 async function applySql() {
     const {id, version, operation, change, sql, bulk} = pendingSql;
+    const view = revision;
     byId('crud-sql-dialog').close();
-    let count = 1;
+    let saved;
+    let message = operation + ' · 1행을 반영했습니다.';
     if (bulk) {
         const result = await request(tablePath(id) + '/rows/sql/apply', 'POST', {version, sql, confirmation: bulk.confirmation});
-        count = result.count;
-        recentUpdates.set(String(id), result.undo);
+        if (operation === 'BULK_DELETE') message = rememberDelete(id, result, true);
+        else {
+            recentChanges.set(String(id), {receipt: result.undo, bulk: true});
+            message = '일괄 수정 · ' + comma(result.count) + '행을 반영했습니다.';
+        }
     } else if (operation === 'UPDATE') {
-        await updateRow(id, change);
+        saved = await updateRow(id, change);
+    } else if (operation === 'DELETE') {
+        message = await deleteRow(id, change);
     } else {
-        await request(tablePath(id) + '/rows', operation === 'INSERT' ? 'POST' : 'DELETE', change);
+        saved = await request(tablePath(id) + '/rows', 'POST', change);
     }
-    if (String(currentId) === String(id)) {
-        await selectTable(currentId, (bulk ? '일괄 수정' : operation) + ' · ' + comma(count) + '행을 반영했습니다.');
-    }
+    if (view === revision && sqlMode && details?.id === id && (await sqlEditor).getValue() === sql)
+        setCollapsed(true, byId('grid'));
+    await reflectChange(id, view, message, operation, change, saved);
 }
 
 async function updateRow(id, change) {
-    const saved = await request(tablePath(id) + '/rows?undoable=true', 'PATCH', change);
-    if (saved.undo) recentUpdates.set(String(id), saved.undo);
+    const {undo, ...saved} = await request(tablePath(id) + '/rows?undoable=true', 'PATCH', change);
+    if (undo) recentChanges.set(String(id), {receipt: undo});
+    return saved;
 }
 
-async function undoUpdate() {
-    const id = String(currentId), receipt = recentUpdates.get(id);
-    if (!receipt || !details) return;
-    const target = receipt.rows ? '일괄 수정한 ' + comma(receipt.rows.length) + '행 전체' : '기본 키 ' + receipt.change.key;
-    if (!window.confirm(details.metadata.name + ' · ' + target + '\n수정 전 값으로 되돌릴까요?')) return;
+async function deleteRow(id, change) {
+    const result = await request(tablePath(id) + '/rows?undoable=true', 'DELETE', change);
+    return rememberDelete(id, result, false);
+}
+
+function rememberDelete(id, {count, undo}, bulk) {
+    const message = comma(count) + '행을 삭제했습니다.';
+    if (!undo) {
+        recentChanges.delete(String(id));
+        return message + ' 해당 행의 지정 권한도 사라져 직접 되돌릴 수 없습니다.';
+    }
+    recentChanges.set(String(id), {receipt: undo, deletion: true, bulk});
+    return message;
+}
+
+async function undoChange() {
+    const id = String(currentId), saved = recentChanges.get(id);
+    if (!saved || !details) return;
+    const view = revision;
+    const {receipt, deletion, bulk} = saved;
+    const target = bulk ? comma(receipt.rows.length) + '행 전체'
+        : '기본 키 ' + (deletion ? receipt.rows[0].change.key : receipt.change.key);
+    const question = deletion ? '삭제한 데이터를 복원할까요?' : '수정 전 값으로 되돌릴까요?';
+    if (!window.confirm(details.metadata.name + ' · ' + target + '\n' + question)) return;
+    const path = deletion ? '/rows/delete/undo' : bulk ? '/rows/sql/undo' : '/rows/undo';
+    let result;
     try {
-        await request(tablePath(id) + (receipt.rows ? '/rows/sql/undo' : '/rows/undo'), 'POST', receipt);
+        result = await request(tablePath(id) + path, 'POST', receipt);
     } catch (error) {
         if (error.status === 403 || error.code === 'UNDO_STALE') {
-            if (recentUpdates.get(id) === receipt) recentUpdates.delete(id);
+            if (recentChanges.get(id) === saved) recentChanges.delete(id);
             if (String(currentId) === id) displayInputMode();
         }
         throw error;
     }
-    if (recentUpdates.get(id) === receipt) recentUpdates.delete(id);
+    if (recentChanges.get(id) === saved) recentChanges.delete(id);
     if (String(currentId) === id) {
-        await selectTable(id, receipt.rows ? comma(receipt.rows.length) + '행 전체를 되돌렸습니다.' : '수정 전 값으로 되돌렸습니다.');
+        const message = deletion ? '삭제한 ' + comma(result.count) + '행을 복원했습니다.'
+            : bulk ? comma(result.count) + '행 전체를 되돌렸습니다.' : '수정 전 값으로 되돌렸습니다.';
+        if (bulk) await selectTable(id, message);
+        else if (deletion) await reflectChange(id, view, message, 'INSERT', receipt.rows[0].change, result.row);
+        else await reflectChange(id, view, message, 'UPDATE', receipt.change, result);
     }
 }
 
@@ -130,7 +192,7 @@ function updateUpload() {
     const file = byId('xlsx').files[0], name = byId('xlsx-name');
     name.textContent = file?.name || '선택한 파일 없음';
     name.title = file?.name || '';
-    byId('choose-xlsx').disabled = !details || Boolean(details.readOnlyReason);
+    byId('choose-xlsx').disabled = !details || Boolean(details.readOnlyReason) || loadingRows();
     byId('excel-import').disabled = byId('choose-xlsx').disabled || !file;
 }
 
@@ -267,27 +329,37 @@ function chooseRow(row) {
     selected = row;
     if (!isCrud) return;
     const editable = Boolean(pageInfo?.canEditRows && row?.editable && !sqlMode);
-    byId('delete').hidden = byId('delete').disabled = !editable;
+    byId('delete').hidden = !editable;
+    byId('delete').disabled = !editable || loadingRows();
     const hasField = editable && hasEditableColumn();
-    byId('edit').hidden = byId('edit').disabled = !hasField;
+    byId('edit').hidden = !hasField;
+    byId('edit').disabled = !hasField || loadingRows();
     let hint = '';
     if (details && !details.readOnlyReason) {
-        if (!pageInfo.canInsert && !pageInfo.canEditRows) hint = '이 테이블은 조회만 가능합니다.';
+        if (!pageInfo.canInsert && !pageInfo.canEditRows) hint = byId('undo-update').hidden
+            ? '이 테이블은 조회만 가능합니다.' : '삭제한 행을 복원할 때 현재 권한을 다시 확인합니다.';
         else if (!sqlMode && row && !row.editable) hint = '선택한 행은 조회만 가능합니다.';
         else if (!sqlMode && !row && pageInfo.canEditRows) hint = '수정하거나 삭제할 행을 선택하세요.';
     }
-    showNote('data-hint', hint);
+    showNote('data-hint', loadingRows() ? '조회가 끝나면 데이터 변경과 다운로드를 할 수 있습니다.' : hint);
+}
+
+function loadingRows() {
+    return Boolean(pageInfo?.limited && pageInfo.rows.length < pageInfo.limit);
 }
 
 function updateCount() {
-    if (!pageInfo || !grid) return;
+    if (!pageInfo || !grid || byId('data-panel').inert) return;
     const count = grid.getDisplayedRowCount();
+    const loading = loadingRows();
+    byId('csv').disabled = byId('excel-download').disabled = loading;
+    byId('grid').setAttribute('aria-busy', String(loading));
     byId('row-count').textContent = (count === pageInfo.rows.length ? comma(count) : comma(count) + ' / ' + comma(pageInfo.rows.length))
         + '행' + (pageInfo.rows.length >= pageInfo.limit ? ' · 조회 한도 ' + comma(pageInfo.limit) + '행' : '')
-        + (pageInfo.limited ? ' · 추가 행 있음' : '');
+        + (loading ? ' · 추가 데이터 조회 중' : pageInfo.limited ? ' · 추가 행 있음' : '');
 }
 
-function configureGrid() {
+function gridColumns() {
     const columns = details.metadata.columns.map((column, i) => {
         const options = columnOptions(column, i, p => p.data?.values[column.name]);
         const comment = column.comment?.trim();
@@ -299,9 +371,7 @@ function configureGrid() {
         columns.unshift({colId: 'row-permission', headerName: '내 권한',
             valueGetter: p => p.data?.editable ? allowed : '조회', width: 100, editable: false});
     }
-    grid.setGridOption('columnDefs', columns);
-    grid.setGridOption('rowData', pageInfo.rows);
-    updateCount();
+    return columns;
 }
 
 function restoreRow(key) {
@@ -315,63 +385,167 @@ function restoreRow(key) {
         grid.ensureIndexVisible(match.rowIndex);
         return '';
     }
+    grid.deselectAll();
     if (pageInfo.rows.some(row => row.key === key))
         return '선택한 행이 검색 또는 필터 조건에 맞지 않아 결과에서 제외됐습니다.';
     return pageInfo.limited ? '선택한 행이 삭제됐거나 조회 범위를 벗어났습니다.' : '선택한 행이 삭제됐습니다.';
 }
 
-async function selectTable(id, message = '') {
+async function reflectChange(id, view, message, operation, change, saved) {
+    if (String(id) !== String(currentId)) return;
+    const reload = () => selectTable(currentId, message);
+    if (!change || view !== revision || !pageInfo || loadingRows() || details.version !== change.version) return reload();
+    const key = selected?.key, rows = pageInfo.rows;
+    const index = rows.findIndex(row => row.key === (operation === 'INSERT' ? saved.key : change.key));
+    // A limited result may need a replacement row or a new boundary after an insert/delete.
+    if (operation === 'INSERT') {
+        if (index >= 0 || pageInfo.limited || rows.length >= pageInfo.limit) return reload();
+        rows.push(saved);
+        grid.applyTransaction({add: [saved]});
+    } else {
+        if (index < 0 || rows[index].revision !== change.revision) return reload();
+        if (operation === 'DELETE') {
+            if (pageInfo.limited) return reload();
+            grid.applyTransaction({remove: rows.splice(index, 1)});
+        } else {
+            if (saved.key !== change.key) return reload();
+            // Use the existing object identity. Read-only tables need not have a unique row key.
+            Object.assign(rows[index], saved);
+            grid.applyTransaction({update: [rows[index]]});
+        }
+    }
+    const editable = pageInfo.limited ? pageInfo.canEditRows : rows.some(row => row.editable);
+    if (editable !== pageInfo.canEditRows) {
+        pageInfo.canEditRows = editable;
+        if (!admin) grid.setGridOption('columnDefs', gridColumns());
+    }
+    updateCount();
+    const note = restoreRow(key);
+    chooseRow(grid.getSelectedRows()[0]);
+    displayInputMode();
+    showMessage([message, note].filter(Boolean).join(' '));
+}
+
+function waitForGrid(waiting, placeholder = false) {
+    byId('data-panel').inert = waiting;
+    if (isCrud) {
+        byId('crud-modes').inert = waiting;
+        byId('crud-sql-panel').inert = waiting;
+    }
+    const element = byId('grid');
+    element.toggleAttribute('data-waiting', placeholder);
+    element.setAttribute('aria-busy', String(waiting || loadingRows()));
+    if (placeholder) byId('row-count').textContent = '불러오는 중…';
+}
+
+function clearGrid() {
+    details = pageInfo = null;
+    waitForGrid(false);
+    byId('csv').disabled = byId('excel-download').disabled = true;
+    grid.hidePopupMenu();
+    grid.setGridOption('rowData', []);
+    chooseRow(null);
+    if (isCrud) displayInputMode();
+    byId('data-panel').hidden = true;
+    byId('table-summary').textContent = '';
+}
+
+async function selectTable(id, message = '', fresh = false, retry = true) {
     const version = ++revision;
-    const keep = isCrud && id && String(id) === String(currentId);
-    const key = keep ? selected?.key : null;
-    if (!keep) {
+    const sameTable = id && String(id) === String(currentId) && pageInfo != null;
+    const key = isCrud && sameTable ? selected?.key : null;
+    if (!sameTable) {
         if (isCrud && admin) {
             byId('xlsx').value = '';
             byId('upload-toggle').setAttribute('aria-expanded', 'false');
         }
         byId('search').value = '';
         grid.setGridOption('quickFilterText', '');
-        if (isCrud) grid.setGridOption('columnDefs', []);
+        grid.setFilterModel(null);
+        if (isCrud) {
+            setCollapsed(false);
+            grid.setGridOption('columnDefs', []);
+        }
     }
     currentId = id;
-    details = pageInfo = null;
-    if (isCrud) displayInputMode();
-    chooseRow(null);
-    byId('data-panel').hidden = true;
-    byId('table-summary').textContent = '';
+    if (!sameTable) clearGrid();
+    else grid.hidePopupMenu();
     if (!id) {
         showEmpty('조회할 테이블이 없습니다.', admin ? '테이블 관리에서 업무 테이블을 생성하거나 기존 테이블을 등록하세요.' : '관리자에게 테이블 조회 권한을 요청하세요.');
         return;
     }
     byId('empty').hidden = true;
-    const [info, rows] = await Promise.all([request(tablePath(id)), request(tablePath(id) + '/rows')]);
-    if (version !== revision) return;
-    if (info.version !== rows.version) throw new Error('테이블 구조가 변경됐습니다. 새로고침하세요.');
-    if (isCrud && !info.readOnlyReason && rows.canInsert !== admin) {
-        window.location.reload();
-        return;
-    }
-    details = info;
-    pageInfo = rows;
-    const {name, schema, columns} = info.metadata;
-    byId('table-summary').textContent = schema + '.' + name + ' · ' + columns.length + '개 컬럼';
+    waitForGrid(true, !sameTable);
     byId('data-panel').hidden = false;
-    if (isCrud && admin) {
-        byId('insert').disabled = Boolean(info.readOnlyReason);
-        updateUpload();
+    const path = tablePath(id) + '/grid';
+    try {
+        const {details: info, page: first, snapshot} = await request(path + (fresh ? '?refresh=true' : ''));
+        if (version !== revision) return;
+        if (info.version !== first.version) throw new Error('테이블 구조가 변경됐습니다. 새로고침하세요.');
+        if (isCrud && !info.readOnlyReason && first.canInsert !== admin) {
+            window.location.reload();
+            return;
+        }
+        details = info;
+        pageInfo = first;
+        const {name, schema, columns} = info.metadata;
+        byId('table-summary').textContent = schema + '.' + name + ' · ' + columns.length + '개 컬럼';
+        if (sameTable) chooseRow(null);
+        grid.updateGridOptions({columnDefs: gridColumns(), rowData: first.rows});
+        waitForGrid(false);
+        if (isCrud && !sameTable && first.rows.length) grid.ensureIndexVisible(0, 'top');
+        updateCount();
+        if (isCrud) displayInputMode();
+        showMessage([message, info.readOnlyReason].filter(Boolean).join(' '));
+
+        const keys = loadingRows() && !info.readOnlyReason ? new Set(first.rows.map(row => row.key)) : null;
+        while (loadingRows()) {
+            const offset = pageInfo.rows.length;
+            const next = await request(path + '?' + new URLSearchParams({offset, snapshot}));
+            if (version !== revision) return;
+            const batch = next.page;
+            if (next.snapshot !== snapshot || batch.version !== info.version || batch.offset !== offset
+                    || batch.limit !== first.limit || batch.canInsert !== first.canInsert
+                    || batch.canEditRows !== first.canEditRows || !batch.rows.length
+                    || offset + batch.rows.length > first.limit || (keys && batch.rows.some(row => keys.has(row.key)))) {
+                // A direct DB change can shift page boundaries without a WAS write.
+                if (retry) return selectTable(id, message, true, false);
+                throw new Error('조회 중 데이터가 변경됐습니다. 새로고침하세요.');
+            }
+            for (const row of batch.rows) {
+                keys?.add(row.key);
+                pageInfo.rows.push(row);
+            }
+            pageInfo.limited = batch.limited;
+            grid.applyTransaction({add: batch.rows});
+            updateCount();
+            if (!loadingRows() && isCrud) displayInputMode();
+        }
+        if (key != null && !selected) showMessage([message, info.readOnlyReason, restoreRow(key)].filter(Boolean).join(' '));
+    } catch (error) {
+        if (version !== revision) return;
+        // A manual refresh changes the shared snapshot. Retrying must not invalidate other readers.
+        if (retry && error.status === 409) return selectTable(id, message, false, false);
+        clearGrid();
+        throw error;
     }
-    configureGrid();
-    if (isCrud && !keep && rows.rows.length) grid.ensureIndexVisible(0, 'top');
-    if (isCrud) displayInputMode();
-    showMessage([message, info.readOnlyReason, restoreRow(key)].filter(Boolean).join(' '));
 }
 
 async function refresh(tables) {
-    const version = ++revision;
-    tables ??= await request('/api/tables');
+    const version = revision, fresh = !tables;
+    try {
+        tables ??= await request('/api/tables');
+    } catch (error) {
+        if (version !== revision) return;
+        if (error.status === 403) {
+            revision++;
+            clearGrid();
+        }
+        throw error;
+    }
     if (version !== revision) return;
     const id = fillSelector(tables.map(t => ({name: t.name, value: t.id})), currentId);
-    return selectTable(id);
+    return selectTable(id, '', fresh);
 }
 
 function openForm(row = null) {
@@ -422,13 +596,12 @@ async function saveForm(event) {
             byId('row-dialog').close();
             return;
         }
-        const id = currentId;
+        const id = currentId, view = revision;
         const change = {version: details.version, key: editRow?.key, revision: editRow?.revision, values};
-        if (editRow) await updateRow(id, change);
-        else await request(tablePath(id) + '/rows', 'POST', change);
+        const saved = editRow ? await updateRow(id, change) : await request(tablePath(id) + '/rows', 'POST', change);
         if (currentId !== id) return;
         byId('row-dialog').close();
-        await selectTable(id, '저장했습니다.');
+        await reflectChange(id, view, '저장했습니다.', editRow ? 'UPDATE' : 'INSERT', change, saved);
     } catch (error) {
         if (byId('row-dialog').open) {
             showError(error, byId('form-error'));
@@ -438,8 +611,9 @@ async function saveForm(event) {
 
 export async function start() {
     const loading = createGrid(byId('grid'), {
+        animateRows: false,
         rowData: [], columnDefs: [], localeText: {noRowsToShow: '표시할 데이터가 없습니다.'},
-        defaultColDef: {editable: false}, onFilterChanged: updateCount,
+        defaultColDef: {editable: false}, onFilterChanged: updateCount, context: {loadingRows},
         ...(isCrud ? {
             suppressScrollOnNewData: true,
             rowSelection: {mode: 'singleRow', checkboxes: false, enableClickSelection: true},
@@ -448,14 +622,16 @@ export async function start() {
     });
     const [api, tables] = await Promise.all([loading, request('/api/tables')]);
     grid = api;
-    byId('table-selector').onchange = event => selectTable(event.target.value).catch(showError);
+    byId('table-selector').onchange = event => withProgress(() => selectTable(event.target.value)).catch(showError);
     byId('search').oninput = event => grid.setGridOption('quickFilterText', event.target.value);
     action('refresh', refresh);
     bindDownloads(grid, () => details.metadata.name);
     if (isCrud) {
+        setCollapsed = bindEditorToggle(byId('crud-sql-panel'));
         action('crud-form-tab', () => { sqlMode = false; displayInputMode(); });
         action('crud-sql-tab', async () => {
             sqlMode = true;
+            setCollapsed(false);
             displayInputMode();
             const editor = await sqlEditor;
             if (sqlMode && details) editor?.focus();
@@ -465,17 +641,25 @@ export async function start() {
         action('crud-sql-apply', applySql);
         action('bulk-prev', () => { bulkPage--; renderBulkPage(); });
         action('bulk-next', () => { bulkPage++; renderBulkPage(); });
-        byId('crud-sql-dialog').addEventListener('close', () => { pendingSql = null; });
+        byId('crud-sql-dialog').addEventListener('close', event => {
+            if (event.currentTarget.open) return;
+            pendingSql = null;
+            byId('crud-sql-details').textContent = '';
+            byId('bulk-rows').replaceChildren();
+        });
         if (admin) setupUpload();
         action('insert', () => openForm());
         action('edit', () => openForm(selected));
-        action('undo-update', undoUpdate);
+        action('undo-update', undoChange);
         action('close-form', () => byId('row-dialog').close());
         byId('row-form').onsubmit = saveForm;
         action('delete', async () => {
-            if (!selected || !window.confirm('선택한 행을 삭제하시겠습니까?\nPrimary Key: ' + selected.key)) return;
-            await request(tablePath(currentId) + '/rows', 'DELETE', {version: details.version, key: selected.key, revision: selected.revision, values: {}});
-            await selectTable(currentId);
+            if (!selected || !window.confirm(details.metadata.name + ' · 기본 키 ' + selected.key
+                    + '\n선택한 행을 삭제하시겠습니까?\n' + deleteNote(details))) return;
+            const id = currentId, view = revision;
+            const change = {version: details.version, key: selected.key, revision: selected.revision, values: {}};
+            const message = await deleteRow(id, change);
+            await reflectChange(id, view, message, 'DELETE', change);
         });
     }
     await refresh(tables);

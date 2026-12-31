@@ -23,8 +23,8 @@ PostgreSQL과 MySQL 모두 업무 테이블은 `table_data`에, 등록 정보와
 | [`import_requests`](#import_requests) | `policy_data` | Excel·CSV 등록 요청 중복 방지 |
 | [`policy_lock`](#policy_lock) | `policy_data` | 권한 변경 동시성 제어 (MySQL 전용) |
 | [`audit_log`](#audit_log) | `log_data` | 데이터·스키마·관리 작업 이력 |
-| [`update_undo`](#update_undo) | `log_data` | 최근 UPDATE 되돌리기 검증 |
-| [`bulk_update_previews`](#bulk_update_previews) | `log_data` | 일괄 수정 미리보기 검증 |
+| [`update_undo`](#update_undo) | `log_data` | 최근 수정·삭제 되돌리기 검증 |
+| [`bulk_update_previews`](#bulk_update_previews) | `log_data` | 일괄 수정·삭제 미리보기 검증 |
 | [`flyway_schema_history`](#flyway_schema_history) | `log_data` | Flyway를 사용할 때만 생성되는 마이그레이션 이력 |
 
 ## 읽는 방법
@@ -243,9 +243,9 @@ MySQL은 `(table_id, row_stamp)` 인덱스를 추가로 사용합니다. 복원�
 |---|---|---|---|---|---|---|
 | 1 / 1 | `actor_id` | `BIGINT` | `BIGINT` | N | — | 변경한 사용자 ID |
 | 2 / 2 | `table_id` | `BIGINT` | `BIGINT` | N | — | 관리 테이블 ID |
-| 3 / 3 | `operation_id` | `UUID` | `CHAR(36)` | N | — | UPDATE 작업 UUID |
+| 3 / 3 | `operation_id` | `UUID` | `CHAR(36)` | N | — | UPDATE 또는 DELETE 작업 UUID |
 | 4 / 4 | `fingerprint` | `CHAR(64)` | `CHAR(64)` | N | — | 변경 전후 값과 작업 범위의 검증 해시 |
-| 5 / 5 | `row_stamp` | `TEXT` | `CHAR(64)` | N | — | PostgreSQL xmin·ctid 조합 또는 MySQL 기본 키 해시 |
+| 5 / 5 | `row_stamp` | `TEXT` | `CHAR(64)` | N | — | 수정 시 PostgreSQL xmin·ctid 조합 또는 MySQL 기본 키 해시. 삭제 시 기본 키 재사용을 확인하는 검증값 |
 | 6 / 6 | `row_slot` | `INTEGER` | `INT` | N | 0 | 작업 내 행 순번. 단일 행은 0 |
 
 ### bulk_update_previews

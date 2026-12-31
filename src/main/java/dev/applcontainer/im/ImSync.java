@@ -9,6 +9,7 @@ import org.springframework.scheduling.annotation.*;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
@@ -37,6 +38,7 @@ public class ImSync {
     private final ImSecrets secrets;
     private final ObjectMapper json;
     private final Audit audit;
+    private final ImScheduleLog scheduleLog;
 
     public ImSync(Store app, Access access, ImAccounts accounts, ImSource source, ImSecrets secrets, ObjectMapper json, Audit audit) {
         this.app = app;
@@ -46,6 +48,7 @@ public class ImSync {
         this.secrets = secrets;
         this.json = json;
         this.audit = audit;
+        this.scheduleLog = new ImScheduleLog(app.names().mysql() ? "MySQL" : "PostgreSQL",System::nanoTime);
     }
 
     private State state(boolean lock) {
@@ -188,8 +191,10 @@ public class ImSync {
         var actor = access.actor();
         actor.requireMainAdmin();
         if (mode == null) throw Problem.invalid("동기화 방식을 선택하세요.");
-        return audit.attempt(actor.id(),null,null,"IM_SYNC", () -> app.transaction(c ->
+        var result = audit.attempt(actor.id(),null,null,"IM_SYNC", () -> app.transaction(c ->
                 run(state(true),mode,target,now(),actor.id())));
+        if (mode == ImSource.Mode.DAILY) dailyCommitted(true);
+        return result;
     }
 
     private LocalDateTime now() { return LocalDateTime.now(ZONE).truncatedTo(ChronoUnit.SECONDS); }
@@ -218,29 +223,57 @@ public class ImSync {
 
     @Scheduled(fixedDelay=60000,initialDelay=60000)
     public void daily() {
-        if (!due(state(false),now())) return;
-        app.transaction(c -> {
-            var state = state(true);
-            var at = now();
-            if (!due(state,at)) return null;
-            var savepoint = c.setSavepoint();
-            long start = System.nanoTime();
-            try {
-                run(state,ImSource.Mode.DAILY,null,at,0);
-            } catch (RuntimeException failed) {
-                c.rollback(savepoint);
-                app.statement("UPDATE {users}.im_settings SET last_attempt=?,last_failure=? WHERE id=1")
-                        .params(at.toString(),at.toString()).update();
-                UUID request = UUID.randomUUID();
-                var detail = FailureDetail.describe(failed, failed.getCause() instanceof SQLException
-                        && failed instanceof Problem ? "IM_QUERY" : "IM_SYNC",
-                        app.names().mysql() ? "MySQL" : "PostgreSQL", (System.nanoTime() - start) / 1_000_000);
-                EventContext.logFailure(failed, detail, "IM_DAILY", null, null, request);
-                app.statement("INSERT INTO {logs}.audit_log(actor_id,operation,result,request_id,after_value) VALUES(0,'IM_SYNC','FAILURE',?,?)")
-                        .params(app.names().uuid(request),json.writeValueAsString(detail)).update();
-            }
-            return null;
-        });
+        long start = System.nanoTime();
+        boolean scheduled;
+        try {
+            scheduled = due(state(false),now());
+        } catch (RuntimeException failed) {
+            scheduleLog.failure(failed,"IM_SETTINGS_READ",start,UUID.randomUUID());
+            return;
+        }
+        scheduleLog.recovered("IM_SETTINGS_READ");
+        if (!scheduled) return;
+
+        start = System.nanoTime();
+        boolean synced;
+        try {
+            synced = app.transaction(this::syncIfDue);
+        } catch (RuntimeException failed) {
+            scheduleLog.failure(failed,"IM_TRANSACTION",start,UUID.randomUUID());
+            return;
+        }
+        dailyCommitted(synced);
+    }
+
+    private void dailyCommitted(boolean synced) {
+        scheduleLog.recovered("IM_TRANSACTION");
+        // Only a committed sync confirms recovery. Polls during the retry delay do not.
+        if (synced) {
+            scheduleLog.recovered("IM_QUERY");
+            scheduleLog.recovered("IM_SYNC");
+        }
+    }
+
+    private boolean syncIfDue(Connection c) throws SQLException {
+        var state = state(true);
+        var at = now();
+        if (!due(state,at)) return false;
+        var savepoint = c.setSavepoint();
+        long start = System.nanoTime();
+        try {
+            run(state,ImSource.Mode.DAILY,null,at,0);
+            return true;
+        } catch (RuntimeException failed) {
+            UUID request = UUID.randomUUID();
+            String stage = failed instanceof Problem && failed.getCause() instanceof SQLException ? "IM_QUERY" : "IM_SYNC";
+            var detail = scheduleLog.failure(failed,stage,start,request);
+            c.rollback(savepoint);
+            app.statement("UPDATE {users}.im_settings SET last_attempt=?,last_failure=? WHERE id=1")
+                    .params(at.toString(),at.toString()).update();
+            app.statement("INSERT INTO {logs}.audit_log(actor_id,operation,result,request_id,after_value) VALUES(0,'IM_SYNC','FAILURE',?,?)")
+                    .params(app.names().uuid(request),json.writeValueAsString(detail)).update();
+            return false;
+        }
     }
 
     private boolean due(State s, LocalDateTime now) {

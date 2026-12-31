@@ -19,8 +19,9 @@
 ## 주요 기능
 
 - **테이블 탐색** · 등록한 테이블의 행을 검색·정렬·필터링하고 현재 조회 결과를 Excel(.xlsx) 또는 CSV로 다운로드
+- **단계별 조회** · Table Explorer와 Data Editor에서 기본 500행을 먼저 표시한 뒤 조회 한도까지 불러옴. 두 화면은 테이블 구조와 데이터를 WAS 메모리에 보관하며 사용자 권한은 요청마다 확인함
 - **행 관리** · Data Editor에서 폼이나 SQL로 행을 등록·수정·삭제. 여러 사용자가 같은 행을 변경하면 충돌을 표시함
-- **여러 행 수정** · Data Editor에서 UPDATE 조건에 맞는 행의 변경 전후 값을 확인한 뒤 일괄 적용
+- **여러 행 수정·삭제** · Data Editor에서 `UPDATE` 또는 `DELETE` 조건에 맞는 행을 미리 확인한 뒤 일괄 적용
 - **Excel·CSV 등록** · 관리자가 Excel(.xlsx) 또는 CSV 파일로 여러 행을 등록. 한 행이라도 저장에 실패하면 전체 등록을 취소함
 - **SQL 조회** · 읽기 전용 트랜잭션에서 `SELECT`를 실행하고 결과·실행 시간을 표시. JOIN에 포함된 모든 테이블의 조회 권한을 확인함
 - **SQL 자동완성** · SQL Query, Data Editor, 테이블 생성·구조 변경 화면에서 빈 편집기에 표시된 예시를 `Tab`으로 입력
@@ -36,7 +37,7 @@
 |---|---|---|
 | Table Explorer | `/` | 테이블 조회 전용. 데이터 검색·필터·정렬, 셀 복사와 Excel·CSV 다운로드 |
 | SQL Query | `/query` | SQL 입력 및 실행, 결과 조회와 Excel·CSV 다운로드 |
-| Data Editor | `/crud` | 폼·SQL로 행 편집, 한 행·일괄 수정 되돌리기, Excel·CSV 다운로드, 관리자 전용 행 등록과 파일 업로드 |
+| Data Editor | `/crud` | 폼·SQL로 행 편집, 최근 수정·삭제 되돌리기, Excel·CSV 다운로드, 관리자 전용 행 등록과 파일 업로드 |
 | Table Management | `/tables` | 업무 테이블 생성·등록·구조 변경·삭제, 조회 권한, 속성 매핑과 행 지정 |
 | User Management | `/users` | 사용자 속성·권한 관리, EAI 로그인 설정, IM 동기화. 연결·조회·배치 설정은 각각 저장 |
 | History Management | `/history` | 데이터·테이블·권한 변경 이력 조회, 변경 전후 값 확인, 요청 ID로 실패 원인 검색, MySQL 구조 변경 복구 |
@@ -52,7 +53,7 @@
 | `table_data` | 사용자가 생성한 업무 테이블 |
 | `policy_data` | 테이블 등록 정보, 조회 권한, 속성 매핑, 개별 행 권한과 파일 등록 요청 |
 | `hr_data` | 로그인 계정, Role, 사용자 속성, EAI·IM 설정과 증분 기준 시각 |
-| `log_data` | 감사 이력, 수정 되돌리기와 일괄 수정 검증 정보. Flyway 사용 시 설치 이력도 저장 |
+| `log_data` | 감사 이력, 일괄 수정·삭제와 되돌리기 검증 정보. Flyway 사용 시 설치 이력도 저장 |
 
 스키마는 `용도_data`, DB 접속 계정은 `용도_user`로 구분함. 외부 DB에 설치할 때는 [DB 명명 규칙](docs/database/DB-NAMING.md)에 따라 회사에서 사용하는 이름을 지정할 수 있음
 
@@ -87,8 +88,8 @@ Linux AMD64와 ARM64용 폐쇄망 배포 파일을 제공함. 서버 CPU에 맞�
 | 처음 설치함 | 설치할 위치에 푼 배포본 | 설치 방식 선택 → 설정 → `./scripts/start.sh` |
 | 기존 설치 폴더를 삭제함 | 설치에 사용한 계정으로 서버에 접속 | [Application 재설치 또는 FULL 복구](#기존-폴더를-이미-삭제한-경우) |
 | 같은 버전을 다른 경로에서 사용함 | 같은 버전의 tar를 푼 **새 폴더** | `./scripts/relocate.sh` |
-| v2.2.0 이하에서 버전을 올림 | 새 배포본을 푼 **별도 폴더** | 기존 WAS를 실행한 상태에서 `./scripts/upgrade.sh` |
-| v2.3.0 이상에서 버전만 올림 | **기존 설치 폴더** | 새 tar와 체크섬을 넣고 `./scripts/upgrade.sh` |
+| v2.5.2 이하에서 버전을 올림 | 새 배포본을 푼 **별도 폴더** | 기존 WAS를 실행한 상태에서 `./scripts/upgrade.sh` |
+| v2.6.0 이상에서 버전만 올림 | **기존 설치 폴더** | 새 tar와 체크섬을 넣고 `./scripts/upgrade.sh` |
 | 경로와 버전을 모두 변경함 | 기존 설치를 유지하고 별도 폴더에 푼 새 배포본 | 업그레이드 → 기동 확인 → 같은 버전으로 이동 |
 
 이동과 업그레이드는 기존 설치가 있어야 함. **기존 폴더를 먼저 삭제하거나 기존 파일 위에 새 tar를 풀지 않음.** 두 작업 모두 새 배포본에서 설치 방식 선택을 생략함
@@ -112,7 +113,7 @@ podman volume ls
 
 **FULL에서 DB 볼륨이 남아 있고 설정이나 키가 없으면 기동을 중단함.** 같은 프로젝트의 PostgreSQL과 MySQL 볼륨을 모두 확인함. 기존 DB와 컨테이너를 유지하고 원래 설치 폴더를 숨김 파일까지 복원함. [복구 방법은 오류 확인 15번](docs/operations/TROUBLESHOOTING.txt)을 참고함
 
-> Podman 4.4.1에서 v2.1.2의 기존 WAS 확인 단계가 실패했다면 **빈 폴더에 v2.5.2를 풀고** [Application 설치](#application-설치)를 진행함. 기존 WAS를 직접 삭제하거나 이전 패치를 적용할 필요가 없음
+> Podman 4.4.1에서 v2.1.2의 기존 WAS 확인 단계가 실패했다면 **빈 폴더에 v2.6.0을 풀고** [Application 설치](#application-설치)를 진행함. 기존 WAS를 직접 삭제하거나 이전 패치를 적용할 필요가 없음
 
 ### FULL 설치
 
@@ -202,7 +203,7 @@ FULL과 Application은 첫 기동 시 `im-secrets/IM_SETTINGS_KEY`를 자동으�
 
 ### 설정 변경 및 로그 확인
 
-- **포트·조회 한도 변경** · `./scripts/stop.sh`로 중지하고 `env.properties`에서 `APP_PORT`, `GRID_LIMIT` 등을 수정한 뒤 `./scripts/start.sh`를 실행함. 단순 재시작으로는 변경한 환경변수가 반영되지 않음
+- **포트·조회 한도·캐시 변경** · `./scripts/stop.sh`로 중지하고 `env.properties`에서 `APP_PORT`, `GRID_LIMIT`, `GRID_INITIAL_ROWS`, `CACHE_ENABLED` 등을 수정한 뒤 `./scripts/start.sh`를 실행함. 단순 재시작으로는 변경한 환경변수가 반영되지 않음. [설정 항목과 기본값](docs/operations/OPERATIONS.txt)
 - **DB 접속 정보 변경** · [설치 방식별 변경 절차](docs/operations/DB-ACCOUNTS.txt)에 따라 `db.properties`를 변경함
 - **기동 오류 확인** · 아래 명령으로 WAS 로그를 확인함. FULL에서 DB 로그를 볼 때는 `application` 대신 `postgres` 또는 `mysql`을 사용함
 
@@ -235,7 +236,7 @@ cd applcontainer
 
 기존 WAS가 실행 중인 상태에서 작업함. 설치할 CPU용 tar와 같은 이름의 `.sha256`을 준비함. **기존 설치 폴더를 삭제하거나 그 위에 압축을 풀지 않음**
 
-**v2.2.0 이하에서 v2.5.2로 올릴 때**는 IM 키를 WAS에 연결할 수 있도록 새 배포본의 스크립트를 실행함. `/app/incoming`에 설치할 파일 한 쌍만 두고 진행함. 기존 경로를 자동으로 찾으며 새 폴더에서 설치 방식을 선택하지 않음
+**v2.5.2 이하에서 처음 올릴 때**는 누락된 설정을 자동으로 추가할 수 있도록 새 배포본의 스크립트를 실행함. `/app/incoming`에 설치할 파일 한 쌍만 두고 진행함. 기존 경로를 자동으로 찾으며 새 폴더에서 설치 방식을 선택하지 않음
 
 ```sh
 cd /app/incoming
@@ -243,14 +244,18 @@ sha256sum -c applcontainer-*.tar.sha256
 tar -xf applcontainer-*.tar
 cd applcontainer
 sha256sum -c SHA256SUMS
+./scripts/upgrade.sh --check
 ./scripts/upgrade.sh
 ```
 
-**v2.3.0 이상이 이미 설치된 경우**에는 다음 배포 파일을 기존 설치 폴더에 넣고 실행함
+`--check`는 `env.properties`와 `db.properties`에 추가할 항목을 보여줌. 필수값이 없으면 WAS 교체 전에 멈춤. 안내된 항목을 **기존 설치 폴더**의 설정 파일에 입력하고 다시 점검함. 업그레이드가 완료되면 기존 값은 유지하고 빠진 항목만 추가함
+
+**설정 자동 추가를 지원하는 스크립트가 설치된 이후**에는 다음 배포 파일을 기존 설치 폴더에 넣고 실행함
 
 ```sh
 cd /app/applcontainer
 cp /app/incoming/applcontainer-*.tar* .
+./scripts/upgrade.sh --check
 ./scripts/upgrade.sh
 ```
 
@@ -258,7 +263,7 @@ cp /app/incoming/applcontainer-*.tar* .
 
 스크립트가 체크섬을 확인하고 임시 폴더에 압축을 풀어 WAS와 운영 스크립트를 교체함. 기존 DB와 설정은 유지하고 기동 실패 시 이전 WAS로 복구함. 이미 별도 폴더에 풀었다면 그 폴더의 `./scripts/upgrade.sh`를 실행해도 기존 설치 경로에 반영됨
 
-설치 폴더나 그 아래 `upgrade/`에 넣은 tar와 `.sha256`은 업그레이드 성공 후 `APP_HOME/upgrade/completed/`로 자동 이동함. 이전 스크립트로 업그레이드해 두 파일이 남아 있으면 기존 설치 폴더에서 `./scripts/upgrade.sh`를 한 번 더 실행함. 이미 같은 버전이 적용됐다면 WAS를 재기동하지 않고 파일만 정리함
+설치 폴더나 그 아래 `upgrade/`에 넣은 tar와 `.sha256`은 업그레이드 성공 후 `APP_HOME/upgrade/completed/`로 자동 이동함. 이전 스크립트로 업그레이드해 두 파일이 남아 있으면 기존 설치 폴더에서 `./scripts/upgrade.sh`를 한 번 더 실행함. 이미 같은 버전이 적용됐다면 WAS를 재기동하지 않고 누락된 설정을 보완한 뒤 파일을 정리함
 
 작업 후 아래 명령으로 버전과 기동 상태를 확인함
 

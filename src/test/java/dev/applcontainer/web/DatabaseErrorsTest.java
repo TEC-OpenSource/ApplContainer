@@ -47,6 +47,10 @@ class DatabaseErrorsTest {
 
     @Test
     void distinguishesMysqlLoginChecksFromTriggerPolicy() {
+        var locked = FailureDetail.describe(new org.springframework.jdbc.CannotGetJdbcConnectionException(
+                "secret",new SQLException("hidden","HY000",3118)), "IM_SETTINGS_READ", "MySQL", 10);
+        assertEquals("DB_AUTH",locked.code());
+        assertTrue(locked.hint().contains("잠금"));
         for (String login : new String[]{"CRUD", "QUERY"}) {
             var detail = FailureDetail.describe(new SQLException("secret", "42000", 1142),
                     "TABLE_ACCESS_" + login, "MySQL", 1);

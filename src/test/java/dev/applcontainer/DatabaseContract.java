@@ -2,6 +2,8 @@ package dev.applcontainer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import dev.applcontainer.im.ImLogCapture;
+
 import org.junit.jupiter.api.*;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.*;
@@ -355,6 +357,38 @@ abstract class DatabaseContract {
     @org.springframework.beans.factory.annotation.Autowired dev.applcontainer.im.ImSync imSync;
 
     @Test
+    void imSettingsFailureAndRecoveryAreLoggedOnceEvenWithTheBatchOff() throws Exception {
+        try (var c = bootstrap(); var sql = c.createStatement(); var logs = new ImLogCapture()) {
+            String database = c.getMetaData().getDatabaseProductName();
+            boolean mysql = database.equals("MySQL");
+            sql.executeUpdate(mysql ? "RENAME TABLE hr_data.im_settings TO hr_data.im_settings_offline"
+                    : "ALTER TABLE hr_data.im_settings RENAME TO im_settings_offline");
+            try {
+                imSync.daily();
+                imSync.daily();
+                assertEquals(1,logs.messages().size());
+                assertTrue(logs.messages().getFirst().contains("result=FAILURE stage=IM_SETTINGS_READ database="+database));
+            } finally {
+                sql.executeUpdate(mysql ? "RENAME TABLE hr_data.im_settings_offline TO hr_data.im_settings"
+                        : "ALTER TABLE hr_data.im_settings_offline RENAME TO im_settings");
+            }
+            imSync.daily();
+            imSync.daily();
+            assertEquals(2,logs.messages().size());
+            assertTrue(logs.messages().getLast().contains("result=RECOVERED stage=IM_SETTINGS_READ database="+database));
+            assertTrue(logs.messages().getLast().contains("failures=2"));
+        }
+    }
+
+    private long failedImAttempts(Statement sql) throws SQLException {
+        try (var r = sql.executeQuery("SELECT count(DISTINCT request_id) FROM log_data.audit_log"
+                + " WHERE actor_id=0 AND operation='IM_SYNC' AND result='FAILURE'")) {
+            assertTrue(r.next());
+            return r.getLong(1);
+        }
+    }
+
+    @Test
     void imSettingsSaveIndependentlyAndWaitForRequiredSections() throws Exception {
         var admin = new Browser("admin","admin");
         String base = "/admin/users/integrations/im";
@@ -441,6 +475,50 @@ abstract class DatabaseContract {
         }
     }
 
+    private void assertDailyRecovery(Browser admin, String base, Statement sql, boolean manual) throws Exception {
+        String watermark = admin.api("GET",base,null,200).get("watermark").asString();
+        assertFalse(watermark.isBlank());
+        sql.executeUpdate("UPDATE hr_data.im_settings SET last_success=NULL,last_attempt=NULL");
+        boolean mysql = sql.getConnection().getMetaData().getDatabaseProductName().equals("MySQL");
+        try (var logs = new ImLogCapture()) {
+            long before = failedImAttempts(sql);
+            sql.executeUpdate(mysql ? "RENAME TABLE hr_data.im_fixture TO hr_data.im_unavailable"
+                    : "ALTER TABLE hr_data.im_fixture RENAME TO im_unavailable");
+            try {
+                imSync.daily();
+                var failed = admin.api("GET",base,null,200);
+                assertTrue(failed.hasNonNull("lastFailure"));
+                assertEquals(watermark,failed.get("watermark").asString());
+                imSync.daily();
+                assertEquals(failed.get("lastFailure"),admin.api("GET",base,null,200).get("lastFailure"));
+                assertEquals(before+1,failedImAttempts(sql));
+                sql.executeUpdate("UPDATE hr_data.im_settings SET last_attempt=NULL");
+                imSync.daily();
+                assertEquals(before+2,failedImAttempts(sql));
+            } finally {
+                sql.executeUpdate(mysql ? "RENAME TABLE hr_data.im_unavailable TO hr_data.im_fixture"
+                        : "ALTER TABLE hr_data.im_unavailable RENAME TO im_fixture");
+            }
+            imSync.daily();
+            assertEquals(watermark,admin.api("GET",base,null,200).get("watermark").asString());
+            assertEquals(1,logs.messages().size());
+            assertTrue(logs.messages().getFirst().contains("result=FAILURE stage=IM_QUERY database=Oracle"));
+            admin.api("POST",base+"/test",null,200);
+            assertEquals(1,logs.messages().size());
+            if (manual) {
+                admin.api("POST",base+"/run",Map.of("mode","DAILY"),200);
+            } else {
+                sql.executeUpdate("UPDATE hr_data.im_settings SET last_attempt=NULL");
+                imSync.daily();
+            }
+            imSync.daily();
+            assertTrue(admin.api("GET",base,null,200).hasNonNull("lastSuccess"));
+            assertEquals(2,logs.messages().size());
+            assertTrue(logs.messages().getLast().contains("result=RECOVERED stage=IM_QUERY database=Oracle"));
+            assertTrue(logs.messages().getLast().contains("failures=2"));
+        }
+    }
+
     @Test
     void syncUsesBoundEmployeeAndTimeFiltersAndPreservesRolesAndAudit() throws Exception {
         var admin = new Browser("admin","admin");
@@ -519,25 +597,8 @@ abstract class DatabaseContract {
             assertFalse(attrs.has("이름"));
             assertEquals("keep",attrs.get("manual").asString());
             imSync.daily();
-            String watermark = admin.api("GET",base,null,200).get("watermark").asString();
-            assertFalse(watermark.isBlank());
-            sql.executeUpdate("UPDATE hr_data.im_settings SET last_success=NULL,last_attempt=NULL");
-            boolean mysql = c.getMetaData().getDatabaseProductName().equals("MySQL");
-            sql.executeUpdate(mysql ? "RENAME TABLE hr_data.im_fixture TO hr_data.im_unavailable"
-                    : "ALTER TABLE hr_data.im_fixture RENAME TO im_unavailable");
-            try {
-                imSync.daily();
-                var failed = admin.api("GET",base,null,200);
-                assertTrue(failed.hasNonNull("lastFailure"));
-                assertEquals(watermark,failed.get("watermark").asString());
-                imSync.daily();
-                assertEquals(failed.get("lastFailure"),admin.api("GET",base,null,200).get("lastFailure"));
-            } finally {
-                sql.executeUpdate(mysql ? "RENAME TABLE hr_data.im_unavailable TO hr_data.im_fixture"
-                        : "ALTER TABLE hr_data.im_unavailable RENAME TO im_fixture");
-            }
-            imSync.daily();
-            assertEquals(watermark,admin.api("GET",base,null,200).get("watermark").asString());
+            assertDailyRecovery(admin,base,sql,false);
+            assertDailyRecovery(admin,base,sql,true);
             sql.executeUpdate("INSERT INTO hr_data.im_fixture VALUES('00123','Duplicate','SEC','Y','2025-01-01')");
             admin.api("POST",base+"/run",Map.of("mode","FULL"),400);
             sql.executeUpdate("DELETE FROM hr_data.im_fixture WHERE label='Duplicate'");
@@ -649,6 +710,27 @@ abstract class DatabaseContract {
         assertEquals(0, admin.api("GET", history + "requestId=" + UUID.randomUUID(), null, 200).get("events").size());
         for (String invalid : List.of(requestId.substring(0, 8), "1-1-1-1-1", requestId + "%27"))
             assertTrue(admin.api("GET", history + "requestId=" + invalid, null, 400).get("message").asString().contains("요청 ID"));
+    }
+
+    @Test
+    void firstGridAndQueryAfterAlterUseTheNewResultShape() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long id = admin.create("CREATE TABLE grid_shape (id INT PRIMARY KEY)");
+        String table = "/tables/" + id, alter = "/admin" + table + "/alter";
+        admin.api("POST", table + "/rows", Map.of("version", 1, "values", Map.of("id", "1")), 200);
+        var sql = Map.of("sql", "SELECT * FROM grid_shape");
+        // Exercise the same statement beyond pgJDBC's default server preparation threshold.
+        for (int i = 0; i < 10; i++) {
+            admin.api("GET", table + "/grid?refresh=true", null, 200);
+            admin.api("POST", "/query", sql, 200);
+        }
+        String add = "ALTER TABLE grid_shape ADD COLUMN note VARCHAR(20)";
+        var plan = admin.api("POST", alter + "/preview", Map.of("sql", add), 200);
+        admin.api("POST", alter, Map.of("sql", add, "token", plan.get("token")), 200);
+        var grid = admin.api("GET", table + "/grid", null, 200);
+        assertEquals(2, grid.at("/details/metadata/columns").size());
+        assertTrue(grid.at("/page/rows/0/values/note").isNull());
+        assertEquals(2, admin.api("POST", "/query", sql, 200).get("columns").size());
     }
 
     @Test
@@ -891,7 +973,7 @@ abstract class DatabaseContract {
         }
         for (String invalid : List.of("UPDATE bulk_conflict SET grp=2", "UPDATE bulk_conflict SET k=4 WHERE grp=1",
                 "UPDATE bulk_conflict SET grp=2 WHERE grp=1 OR grp=2", "UPDATE bulk_conflict SET grp=2 WHERE missing=1",
-                "DELETE FROM bulk_conflict WHERE grp=1"))
+                "DELETE FROM bulk_conflict WHERE grp=1 OR grp=2"))
             admin.api("POST", path + "/preview", Map.of("version", 1, "sql", invalid), 400);
     }
 
@@ -985,6 +1067,48 @@ abstract class DatabaseContract {
                 assertTrue(r.next()); assertEquals(2, r.getInt(1));
             }
         }
+    }
+
+    @Test
+    void cachedRowsAndBulkDeleteUndoUseCurrentPermissions() throws Exception {
+        var admin = new Browser("admin", "admin");
+        long uid = fixture("grid_member");
+        var member = new Browser("grid_member", "fixture");
+        long id = admin.create("CREATE TABLE grid_policy (k INT PRIMARY KEY, holder VARCHAR(12), grp INT)");
+        String table = "/tables/" + id, grid = table + "/grid", policy = "/admin" + table;
+        String path = table + "/rows/sql", undo = table + "/rows/delete/undo";
+        String sql = "DELETE FROM grid_policy WHERE grp=1";
+        for (String k : List.of("1", "2"))
+            admin.api("POST", table + "/rows",
+                    Map.of("version", 1, "values", Map.of("k", k, "holder", "001", "grp", "1")), 200);
+        assertTrue(admin.api("GET", grid, null, 200).at("/page/rows/0/editable").asBoolean());
+        member.api("GET", grid, null, 403);
+        var allow = Map.of("userId", uid, "enabled", true);
+        admin.api("PUT", policy + "/permissions", allow, 204);
+        assertFalse(member.api("GET", grid, null, 200).at("/page/rows/0/editable").asBoolean());
+        String account = "/admin/users/" + uid;
+        admin.api("PUT", account, account(admin, uid, "USER", true, Map.of("unit", "001")), 200);
+        admin.api("PUT", policy + "/mappings", Map.of("attribute", "unit", "column", "holder", "active", true), 200);
+        assertTrue(member.api("GET", grid, null, 200).at("/page/rows/0/editable").asBoolean());
+        var confirm = confirmBulk(member, path, sql);
+        admin.api("PUT", account, account(admin, uid, "USER", true, Map.of("unit", "1")), 200);
+        assertFalse(member.api("GET", grid, null, 200).at("/page/rows/0/editable").asBoolean());
+        member.api("POST", path + "/apply", confirm, 403);
+        assertEquals(2, admin.api("GET", grid, null, 200).at("/page/rows").size());
+        admin.api("PUT", account, account(admin, uid, "USER", true, Map.of("unit", "001")), 200);
+        var receipt = member.api("POST", path + "/apply", confirmBulk(member, path, sql), 200).get("undo");
+        assertEquals(0, admin.api("GET", grid, null, 200).at("/page/rows").size());
+        admin.api("PUT", policy + "/permissions", Map.of("userId", uid, "enabled", false), 204);
+        member.api("GET", grid, null, 403);
+        member.api("POST", undo, receipt, 403);
+        admin.api("PUT", policy + "/permissions", allow, 204);
+        admin.api("PUT", account, account(admin, uid, "USER", true, Map.of("unit", "1")), 200);
+        member.api("POST", undo, receipt, 403);
+        assertEquals(0, admin.api("GET", grid, null, 200).at("/page/rows").size());
+        admin.api("PUT", account, account(admin, uid, "USER", true, Map.of("unit", "001")), 200);
+        assertEquals(2, member.api("POST", undo, receipt, 200).get("count").asInt());
+        assertEquals(2, admin.api("GET", grid, null, 200).at("/page/rows").size());
+        member.api("POST", undo, receipt, 409);
     }
 
     @Test
@@ -1430,10 +1554,14 @@ abstract class DatabaseContract {
         var newRow = admin.api("POST", preview, insert, 200).get("change");
         assertEquals(
                 "it's ready", admin.api("POST", rows, newRow, 200).at("/values/note").asString());
+        var deletion = admin.api("POST", preview,
+                Map.of("version", 1, "sql", "DELETE FROM mutation_test WHERE holder='A'"), 200);
+        assertEquals("BULK_DELETE", deletion.get("operation").asString());
+        assertEquals("it's ready", deletion.at("/bulk/rows/0/note").asString());
         for (String invalid :
                 List.of(
                         "DELETE FROM mutation_test",
-                        "DELETE FROM mutation_test WHERE holder='A'",
+                        "DELETE FROM mutation_test WHERE holder=NULL",
                         "UPDATE mutation_test SET note='x' WHERE code='001'; DELETE FROM"
                                 + " mutation_test",
                         "DELETE FROM other_table WHERE code='001'",

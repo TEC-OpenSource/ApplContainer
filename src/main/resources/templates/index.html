@@ -7,10 +7,12 @@
     <title th:text="${page == 'query' ? 'SQL Query' : page == 'crud' ? 'Data Editor' : page == 'users' ? 'User Management' : page == 'history' ? 'History Management' : page == 'tables' ? 'Table Management' : 'Table Explorer'} + ' · ApplContainer'">ApplContainer</title>
     <link rel="icon" th:href="@{/favicon.ico}">
     <link rel="stylesheet" th:href="@{${assets} + '/css/workspace.css'}">
+    <link rel="stylesheet" th:if="${page == 'explorer' || page == 'crud' || page == 'query'}" th:href="@{${assets} + '/css/value-filter.css'}">
     <script defer th:if="${page == 'explorer' || page == 'crud' || page == 'query'}" th:src="@{${assets} + '/vendor/excel/write-excel-file.min.js'}"></script>
     <script type="module" th:src="@{${assets} + '/js/app.js'}"></script>
 </head>
 <body th:attr="data-page=${page},data-admin=${admin},data-main-admin=${mainAdmin}" class="application">
+<div id="activity" role="progressbar" aria-label="처리 중" aria-hidden="true"></div>
 <svg width="0" height="0" aria-hidden="true" class="icon-definitions">
     <defs>
         <g id="table-icon"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M10 10v10"/></g>
@@ -117,9 +119,15 @@
             <button type="button" id="crud-sql-tab" aria-controls="crud-sql-panel" aria-pressed="false">SQL 직접 입력</button>
         </div>
         <section class="card" id="crud-sql-panel" th:if="${page == 'crud'}" hidden>
-            <div class="panel-bar"><h2>SQL 직접 입력</h2><button type="button" class="primary" id="crud-sql-preview">변경 내용 확인</button></div>
-            <div class="column-guide">
-                <p class="hint">UPDATE는 WHERE 컬럼 = 값으로 대상을 찾습니다. 기본 키로 한 행을, 다른 컬럼으로 조건에 맞는 여러 행을 수정할 수 있습니다. DELETE는 기본 키로 한 행을 지정하세요.</p>
+            <div class="panel-bar">
+                <h2>SQL 직접 입력</h2>
+                <div class="actions">
+                    <button type="button" class="quiet editor-toggle" aria-expanded="true" aria-controls="crud-sql-guide crud-sql-editor crud-sql-preview">편집기 접기</button>
+                    <button type="button" class="primary" id="crud-sql-preview">변경 내용 확인</button>
+                </div>
+            </div>
+            <div class="column-guide" id="crud-sql-guide">
+                <p class="hint">UPDATE와 DELETE는 WHERE 컬럼 = 값으로 대상을 지정합니다. 기본 키는 한 행만, 다른 컬럼은 조건에 맞는 모든 행을 대상으로 합니다. 표의 검색과 필터는 적용되지 않습니다.</p>
                 <ul id="crud-columns" class="column-list" aria-label="선택한 테이블의 컬럼"></ul>
             </div>
             <div class="editor" id="crud-sql-editor" aria-label="데이터 변경 SQL 입력"></div>
@@ -127,19 +135,19 @@
                 <header class="panel-bar"><h2 id="crud-sql-title">변경 내용 확인</h2></header>
                 <div class="form-fields">
                     <pre id="crud-sql-details"></pre>
+                    <p class="hint" id="crud-sql-note" hidden></p>
                     <div id="bulk-preview" hidden>
-                        <div class="table-scroll"><table aria-label="일괄 수정 전후 값"><thead><tr id="bulk-columns"></tr></thead><tbody id="bulk-rows"></tbody></table></div>
+                        <div class="table-scroll"><table id="bulk-table" aria-label="일괄 변경 대상"><thead><tr id="bulk-columns"></tr></thead><tbody id="bulk-rows"></tbody></table></div>
                         <div class="actions" id="bulk-pages"><button type="button" id="bulk-prev">이전</button><span id="bulk-range" class="metric" role="status"></span><button type="button" id="bulk-next">다음</button></div>
-                        <p class="hint">적용한 행은 한 번에 되돌릴 수 있습니다. 한 행이라도 변경되면 전체 되돌리기가 취소됩니다.</p>
                     </div>
                 </div>
                 <footer class="dialog-actions"><button type="button" id="crud-sql-cancel">취소</button><button type="button" id="crud-sql-apply" class="primary">적용</button></footer>
             </dialog>
         </section>
 
-        <section class="data-panel" id="data-panel" th:if="${page == 'explorer' || page == 'crud'}" hidden>
+        <section class="data-panel" id="data-panel" th:if="${page == 'explorer' || page == 'crud'}" inert>
             <div class="panel-bar">
-                <div><h2>데이터</h2><span class="metric" id="row-count" aria-live="polite"></span></div>
+                <div><h2>데이터</h2><span class="metric" id="row-count" aria-live="polite">불러오는 중…</span></div>
                 <div class="actions">
                     <div class="grid-search">
                         <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
@@ -166,7 +174,7 @@
                 <button type="button" id="excel-import" disabled>등록 미리보기</button></div>
             </section>
             <p class="context-note" id="data-hint" hidden></p>
-            <div id="grid" class="grid" aria-label="테이블 데이터"></div>
+            <div id="grid" class="grid" aria-label="테이블 데이터" aria-busy="true" data-waiting></div>
         </section>
 
         <section class="card" th:if="${page == 'users' and mainAdmin}" aria-label="사용자 연동">
@@ -279,8 +287,14 @@
         </section>
         <th:block th:if="${page == 'query'}">
             <section class="card" id="query-input">
-                <div class="panel-bar"><h2>SQL 편집기</h2><button class="primary" type="button" id="run-query"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4v16l14-8Z"/></svg>SQL 실행</button></div>
-                <div class="column-guide">
+                <div class="panel-bar">
+                    <h2>SQL 편집기</h2>
+                    <div class="actions">
+                        <button type="button" class="quiet editor-toggle" aria-expanded="true" aria-controls="query-guide sql-editor run-query">편집기 접기</button>
+                        <button class="primary" type="button" id="run-query"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4v16l14-8Z"/></svg>SQL 실행</button>
+                    </div>
+                </div>
+                <div class="column-guide" id="query-guide">
                     <div class="actions"><label for="table-selector">테이블 목록</label><select id="table-selector" disabled><option>불러오는 중…</option></select></div>
                     <p class="hint" id="columns-status" role="status"></p>
                     <ul id="query-columns" class="column-list" aria-label="선택한 테이블의 컬럼" hidden></ul>
@@ -418,6 +432,33 @@
         </th:block>
     </main>
 </div>
+<template id="value-filter" th:if="${page == 'explorer' || page == 'crud' || page == 'query'}">
+    <div class="value-filter">
+        <div class="value-commands" role="group" aria-label="정렬 및 필터">
+            <button type="button" data-sort="asc"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-6 6 6-6 6 6"/></svg>오름차순 정렬</button>
+            <button type="button" data-sort="desc"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></svg>내림차순 정렬</button>
+            <button type="button" data-sort="">정렬 해제</button>
+            <button type="button" class="value-reset">필터 해제</button>
+        </div>
+        <div class="value-search">
+            <select aria-label="값 검색 조건">
+                <option value="contains">포함</option><option value="notContains">제외</option>
+                <option value="equals">같음</option><option value="notEqual">다름</option>
+                <option value="startsWith">시작</option><option value="endsWith">끝</option>
+            </select>
+            <input type="search" placeholder="값 검색" aria-label="필터 값 검색" autocomplete="off">
+        </div>
+        <div class="value-summary">
+            <label><input type="checkbox"><span>전체 선택</span></label>
+            <span class="metric" role="status"></span>
+        </div>
+        <div class="value-list" role="group" aria-label="필터 값 목록"></div>
+        <div class="value-actions">
+            <button type="button" class="value-cancel">취소</button>
+            <button type="button" class="primary">적용</button>
+        </div>
+    </div>
+</template>
 <dialog th:if="${page == 'crud' && admin}" id="excel-dialog" aria-labelledby="excel-title" aria-describedby="excel-summary excel-null-summary excel-formulas">
     <header class="panel-bar"><h2 id="excel-title">파일 등록 확인</h2></header>
     <div class="form-fields">

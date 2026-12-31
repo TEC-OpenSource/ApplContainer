@@ -37,7 +37,7 @@ ApplContainer | DB 권한 및 설치 객체 사전 검토 요청
 
    계정명       ROLE 예시      사용 목적
    app_user     app_role       로그인, 사용자·권한 관리, 감사 이력 조회
-   crud_user    crud_role      업무 데이터 조회·변경, 파일 등록, 수정 되돌리기
+   crud_user    crud_role      업무 데이터 조회·변경, 파일 등록, 수정·삭제 되돌리기
    query_user   query_role     SQL Query의 읽기 전용 조회
    ddl_user     ddl_role       업무 테이블 생성·등록·구조 변경, 행 권한 관리
 
@@ -78,8 +78,8 @@ ApplContainer | DB 권한 및 설치 객체 사전 검토 요청
 
    log_data     이력 및 수정 관리  3개
      audit_log                데이터, 테이블 구조 및 관리 설정 변경 이력
-     update_undo              단일·일괄 UPDATE 되돌리기 정보
-     bulk_update_previews     일괄 UPDATE 미리보기와 실행 대상 확인 정보
+     update_undo              단일·일괄 UPDATE와 DELETE 되돌리기 정보
+     bulk_update_previews     일괄 UPDATE와 DELETE 미리보기 및 실행 대상 확인 정보
 
    DBA 직접 설치 기준 PostgreSQL 14개, MySQL 15개입니다.
    flyway_schema_history와 예제 업무 테이블은 생성하지 않습니다.

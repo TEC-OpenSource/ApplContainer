@@ -8,22 +8,13 @@ import sys
 import time
 from pathlib import Path
 
-from credentials import (IM_FINGERPRINT, IM_KEY, IM_TARGET, ROOT, VAULT, atomic, check_full_properties,
-                         check_port, env_path, prepare_im_key, read_settings, with_was_settings)
-
-
-# Only compare public values baked into the container by Compose. Application
-# reads its DB connection and pool from the encrypted files at each WAS start.
-WAS_DEFAULTS = {
-    'APP_BIND': '0.0.0.0', 'APP_PORT': '8080', 'ADMIN_USERNAME': 'admin',
-    'GRID_LIMIT': '3000', 'QUERY_LIMIT': '10000', 'QUERY_TIMEOUT': '10',
-    'QUERY_CONCURRENCY': '3', 'EXCEL_FILE_LIMIT': '4MB',
-    'EXCEL_REQUEST_LIMIT': '5MB', 'EXCEL_ROW_LIMIT': '10000',
-    'EXCEL_UNCOMPRESSED_LIMIT': '16MB',
-}
+from credentials import (IM_FINGERPRINT, IM_KEY, IM_TARGET, ROOT, VAULT, WAS_ADDITIONS, WAS_DEFAULTS, atomic,
+                         check_full_properties, check_port, env_path, prepare_im_key, read_settings,
+                         with_was_settings)
 
 
 def was_settings(full=False):
+    # Application reads its DB connection and pool from encrypted files at each WAS start.
     configured = read_settings(WAS_DEFAULTS)
     values = {key: configured.get(key) or default for key, default in WAS_DEFAULTS.items()}
     check_port('APP_PORT', values['APP_PORT'])
@@ -38,8 +29,9 @@ def was_settings(full=False):
 
 def changed_settings(item, expected):
     env = dict(entry.split('=', 1) for entry in item['Config'].get('Env', []) if '=' in entry)
-    # A WAS upgraded from an older package already uses the same default when this key is absent.
-    env.setdefault('EXCEL_UNCOMPRESSED_LIMIT', WAS_DEFAULTS['EXCEL_UNCOMPRESSED_LIMIT'])
+    # An upgraded WAS uses the same defaults when older containers lack these keys.
+    for key, default in WAS_ADDITIONS.items():
+        env.setdefault(key, default)
     bindings = item['HostConfig'].get('PortBindings') or {}
     ports = bindings.get('8080/tcp') or []
     changed = [key for key, value in expected.items()

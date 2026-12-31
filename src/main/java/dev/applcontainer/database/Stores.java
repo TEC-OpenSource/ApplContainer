@@ -143,8 +143,13 @@ public class Stores {
                     "SET SESSION " + mode
                             + ", time_zone='+00:00', innodb_lock_wait_timeout=5, lock_wait_timeout=5,"
                             + " information_schema_stats_expiry=0");
-        } else
+        } else {
+            // A managed table can change shape between SELECT * or RETURNING * calls.
+            // Keep parameter binding, but don't reuse named PostgreSQL plans across DDL.
+            if (role.equals("crud_user") || role.equals("query_user"))
+                config.addDataSourceProperty("prepareThreshold", "0");
             config.setConnectionInitSql("SET search_path TO pg_catalog; SET lock_timeout TO '5s'");
+        }
         return new Store(new HikariDataSource(config), schemas());
     }
 

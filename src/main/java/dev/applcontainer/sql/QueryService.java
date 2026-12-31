@@ -130,9 +130,12 @@ public class QueryService {
             try (var result = statement.executeQuery()) {
                 var columns = new ArrayList<Column>();
                 var md = result.getMetaData();
+                // A database may omit invisible columns from a wildcard selection.
+                boolean aligned = query.labels().size() == md.getColumnCount();
                 for (int i = 1; i <= md.getColumnCount(); i++) {
                     var type = Values.type(md.getColumnType(i), md.getColumnTypeName(i));
-                    columns.add(new Column(md.getColumnLabel(i), type.name()));
+                    String label = aligned ? query.labels().get(i - 1) : null;
+                    columns.add(new Column(label == null ? md.getColumnLabel(i) : label, type.name()));
                 }
                 var rows = new ArrayList<List<String>>();
                 while (rows.size() < limit && result.next()) {

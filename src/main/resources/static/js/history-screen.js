@@ -6,6 +6,8 @@ const operations = {
     INSERT: '행 등록', UPDATE: '행 수정', UNDO_UPDATE: '행 수정 되돌리기', DELETE: '행 삭제',
     UNDO_BULK_UPDATE: '일괄 수정 되돌리기 결과', UNDO_BULK_UPDATE_ROW: '일괄 수정 되돌린 행',
     BULK_UPDATE: '일괄 수정 결과', BULK_UPDATE_ROW: '일괄 수정한 행',
+    UNDO_DELETE: '행 삭제 되돌리기', BULK_DELETE: '일괄 삭제 결과', BULK_DELETE_ROW: '일괄 삭제한 행',
+    UNDO_BULK_DELETE: '일괄 삭제 되돌리기 결과', UNDO_BULK_DELETE_ROW: '일괄 삭제 복원 행',
     EXCEL_IMPORT: 'Excel 등록', CSV_IMPORT: 'CSV 등록', CREATE_TABLE: '테이블 생성',
     DROP_PREVIEW: '테이블 삭제 미리보기', DROP_TABLE: '테이블 삭제', DROP_RECOVERY: '테이블 삭제 결과 확인',
     REGISTER: '테이블 등록', ALTER_RECOVERY: '테이블 구조 복구', ALTER_PREVIEW: '테이블 구조 변경 미리보기', ALTER_TABLE: '테이블 구조 변경', TABLE_RESET: '테이블 데이터 초기화',
@@ -50,6 +52,14 @@ function relatedTitle(event) {
         case 'BULK_UPDATE':
         case 'BULK_UPDATE_ROW':
             return '이번 일괄 수정 이력';
+        case 'BULK_DELETE':
+        case 'BULK_DELETE_ROW':
+        case 'UNDO_BULK_DELETE':
+        case 'UNDO_BULK_DELETE_ROW':
+            return '이번 일괄 삭제 이력';
+        case 'DELETE':
+        case 'UNDO_DELETE':
+            return '원래 삭제와 되돌리기';
         case 'IM_CREATE':
         case 'IM_UPDATE':
         case 'IM_BLOCK':
@@ -188,7 +198,9 @@ async function loadPage(pages) {
     byId('history-prev').disabled = true;
     byId('history-next').disabled = true;
     byId('history-empty').hidden = true;
-    byId('history-body').replaceChildren();
+    const body = byId('history-body');
+    body.inert = true;
+    body.setAttribute('aria-busy', 'true');
     byId('history-count').textContent = '불러오는 중…';
     byId('history-heading').textContent = params.has('operationId') ? relatedTitle(selected) : '변경 이력';
     showMessage();
@@ -197,7 +209,7 @@ async function loadPage(pages) {
         if (current !== revision) return;
         cursors = pages;
         nextCursor = page.nextBeforeId;
-        byId('history-body').replaceChildren(...page.events.map(row));
+        body.replaceChildren(...page.events.map(row));
         byId('history-empty').textContent = params.size === 1 && params.has('requestId')
             ? '이 요청의 변경 이력이 없습니다. 요청 ID로 WAS 로그를 확인하세요.'
             : '조건에 맞는 이력이 없습니다.';
@@ -207,8 +219,14 @@ async function loadPage(pages) {
         byId('history-next').disabled = !nextCursor;
     } catch (error) {
         if (current !== revision) return;
+        body.replaceChildren();
         byId('history-count').textContent = '';
         showError(error);
+    } finally {
+        if (current === revision) {
+            body.inert = false;
+            body.setAttribute('aria-busy', 'false');
+        }
     }
 }
 

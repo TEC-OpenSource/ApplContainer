@@ -9,6 +9,7 @@ import dev.applcontainer.sql.QueryService;
 import dev.applcontainer.table.TableService;
 
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
@@ -66,6 +67,15 @@ public class Api {
         return data.page(id, limit, offset);
     }
 
+    @GetMapping("/tables/{id}/grid")
+    DataService.Grid grid(
+            @PathVariable long id,
+            @RequestParam(defaultValue = "0") int offset,
+            @RequestParam(required = false) String snapshot,
+            @RequestParam(defaultValue = "false") boolean refresh) {
+        return data.grid(id, offset, snapshot, refresh);
+    }
+
     @PostMapping("/tables/{id}/rows/sql/preview")
     DataService.MutationPreview previewSql(@PathVariable long id, @RequestBody DataService.SqlInput input) {
         return data.previewSql(id, input);
@@ -98,9 +108,16 @@ public class Api {
     }
 
     @DeleteMapping("/tables/{id}/rows")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    void delete(@PathVariable long id, @RequestBody Records.Change change) {
+    ResponseEntity<?> delete(@PathVariable long id, @RequestBody Records.Change change,
+            @RequestParam(defaultValue = "false") boolean undoable) {
+        if (undoable) return ResponseEntity.ok(data.editorDelete(id, change));
         data.change(id, "DELETE", change);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/tables/{id}/rows/delete/undo")
+    DataService.Restored undoDelete(@PathVariable long id, @RequestBody Records.BulkUndo receipt) {
+        return data.undoDelete(id, receipt);
     }
 
     @PostMapping("/admin/tables/{id}/excel/preview")

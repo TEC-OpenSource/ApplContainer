@@ -16,8 +16,9 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from credentials import (EXCEL_LIMIT_ENTRY, IM_KEY, IM_TARGET, env_path, prepare_im_key,
-                         read_settings, with_was_settings)
+from credentials import (ENDPOINT_FIELDS, IM_KEY, IM_TARGET, POOL_FIELDS, RUNTIME_FIELDS,
+                         RUNTIME_USERS, WAS_DEFAULTS, WAS_ENTRIES, env_path, full_properties,
+                         prepare_im_key, read_settings, with_was_settings)
 
 ARCHIVE = 'archives/application.oci.tar'
 REGISTRY_GRANT = 'db/migration/postgresql/V15__drop_registration.sql'
@@ -26,6 +27,7 @@ RELEASE = r'([0-9]+\.[0-9]+\.[0-9]+)'
 TAG = re.compile(r'localhost/applcontainer:' + RELEASE + r'-(amd64|arm64)')
 DOWNLOAD = re.compile(r'applcontainer-' + RELEASE + r'-linux-(amd64|arm64)\.tar')
 ENTRYPOINT = ['/bin/sh', '/opt/appl-scripts/start-service.sh', 'application']
+EXAMPLES = ('env.properties.example', 'db.properties.example')
 # start-service.sh is shared with the DB container and checked by compatible().
 HOST_TOOLS = (
     'scripts/start.sh', 'scripts/stop.sh', 'scripts/reset.sh', 'scripts/compose.sh',
@@ -126,7 +128,9 @@ def compatible(root, package, installed, incoming, engine):
 
 def tool_changes(root, package, installed, incoming):
     changes = []
-    for name in HOST_TOOLS:
+    for name in (*HOST_TOOLS, *EXAMPLES):
+        if name in EXAMPLES and name not in installed and name not in incoming:
+            continue
         verify(package, incoming, name)
         path = root / name
         if path.resolve() != path or (path.exists() and not path.is_file()):
@@ -190,7 +194,7 @@ def find_installation():
         names = ', '.join(name for name, _ in candidates)
         raise ValueError(f'기존 WAS가 여러 개입니다: {names}. COMPOSE_PROJECT_NAME으로 선택하세요.')
     name, root = candidates[0]
-    for path in ('deployment-target', 'deployment-engine', 'db.properties', '.vault/application/secrets.cms',
+    for path in ('deployment-target', 'deployment-engine', '.vault/application/secrets.cms',
                  '.keys/application/private.pem'):
         if not (root / path).is_file() or (root / path).resolve() != root / path:
             raise ValueError(f'기존 설치 파일이 없습니다: {root / path}. 폴더를 삭제했다면 신규 설치가 필요합니다. '
@@ -235,7 +239,120 @@ def application_entrypoint(value):
     return value == ENTRYPOINT or value == ' '.join(ENTRYPOINT)
 
 
-def creation_args(app, old, new, root=None, compose=''):
+def property_values(text, name):
+    values = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        match = re.fullmatch(r'\s*(?:export\s+)?([A-Za-z_][A-Za-z_0-9]*)\s*=(.*)', line)
+        if not match or match[1] in values:
+            raise ValueError(f'{name} {number}행의 설정 형식과 중복 여부를 확인하세요.')
+        values[match[1]] = match[2].strip()
+    return values
+
+
+def running_settings(app):
+    # Only recover public WAS settings. Never copy the whole container environment to disk.
+    env = dict(item.split('=', 1) for item in app['Config'].get('Env') or [] if '=' in item)
+    current = {key: env[key] for key in (*WAS_DEFAULTS, *POOL_FIELDS) if env.get(key)}
+    bindings = ((app.get('HostConfig') or {}).get('PortBindings') or {}).get('8080/tcp') or []
+    if len(bindings) == 1 and bindings[0].get('HostPort'):
+        current['APP_PORT'] = str(bindings[0]['HostPort'])
+        host = bindings[0].get('HostIp') or '0.0.0.0'
+        current['APP_BIND'] = '[' + host + ']' if ':' in host and not host.startswith('[') else host
+    port = re.match(r'jdbc:(?:postgresql|mysql)://(?:postgres|mysql):([0-9]+)/', env.get('DB_URL', ''))
+    if port:
+        current['DB_PORT'] = port[1]
+    return current
+
+
+def application_defaults(defaults, settings, engine, stored):
+    # Native DB installations keep connection details encrypted. The example login names are
+    # for new installations only. Older MySQL DBA installations can use just the APP login.
+    dba = settings.get('DB_OBJECTS_BY_DBA', '').lower() == 'true'
+    if dba and not (set(settings) & (RUNTIME_FIELDS - {'APP_USER', 'APP_PASSWORD'})):
+        for key in RUNTIME_FIELDS - {'APP_USER', 'APP_PASSWORD'}:
+            defaults.pop(key, None)
+    optional = {'DB_PORT'}
+    if engine == 'mysql':
+        optional.add('DB_NAME')
+    if not dba and settings.get('DB_USE_TRIGGERS', 'true').lower() != 'false':
+        optional.add('DB_SCHEMA')
+    for key in (RUNTIME_FIELDS | ENDPOINT_FIELDS) & defaults.keys():
+        defaults[key] = '@vault' if stored else ''
+    # A shared login can have its password specified under another use.
+    for key in RUNTIME_USERS:
+        login = settings.get(key)
+        if login and login != '@vault' and any(
+                other != key and settings.get(other) == login and settings.get(other.replace('_USER', '_PASSWORD'))
+                for other in RUNTIME_USERS):
+            optional.add(key.replace('_USER', '_PASSWORD'))
+    return optional
+
+
+def property_updates(root, package, incoming, mode, engine, app):
+    current = running_settings(app)
+    changes, required, added_env = {}, [], {}
+    for example in EXAMPLES:
+        if example not in incoming:
+            continue
+        database = example == 'db.properties.example'
+        path = root / 'db.properties' if database else env_path(root)
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(f'{path.name} 경로에 일반 설정 파일을 사용하세요.')
+        original = path.read_bytes() if path.exists() else None
+        settings = property_values((original or b'').decode('utf-8-sig'), path.name)
+        template = (full_properties(engine, package) if database and mode == 'full'
+                    else (package / example).read_text(encoding='utf8'))
+        defaults = property_values(template, example)
+        optional = set()
+        if database and mode == 'application':
+            if not settings:
+                raise ValueError('기존 db.properties를 복구하거나 외부 DB의 접속 정보, TLS와 이름 매핑을 '
+                                 '입력한 뒤 다시 실행하세요. 기존 WAS는 계속 실행됩니다.')
+            stored = (root / '.vault/application/secrets.cms').is_file()
+            optional = application_defaults(defaults, settings, engine, stored)
+        elif database:
+            optional = {'DB_SCHEMA'}
+            if engine == 'mysql':
+                optional.add('DB_NAME')
+        additions = {}
+        for key, default in defaults.items():
+            if key in settings:
+                value = settings[key]
+                if not database and value in ('""', "''"):
+                    value = ''
+                if not value and key not in optional and (database or not default):
+                    required.append(f'{path.name} / {key}')
+                continue
+            value = default
+            if not database or mode == 'full':
+                if key in ('APP_PORT', 'APP_BIND', 'DB_PORT'):
+                    value = current.get(key, '')
+                elif key in current and default:
+                    value = current[key]
+            if (not value and key not in optional) or any(ch in value for ch in '\r\n\0'):
+                required.append(f'{path.name} / {key}')
+            else:
+                additions[key] = value
+        if additions:
+            print(f'{path.name} 추가 예정: ' + ', '.join(additions), flush=True)
+            if not database:
+                added_env = additions
+            # Keep the original bytes, including comments, quoting, spacing and line endings.
+            content = original or b''
+            newline = b'\r\n' if b'\r\n' in content else b'\n'
+            if content and not content.endswith(b'\n'):
+                content += newline
+            changes[path.name] = original, content + b''.join(
+                f'{key}={value}'.encode('utf8') + newline for key, value in additions.items())
+    if required:
+        raise ValueError('다음 필수 설정을 기존 설치 폴더에 입력한 뒤 ./scripts/upgrade.sh --check를 다시 실행하세요.\n'
+                         + '\n'.join('  ' + item for item in required) + '\nWAS와 설정 파일은 변경하지 않았습니다.')
+    return changes, added_env
+
+
+def creation_args(app, old, new, root=None, compose='', added_env=None):
     # Only replay the packaged Podman Compose arguments, never a command string via a shell.
     args = list(app['Config'].get('CreateCommand') or [])
     if not application_entrypoint(app['Config'].get('Entrypoint')):
@@ -246,11 +363,14 @@ def creation_args(app, old, new, root=None, compose=''):
             or args.count('--name=' + app['Name'].lstrip('/')) != 1):
         raise ValueError('지원하는 Podman Compose WAS 생성 설정을 확인할 수 없습니다.')
     args = [arg for arg in args[2:-1] if arg not in ('-d', '--detach')]
-    if (root and EXCEL_LIMIT_ENTRY in compose and env_path(root).is_file()
-            and not any(v.startswith('EXCEL_UNCOMPRESSED_LIMIT=') for v in app['Config'].get('Env', []))):
-        limit = read_settings({'EXCEL_UNCOMPRESSED_LIMIT'}, root).get('EXCEL_UNCOMPRESSED_LIMIT')
-        if limit:
-            args.extend(['-e', 'EXCEL_UNCOMPRESSED_LIMIT=' + limit])
+    if root:
+        existing = {item.partition('=')[0] for item in app['Config'].get('Env') or []}
+        missing = [key for key, entry in WAS_ENTRIES.items() if entry in compose and key not in existing]
+        configured = read_settings(missing, root) if env_path(root).is_file() else {}
+        for key in missing:
+            value = configured.get(key) or (added_env or {}).get(key)
+            if value:
+                args.extend(['-e', key + '=' + value])
     if root and f'./{IM_KEY}:{IM_TARGET}:' in compose:
         mounted = [m for m in app.get('Mounts', []) if m['Destination'] == IM_TARGET]
         if not mounted:
@@ -294,24 +414,46 @@ def replace_tag(text, old, new):
     return result
 
 
-def stage_files(root, package, stage, installed, incoming, old, new, tools):
+def check_properties(root, properties):
+    for name, (original, _) in properties.items():
+        path = root / name
+        if (path.is_symlink() or (original is None and path.exists())
+                or (original is not None and (not path.is_file() or path.read_bytes() != original))
+                or (name == '.env' and env_path(root) != path)):
+            raise ValueError(f'업그레이드 도중 {name} 설정이 변경됐습니다. 다시 점검하세요.')
+
+
+def stage_files(root, package, stage, installed, incoming, old, new, tools, properties=None):
     staged = stage / 'next'
+    staged.mkdir(parents=True, exist_ok=True)
+    properties = properties or {}
     names = list(tools)
     sums = installed.copy()
     sums.update({name: incoming[name] for name in tools})
     changes = {}
     if old[:2] != new[:2]:
         changes['IMAGES.txt'] = (root / 'IMAGES.txt').read_text().replace(old[3], new[3])
-        for name in ['compose.yaml', *[n for n in installed if re.fullmatch(
-                r'compose/(postgres|mysql)/(application|full)\.yaml', n)]]:
-            changes[name] = with_was_settings(replace_tag((root / name).read_text(), old[0], new[0]))
         archive = staged / ARCHIVE
         archive.parent.mkdir(parents=True)
         shutil.copyfile(package / ARCHIVE, archive)
         verify(staged, incoming, ARCHIVE)
         sums[ARCHIVE] = incoming[ARCHIVE]
         names.append(ARCHIVE)
+    if old[:2] != new[:2] or properties:
+        for name in ['compose.yaml', *[n for n in installed if re.fullmatch(
+                r'compose/(postgres|mysql)/(application|full)\.yaml', n)]]:
+            original = (root / name).read_text()
+            content = replace_tag(original, old[0], new[0]) if old[:2] != new[:2] else original
+            updated = with_was_settings(content)
+            if updated != original:
+                changes[name] = updated
     stage_tools(package, staged, incoming, tools)
+    # Live settings may contain credentials. Never include them in the distribution manifest.
+    for name, (_, content) in properties.items():
+        path = staged / name
+        path.write_bytes(content)
+        path.chmod(0o600)
+        names.append(name)
     for name, content in changes.items():
         path = staged / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -328,7 +470,8 @@ def stage_files(root, package, stage, installed, incoming, old, new, tools):
             saved = stage / 'previous' / name
             saved.parent.mkdir(parents=True, exist_ok=True)
             os.link(path, saved)
-            shutil.copymode(path, staged / name)
+            if name not in properties:
+                shutil.copymode(path, staged / name)
             if name in HOST_TOOLS and path.suffix == '.sh':
                 (staged / name).chmod((path.stat().st_mode & 0o777) | 0o100)
     return names
@@ -393,21 +536,23 @@ def upgrade(root, package, check=False):
     previous, name = app['Id'], app['Name'].lstrip('/')
     if not healthy(previous):
         raise ValueError('기존 WAS 상태를 먼저 확인하세요.')
+    properties, added_env = property_updates(root, package, incoming, mode, engine, app)
     if not replace_was and not tools:
         # The previous upgrade script may have left its input tar in APP_HOME.
         verify(root, installed, ARCHIVE)
         verify(package, incoming, ARCHIVE)
         if installed[ARCHIVE] != incoming[ARCHIVE]:
             raise ValueError('같은 버전의 WAS 이미지 파일이 설치본과 다릅니다. 배포 파일을 확인하세요.')
-        print('이미 같은 WAS 이미지와 운영 스크립트가 설치되어 있습니다. DB와 설치 파일은 변경하지 않습니다.')
-        return
+        if not properties:
+            print('이미 같은 WAS 이미지와 운영 스크립트가 설치되어 있습니다. DB와 설치 파일은 변경하지 않습니다.')
+            return
     print(f'{mode.upper()} / {engine}  {old[0]} -> {new[0]}', flush=True)
     if tools:
         print('운영 파일 갱신 대상: ' + ', '.join(tools), flush=True)
     compose = with_was_settings((root / 'compose.yaml').read_text())
     prepare_im_key(root, compose, check=True)
     if replace_was:
-        command = creation_args(app, old[0], new[0], root, compose)
+        command = creation_args(app, old[0], new[0], root, compose, added_env)
     if check:
         if replace_was:
             verify(package, incoming, ARCHIVE)
@@ -417,10 +562,11 @@ def upgrade(root, package, check=False):
     stage.mkdir(mode=0o700)
     cleanup = True
     try:
-        names = stage_files(root, package, stage, installed, incoming, old, new, tools)
+        names = stage_files(root, package, stage, installed, incoming, old, new, tools, properties)
         if replace_was:
             prepare_image(stage, new)
             prepare_im_key(root, compose)
+        check_properties(root, properties)
         candidate = None
         changed = []
         try:
@@ -434,6 +580,7 @@ def upgrade(root, package, check=False):
                     raise ValueError('생성된 WAS 이미지 ID가 다릅니다.')
                 podman('start', candidate)
                 wait_ready(candidate)
+                check_properties(root, properties)
             for filename in names:
                 changed.append(filename)
                 os.replace(stage / 'next' / filename, root / filename)
@@ -458,6 +605,8 @@ def upgrade(root, package, check=False):
             if replace_was:
                 message += ' 기존 WAS 복구와 상태 확인을 완료했습니다.'
             raise ValueError(f'{failure} {message}') from None
+        if properties:
+            print('설정 항목 추가 완료: ' + ', '.join(properties), flush=True)
         print('업그레이드 완료: ' + new[0], flush=True)
     finally:
         if cleanup:

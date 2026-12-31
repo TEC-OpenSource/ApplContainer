@@ -2,6 +2,27 @@ export const byId = id => document.getElementById(id);
 export const admin = document.body.dataset.admin === 'true';
 export const page = document.body.dataset.page;
 
+let active = 0, activityTimer;
+
+// One indicator spans startup, concurrent requests and consecutive batches. Never delay the result.
+export async function withProgress(task) {
+    const bar = byId('activity');
+    if (++active === 1) {
+        clearTimeout(activityTimer);
+        if (bar.getAttribute('aria-hidden') === 'true')
+            activityTimer = setTimeout(() => bar.setAttribute('aria-hidden', 'false'), 150);
+    }
+    try {
+        return await task();
+    } finally {
+        if (--active === 0) {
+            clearTimeout(activityTimer);
+            if (bar.getAttribute('aria-hidden') === 'false')
+                activityTimer = setTimeout(() => bar.setAttribute('aria-hidden', 'true'), 100);
+        }
+    }
+}
+
 export function showMessage(text = '') {
     const box = byId('feedback');
     box.textContent = text;
@@ -33,7 +54,11 @@ export function showError(error, box = byId('feedback'), prefix = '') {
     box.hidden = false;
 }
 
-export async function request(path, method = 'GET', body) {
+export function request(path, method = 'GET', body) {
+    return withProgress(() => send(path, method, body));
+}
+
+async function send(path, method, body) {
     const headers = {Accept: 'application/json'};
     if (method !== 'GET') {
         headers[document.querySelector('meta[name="csrf-header"]').content] = document.querySelector('meta[name="csrf-token"]').content;
@@ -66,7 +91,7 @@ export function action(id, handler) {
         if (button.dataset.busy) return;
         button.dataset.busy = 'true';
         button.setAttribute('aria-busy', 'true');
-        try { await handler(); }
+        try { await withProgress(handler); }
         catch (error) { showError(error); }
         finally { delete button.dataset.busy; button.removeAttribute('aria-busy'); }
     });

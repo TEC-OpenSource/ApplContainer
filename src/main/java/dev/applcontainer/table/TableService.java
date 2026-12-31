@@ -17,7 +17,13 @@ public class TableService {
             TableInfo metadata,
             String readOnlyReason,
             long version,
-            List<String> protectedColumns) {}
+            Access.EditMode editMode,
+            List<String> protectedColumns) {
+        public static Details forEntry(Entry entry, TableInfo table, List<Access.Mapping> mappings) {
+            return new Details(entry.id(), table, table.readOnlyReason(), entry.version(), entry.editMode(),
+                    mappings.stream().map(Access.Mapping::column).toList());
+        }
+    }
 
     private final Access access;
     private final MetadataRepository metadata;
@@ -36,15 +42,7 @@ public class TableService {
     public Details detail(long id) {
         var actor = access.actor();
         var entry = access.entry(actor, id, false);
-        var t = checked(entry);
-        return new Details(
-                id,
-                t,
-                t.readOnlyReason(),
-                entry.version(),
-                actor.admin()
-                        ? List.of()
-                        : access.mappings(id).stream().map(Access.Mapping::column).toList());
+        return Details.forEntry(entry, checked(entry), actor.admin() ? List.of() : access.mappings(id));
     }
 
     public List<Entry> list() {
@@ -73,6 +71,7 @@ public class TableService {
                                     table,
                                     table.readOnlyReason(),
                                     e == null ? 0 : e.version(),
+                                    e == null ? null : e.editMode(),
                                     List.of());
                         })
                 .toList();

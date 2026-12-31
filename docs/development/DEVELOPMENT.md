@@ -31,10 +31,18 @@ PostgreSQL의 데이터 디렉터리는 명명된 볼륨 `database`에 저장합
 | `EXCEL_FILE_LIMIT`, `EXCEL_REQUEST_LIMIT`, `EXCEL_ROW_LIMIT` | 4MB, 5MB, 10000 | 파일·요청·등록 행 수 한도 |
 | `EXCEL_UNCOMPRESSED_LIMIT` | 16MB | Excel 미리보기와 등록 시 통합 문서 내부 파일의 압축 해제 크기 합계. 양수만 허용하며 CSV에는 적용하지 않음 |
 | `IM_SETTINGS_KEY`, `IM_DB_PASSWORD` | 없음 | IM 비밀번호 저장용 Base64 키 또는 WAS에서 제공하는 Oracle 조회 비밀번호 |
-| `GRID_LIMIT` | 3000 | Table Explorer와 Data Editor 화면의 최대 조회 행 수 |
+| `GRID_LIMIT` | 3000 | Table Explorer와 Data Editor의 최대 조회 행 수, 일괄 수정·삭제 한도 |
+| `GRID_INITIAL_ROWS` | 500 | 두 화면에서 먼저 표시할 행 수. 1 이상으로 지정하며 최대 `GRID_LIMIT`까지 적용 |
+| `CACHE_ENABLED` | true | 두 화면에서 Caffeine 캐시 사용 여부 |
+| `CACHE_METADATA_TTL`, `CACHE_DATA_TTL` | 600, 60 | 테이블 구조와 업무 데이터의 캐시 보관 시간(초) |
+| `CACHE_MAX_SIZE_MB` | 256 | WAS 한 대의 캐시 용량 한도(추정치, MB) |
 | `QUERY_LIMIT` | 10000 | SQL 결과 최대 행 수 |
 | `QUERY_TIMEOUT` | 10 | 조회 전용 DB 세션의 문장 제한 시간(초) |
 | `QUERY_CONCURRENCY` | 3 | 단일 WAS에서 동시에 실행할 수 있는 조회 요청 수 |
+
+Table Explorer와 Data Editor는 처음에 `GRID_INITIAL_ROWS`만큼 표시한 뒤 `GRID_LIMIT`까지 순차적으로 불러옵니다. 기본 키가 없는 테이블은 조회 한도까지 한 번에 불러옵니다.
+
+캐시 보관 시간과 용량은 1 이상의 정수로 지정합니다. 캐시는 WAS 한 대에서 사용하며 보관 시간은 캐시에 저장한 시점부터 계산합니다. 사용자 권한은 요청마다 확인합니다. DB에서 직접 변경한 내용은 캐시가 만료되거나 화면의 **새로고침**을 누르면 반영됩니다. SQL Query는 캐시를 사용하지 않습니다.
 
 `podman compose`는 설치된 Compose Provider를 사용합니다. `podman compose version`으로 실제 Provider를 확인할 수 있습니다. [Podman Compose 문서](https://docs.podman.io/en/stable/markdown/podman-compose.1.html)
 
@@ -45,7 +53,7 @@ PostgreSQL의 데이터 디렉터리는 명명된 볼륨 `database`에 저장합
 1. `env.properties`가 없는 디렉터리에서 다음 명령을 실행합니다. TLS를 사용하면 `db/tls/`에 [DB 서버의 CA 인증서](../database/DB-TLS.txt)를 등록합니다.
 
 ```sh
-podman build -f Containerfile -t localhost/applcontainer:2.5.2 .
+podman build -f Containerfile -t localhost/applcontainer:2.6.0 .
 cp deploy/application/env.properties.example env.properties
 mkdir -p db/tls db-site
 umask 077
@@ -108,6 +116,7 @@ sh scripts/local-compose.sh exec -T postgres psql -X -U postgres -d applcontaine
 | Eclipse Temurin | 25.0.5.1+2 LTS | 빌드·실행 단계 모두 같은 JDK 25 이미지 사용. [Temurin 릴리스](https://github.com/adoptium/temurin25-binaries/releases/tag/jdk-25.0.5.1%2B2) · [지원 정책](https://adoptium.net/support/) |
 | Spring Boot | 4.2.0 | 정식 릴리스. 공식 호환 범위 Java 17~27에 Java 25 포함. [시스템 요구사항](https://docs.spring.io/spring-boot/system-requirements.html) |
 | Spring MVC·JDBC / Security | 7.1.0 / 7.2.0 | Boot BOM 관리. [관리 의존성](https://docs.spring.io/spring-boot/appendix/dependency-versions/coordinates.html) |
+| Caffeine | 3.3.1 | Spring Boot BOM 관리. WAS 메모리에서 테이블 구조와 조회 결과의 보관 시간과 용량을 제한합니다. [Caffeine](https://github.com/ben-manes/caffeine) |
 | Thymeleaf / HikariCP / Jackson / Tomcat | 3.1.7.RELEASE / 7.1.0 / 3.1.8 / 11.0.27 | 서버 렌더링, 풀, JSON, 내장 WAS의 Boot 관리 버전. [관리 의존성](https://docs.spring.io/spring-boot/appendix/dependency-versions/coordinates.html) |
 | PostgreSQL | 18.7-trixie | PostgreSQL은 메이저 버전별 5년 지원. 최신 메이저는 19이며 Flyway가 검증한 18 계열의 최신 마이너를 선택. [버전 정책](https://www.postgresql.org/support/versioning/) · [Flyway 검증 범위](https://documentation.red-gate.com/flyway/reference/database-driver-reference/postgresql-database) |
 | MySQL / Connector/J | 9.7.4.1 LTS / 26.10.0 | 소스 설치에서 선택 가능. DB 이미지는 9.7 LTS 패치를 고정하고, 드라이버와 Flyway MySQL 모듈은 Spring Boot BOM을 사용. [설치와 호환성](../database/MYSQL.md) |

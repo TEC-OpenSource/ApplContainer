@@ -1,4 +1,4 @@
-import {page, showError} from './common.js';
+import {page, showError, withProgress} from './common.js';
 
 const navToggle = document.getElementById('nav-toggle');
 function toggleMenu(open) {
@@ -22,8 +22,12 @@ const screens = {
     tables: () => import('./table-screen.js')
 };
 try {
-    const screen = await screens[page]();
-    await screen.start();
+    await withProgress(async () => {
+        const screen = await screens[page]();
+        await screen.start();
+    });
 } catch (error) {
+    const placeholder = document.querySelector('#data-panel .grid[data-waiting]');
+    if (placeholder) placeholder.closest('.data-panel').hidden = true;
     showError(error);
 }

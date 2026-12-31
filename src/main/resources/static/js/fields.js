@@ -101,7 +101,7 @@ export function columnOptions(column, index, getter) {
         colId: 'c' + index, headerName: column.name, headerTooltip: column.name + ' · ' + column.type,
         valueGetter: getter, valueFormatter: params => params.value === null ? 'NULL' : String(params.value ?? ''),
         cellClassRules: {'null-value': params => params.value === null},
-        context: {column}, cellDataType: false, filter: 'agTextColumnFilter',
+        context: {column}, cellDataType: false,
         minWidth, flex: minWidth,
         ...(['INTEGER', 'DECIMAL', 'REAL'].includes(column.type) ? {comparator: numericOrder} : {})
     };

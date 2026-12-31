@@ -5,7 +5,7 @@ import dev.applcontainer.web.Problem;
 
 import java.util.*;
 
-/** Restricted literal DML. Only UPDATE accepts a non-primary-key equality predicate. */
+/** Restricted literal DML. UPDATE and DELETE require one non-NULL equality predicate. */
 public class MutationParser extends Tokens {
     public record Mutation(String operation, String conditionColumn, String conditionValue, Map<String, String> values) {}
 
@@ -47,8 +47,6 @@ public class MutationParser extends Tokens {
             }
             if (!take("WHERE")) throw Problem.invalid("변경할 행을 WHERE 컬럼 = 값으로 지정하세요.");
             conditionColumn = target.column(name()).name();
-            if (operation.equals("DELETE") && !conditionColumn.equals(target.primary().getFirst().name()))
-                throw Problem.invalid("삭제할 행은 기본 키로 지정하세요.");
             expect("=");
             conditionValue = literal();
             if (conditionValue == null) throw Problem.invalid("WHERE 조건에 NULL이 아닌 값을 입력하세요.");

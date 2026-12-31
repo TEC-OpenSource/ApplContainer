@@ -11,7 +11,7 @@ PostgreSQL과 MySQL 모두 스키마는 `용도_data`, 계정은 `용도_user`�
 | `table_data` | 사용자가 만든 업무 테이블 |
 | `policy_data` | 테이블 등록 정보, 조회·수정 권한, 파일 등록 요청 |
 | `hr_data` | 사용자 계정과 속성, EAI·IM 설정 |
-| `log_data` | 감사 이력, 수정 되돌리기 정보, Flyway 설치 이력 |
+| `log_data` | 감사 이력, 수정·삭제 되돌리기 정보, Flyway 설치 이력 |
 
 | 설정 항목 | 기본 DB 계정 | 용도 |
 |---|---|---|
@@ -36,7 +36,7 @@ Application 설치 시 최상위 `db.properties`에서 이름을 지정합니다
 | 업무 테이블 | `table_data=BUSINESS` | 화면에서 생성하는 업무 테이블의 스키마 |
 | 사용자 관리 | `hr_data=corp_hr`, `users=corp_users` | 사용자 관리 및 EAI·IM 설정 |
 | 테이블 및 권한 관리 | `policy_data=ACL`, `table_registry=TAB_INFO` | 테이블 등록과 권한 관리 |
-| 감사 이력 | `log_data=HISTORY`, `audit_log=corp_events` | 감사 이력과 수정 되돌리기 |
+| 감사 이력 | `log_data=HISTORY`, `audit_log=corp_events` | 감사 이력과 수정·삭제 되돌리기 |
 | 시스템 설치 이력 | `flyway_schema_history=INSTALL_LOG` | Flyway 사용 시 설치 이력. DBA 직접 설치에서는 생성하지 않음 |
 
 각 테이블 설정의 제목에는 해당 스키마의 논리 이름을 표시합니다. 위 예시에서 실제 테이블은 `corp_hr.corp_users`, `ACL.TAB_INFO`, `HISTORY.corp_events`입니다. 설치 이력도 `log_data` 설정을 따릅니다.

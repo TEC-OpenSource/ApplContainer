@@ -3,6 +3,7 @@ package dev.applcontainer.schema;
 import dev.applcontainer.audit.Audit;
 import dev.applcontainer.audit.EventContext;
 import dev.applcontainer.authorization.Access;
+import dev.applcontainer.data.GridCache;
 import dev.applcontainer.database.*;
 import dev.applcontainer.database.Stores.Store;
 import dev.applcontainer.metadata.*;
@@ -28,6 +29,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
     private final Store reader;
     private final Access access;
     private final MetadataRepository metadata;
+    private final GridCache grid;
     private final Dialect dialect;
     private final Audit audit;
     private final ObjectMapper json;
@@ -40,6 +42,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
             Store reader,
             Access access,
             MetadataRepository metadata,
+            GridCache grid,
             Dialect dialect,
             Audit audit,
             ObjectMapper json) {
@@ -51,6 +54,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
         this.reader = reader;
         this.access = access;
         this.metadata = metadata;
+        this.grid = grid;
         this.dialect = dialect;
         this.audit = audit;
     }
@@ -112,8 +116,10 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
         actor.requireAdmin();
         if (access.pendingTables().contains(name)) throw Problem.conflict();
         String operation = create == null ? "REGISTER" : "CREATE_TABLE";
-        return audit.attempt(
+        long id = audit.attempt(
                 actor.id(), null, name, operation, () -> applyDefinition(actor, name, create));
+        grid.refresh(id);
+        return id;
     }
 
     private long applyDefinition(Access.Actor actor, String name, TableDefinition create) {
@@ -245,6 +251,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
                 return new DropPlan(preview, op);
             });
             if (apply && dialect.mysql()) mysqlChanges.execute(actor.id(), plan.operation(), sql);
+            if (apply) grid.refresh(id);
             return plan.preview();
         });
     }
@@ -329,6 +336,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
                 return new Prepared(preview, operation, sql);
             });
             if (apply && dialect.mysql()) mysqlChanges.execute(actor.id(), prepared.operation(), prepared.sql());
+            if (apply) grid.refresh(id);
             return prepared.preview();
         });
     }

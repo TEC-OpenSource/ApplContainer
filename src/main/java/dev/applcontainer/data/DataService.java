@@ -9,9 +9,11 @@ import dev.applcontainer.database.*;
 import dev.applcontainer.database.Stores.Store;
 import dev.applcontainer.metadata.*;
 import dev.applcontainer.sql.MutationParser;
+import dev.applcontainer.table.TableService.Details;
 import dev.applcontainer.web.Problem;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.stereotype.Service;
 import org.springframework.util.unit.DataSize;
 
@@ -23,10 +25,11 @@ public class DataService {
     private final Store crud;
     private final Access access;
     private final DataRepository repo;
+    private final GridCache grid;
     private final MetadataRepository metadata;
     private final Audit audit;
     private final UpdateUndoRepository updates;
-    private final BulkUpdates bulkUpdates;
+    private final BulkMutations bulkMutations;
     private final ExcelUpload uploads;
     private final int max;
     private final long excelUncompressedBytes;
@@ -38,20 +41,22 @@ public class DataService {
             Store crud,
             Access access,
             DataRepository repo,
+            GridCache grid,
             MetadataRepository metadata,
             Audit audit,
             UpdateUndoRepository updates,
-            BulkUpdates bulkUpdates,
+            BulkMutations bulkMutations,
             ExcelUpload uploads,
             @Value("${app.excel-uncompressed-limit}") DataSize excelUncompressedLimit,
             @Value("${app.grid-limit}") int max) {
         this.crud = crud;
         this.access = access;
         this.repo = repo;
+        this.grid = grid;
         this.metadata = metadata;
         this.audit = audit;
         this.updates = updates;
-        this.bulkUpdates = bulkUpdates;
+        this.bulkMutations = bulkMutations;
         this.uploads = uploads;
         this.excelUncompressedBytes = excelUncompressedLimit.toBytes();
         if (excelUncompressedBytes < 1) throw new IllegalArgumentException("EXCEL_UNCOMPRESSED_LIMIT");
@@ -75,22 +80,59 @@ public class DataService {
                                     .limit(size)
                                     .map(v -> row(table, v, actor, grants))
                                     .toList();
-                    boolean limited = values.size() > size;
-                    boolean writable = table.readOnlyReason().isEmpty();
-                    boolean canInsert = actor.admin() && writable;
-                    boolean canEditRows = rows.stream().anyMatch(Row::editable)
-                            || writable && (limited || offset > 0)
-                                    && (actor.admin() || repo.hasEditableRow(c, table, grants));
-                    return new Page(rows, limited, size, offset, entry.version(), canInsert, canEditRows);
+                    return page(c, table, actor, entry, grants, rows, values.size() > size, size, offset);
                 });
     }
 
+    public record Grid(Details details, Page page, String snapshot) {}
+
+    public Grid grid(long id, int offset, String snapshot, boolean refresh) {
+        if (offset < 0 || offset >= max || offset > 0 && (refresh || snapshot == null))
+            throw Problem.invalid("조회 범위를 확인하세요.");
+        var actor = access.actor();
+        var entry = access.entry(actor, id, false);
+        return crud.transaction(c -> {
+            repo.lockForRead(c, entry.name(), entry.relation());
+            var grants = access.policy(entry, actor);
+            if (refresh) grid.refresh(id);
+            var view = grid.read(entry, actor, grants, max, offset, snapshot);
+            var table = view.table();
+            var rows = view.slice().values().stream()
+                    .map(value -> row(table, value.fields(), actor, grants, value.revision()))
+                    .toList();
+            var page = page(c, table, actor, entry, grants, rows, view.slice().more(), max, offset);
+            var details = offset == 0 ? Details.forEntry(entry, table, grants.mappings()) : null;
+            return new Grid(details, page, view.snapshot());
+        });
+    }
+
+    private Page page(java.sql.Connection c, TableInfo table, Access.Actor actor, Access.Entry entry,
+            Access.Policy grants, List<Row> rows, boolean limited, int limit, int offset) throws java.sql.SQLException {
+        boolean writable = table.readOnlyReason().isEmpty();
+        boolean canInsert = actor.admin() && writable;
+        boolean canEditRows = rows.stream().anyMatch(Row::editable)
+                || writable && (limited || offset > 0)
+                        && (actor.admin() || repo.hasEditableRow(c, table, grants));
+        return new Page(rows, limited, limit, offset, entry.version(), canInsert, canEditRows);
+    }
+
+    // CRUD commits independently of the outer policy transaction. Invalidate only after a successful commit.
+    private <T> T write(long id, ConnectionCallback<T> work) {
+        T result = crud.transaction(work);
+        grid.changed(id);
+        return result;
+    }
+
     public Row change(long id, String operation, Change change) {
-        return mutate(id, operation, change, false, null);
+        return mutate(id, operation, change, false, null).row();
     }
 
     public Row editorUpdate(long id, Change change) {
-        return mutate(id, "UPDATE", change, true, null);
+        return mutate(id, "UPDATE", change, true, null).row();
+    }
+
+    public AppliedBulk editorDelete(long id, Change change) {
+        return new AppliedBulk(1, mutate(id, "DELETE", change, true, null).deletion());
     }
 
     public Row undo(long id, Undo undo) {
@@ -98,14 +140,16 @@ public class DataService {
                 || undo.change().key() == null || undo.change().revision() == null || undo.change().values() == null)
             throw Problem.invalid("되돌릴 수정을 확인하세요.");
         try {
-            return mutate(id, "UNDO_UPDATE", undo.change(), false, undo);
+            return mutate(id, "UNDO_UPDATE", undo.change(), false, undo).row();
         } catch (Problem problem) {
             if (problem.status == org.springframework.http.HttpStatus.CONFLICT) throw new Problem.StaleUndo();
             throw problem;
         }
     }
 
-    private Row mutate(long id, String operation, Change change, boolean offerUndo, Undo undo) {
+    private record Mutated(Row row, BulkUndo deletion) {}
+
+    private Mutated mutate(long id, String operation, Change change, boolean offerUndo, Undo undo) {
         var actor = access.actor();
         boolean insert = operation.equals("INSERT");
         if (insert) actor.requireAdmin();
@@ -117,7 +161,7 @@ public class DataService {
                 () -> {
                     var entry = access.entry(actor, id, false);
                     if (change.version() != entry.version()) throw Problem.conflict();
-                    return crud.transaction(
+                    return write(id,
                         c -> {
                             repo.lockForRead(c, entry.name(), entry.relation());
                             var table = metadata.inspect(c, entry.name());
@@ -139,18 +183,19 @@ public class DataService {
                                     throw Problem.conflict();
                                 key = current.key();
                             }
-                            if (operation.equals("DELETE")) repo.delete(c, table, key);
-                            else {
-                                if (change.values() == null)
-                                    throw Problem.invalid("변경할 값을 입력하세요.");
-                                if (undo != null) updates.consume(c, table, actor.id(), id, undo);
-                                checkMappedColumns(actor, grants, change.values());
-                                after = repo.write(c, table, key, change.values(), insert);
-                                if (!actor.admin() && !grants.permits(table, after))
-                                    throw Problem.denied();
-                                key = after.get(pk.name());
-                            }
-                            Row result = after == null ? null : row(table, after, actor, grants);
+                            if (operation.equals("DELETE"))
+                                return new Mutated(null, bulkMutations.delete(c, actor, entry, table,
+                                        List.of(before), null, offerUndo));
+                            if (change.values() == null)
+                                throw Problem.invalid("변경할 값을 입력하세요.");
+                            if (undo != null) updates.consume(c, table, actor.id(), id, undo);
+                            checkMappedColumns(actor, grants, change.values());
+                            after = repo.write(c, table, key, change.values(), insert);
+                            if (insert) updates.invalidateDeleted(id, table, List.of(after));
+                            if (!actor.admin() && !grants.permits(table, after))
+                                throw Problem.denied();
+                            key = after.get(pk.name());
+                            Row result = row(table, after, actor, grants);
                             UUID operationId = undo == null ? null : undo.operationId();
                             if (undo != null && !updates.rowDigest(after).equals(undo.beforeRevision()))
                                 throw Problem.conflict();
@@ -171,7 +216,7 @@ public class DataService {
                             }
                             audit.group(crud, actor.id(), id, audit.rowKey(pk.name(), key),
                                     operation, before, after, operationId);
-                            return result;
+                            return new Mutated(result, null);
                         });
                 });
     }
@@ -185,10 +230,12 @@ public class DataService {
 
     public record BulkApply(long version, String sql, UUID confirmation) {}
 
-    public record MutationPreview(String operation, Map<String, String> before, Change change, BulkUpdates.Preview bulk) {}
+    public record MutationPreview(String operation, Map<String, String> before, Change change, BulkMutations.Preview bulk) {}
 
     public MutationPreview previewSql(long id, SqlInput input) {
-        return sqlMutation(access.actor(), id, input, null);
+        var actor = access.actor();
+        EventContext.stage("SQL_VALIDATION");
+        return sqlMutation(actor, id, input, new MutationParser(input.sql(), crud.names().mysql()), null);
     }
 
     public record AppliedBulk(int count, BulkUndo undo) {}
@@ -196,8 +243,11 @@ public class DataService {
     public AppliedBulk applyBulk(long id, BulkApply input) {
         if (input == null || input.confirmation() == null) throw Problem.invalid("변경 내용을 먼저 확인하세요.");
         var actor = access.actor();
-        return audit.attempt(actor.id(), id, null, "BULK_UPDATE", () -> {
-            var result = sqlMutation(actor, id, new SqlInput(input.version(), input.sql()), input.confirmation()).bulk();
+        EventContext.stage("SQL_VALIDATION");
+        var parser = new MutationParser(input.sql(), crud.names().mysql());
+        return audit.attempt(actor.id(), id, null, parser.at("DELETE") ? "BULK_DELETE" : "BULK_UPDATE", () -> {
+            var result = sqlMutation(actor, id, new SqlInput(input.version(), input.sql()), parser, input.confirmation()).bulk();
+            grid.changed(id);
             return new AppliedBulk(result.count(), result.undo());
         });
     }
@@ -210,7 +260,7 @@ public class DataService {
             var entry = access.entry(actor, id, false);
             if (entry.version() != receipt.version()) throw new Problem.StaleUndo();
             try {
-                return crud.transaction(c -> {
+                return write(id, c -> {
                     repo.lockForRead(c, entry.name(), entry.relation());
                     var table = metadata.inspect(c, entry.name());
                     if (!table.readOnlyReason().isEmpty()) throw Problem.conflict();
@@ -244,7 +294,30 @@ public class DataService {
         });
     }
 
-    private MutationPreview sqlMutation(Access.Actor actor, long id, SqlInput input, UUID confirmation) {
+    public record Restored(int count, Row row) {}
+
+    public Restored undoDelete(long id, BulkUndo receipt) {
+        if (receipt == null || receipt.operationId() == null || receipt.rows() == null || receipt.rows().isEmpty()
+                || receipt.rows().size() > max) throw Problem.invalid("되돌릴 삭제 내역을 확인하세요.");
+        var actor = access.actor();
+        var first = receipt.rows().getFirst();
+        boolean bulk = receipt.rows().size() > 1 || first != null && first.change() != null
+                && "BULK_DELETE".equals(first.change().revision());
+        return audit.attempt(actor.id(), id, null, bulk ? "UNDO_BULK_DELETE" : "UNDO_DELETE", () -> {
+            var entry = access.entry(actor, id, false);
+            if (entry.version() != receipt.version()) throw new Problem.StaleUndo();
+            return write(id, c -> {
+                repo.lockForRead(c, entry.name(), entry.relation());
+                var table = metadata.inspect(c, entry.name());
+                if (!table.readOnlyReason().isEmpty()) throw new Problem.StaleUndo();
+                var grants = access.policy(entry, actor);
+                var single = bulkMutations.restore(c, actor, entry, table, grants, receipt, bulk);
+                return new Restored(receipt.rows().size(), bulk ? null : row(table, single, actor, grants));
+            });
+        });
+    }
+
+    private MutationPreview sqlMutation(Access.Actor actor, long id, SqlInput input, MutationParser parser, UUID confirmation) {
         var entry = access.entry(actor, id, false);
         if (entry.version() != input.version()) throw Problem.conflict();
         return crud.transaction(c -> {
@@ -252,24 +325,25 @@ public class DataService {
             var table = metadata.inspect(c, entry.name());
             if (!table.readOnlyReason().isEmpty()) throw Problem.invalid(table.readOnlyReason());
             EventContext.stage("SQL_VALIDATION");
-            var command = new MutationParser(input.sql(), crud.names().mysql()).parse(table);
-            EventContext.stage(confirmation == null ? "MUTATION_PREVIEW" : "BULK_UPDATE");
+            var command = parser.parse(table);
+            String operation = "BULK_" + command.operation();
+            EventContext.stage(confirmation == null ? "MUTATION_PREVIEW" : operation);
             boolean insert = command.operation().equals("INSERT");
-            boolean bulk = command.operation().equals("UPDATE")
-                    && !table.primary().getFirst().name().equals(command.conditionColumn());
-            if (confirmation != null && !bulk) throw Problem.invalid("조건부 일괄 UPDATE를 확인하세요.");
+            boolean bulk = !insert && !table.primary().getFirst().name().equals(command.conditionColumn());
+            if (confirmation != null && !bulk) throw Problem.invalid("조건부 일괄 수정 또는 삭제를 확인하세요.");
             Row current = null;
             if (insert) actor.requireAdmin();
             else {
                 var grants = access.policy(entry, actor);
                 checkMappedColumns(actor, grants, command.values());
                 if (bulk) {
-                    repo.bindInputs(table, command.values(), false);
-                    return new MutationPreview("BULK_UPDATE", null, null, bulkUpdates.run(c, actor, entry,
+                    if (command.operation().equals("UPDATE")) repo.bindInputs(table, command.values(), false);
+                    return new MutationPreview(operation, null, null, bulkMutations.run(c, actor, entry,
                             table, grants, command, input.sql(), max, confirmation));
                 }
                 current = row(table, repo.locked(c, table, command.conditionValue()), actor, grants);
                 if (!current.editable()) throw Problem.denied();
+                if (command.operation().equals("DELETE")) repo.checkDeletion(c, table, List.of(current.values()));
             }
             if (!command.operation().equals("DELETE")) repo.bindInputs(table, command.values(), insert);
             var change = new Change(entry.version(), current == null ? null : current.key(),
@@ -313,7 +387,7 @@ public class DataService {
                 null,
                 format.auditOperation,
                 () -> uploads.withFile(format, bytes, actor.name(), file ->
-                        crud.transaction(
+                        write(id,
                                 c -> {
                                     repo.lockForRead(c, entry.name(), entry.relation());
                                     var table = metadata.inspect(c, entry.name());
@@ -348,7 +422,9 @@ public class DataService {
                                                 .orElseThrow(Problem::conflict);
                                     }
                                     var pk = table.primary().getFirst();
-                                    for (var after : repo.insertBatch(c, table, rows)) {
+                                    var inserted = repo.insertBatch(c, table, rows);
+                                    updates.invalidateDeleted(id, table, inserted);
+                                    for (var after : inserted) {
                                         audit.group(
                                                 crud,
                                                 actor.id(),
@@ -374,9 +450,14 @@ public class DataService {
 
     private Row row(
             TableInfo t, Map<String, String> values, Access.Actor actor, Access.Policy grants) {
+        return row(t, values, actor, grants, revision(t.relation(), values));
+    }
+
+    private Row row(TableInfo t, Map<String, String> values, Access.Actor actor, Access.Policy grants,
+            String revision) {
         String key = t.primary().size() == 1 ? values.get(t.primary().getFirst().name()) : null;
         boolean editable =
                 t.readOnlyReason().isEmpty() && (actor.admin() || grants.permits(t, values));
-        return new Row(values, key, revision(t.relation(), values), editable);
+        return new Row(values, key, revision, editable);
     }
 }

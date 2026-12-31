@@ -40,7 +40,8 @@ public class DataRepository {
             p.setInt(2, offset);
             try (var r = p.executeQuery()) {
                 var rows = new ArrayList<Map<String, String>>();
-                while (r.next()) rows.add(values(r));
+                var columns = columnNames(r);
+                while (r.next()) rows.add(values(r, columns));
                 return rows;
             }
         }
@@ -83,7 +84,7 @@ public class DataRepository {
                 while (r.next()) {
                     if (rows.size() == limit) {
                         if (lock) throw Problem.conflict();
-                        throw Problem.invalid("한 번에 " + limit + "행까지 수정할 수 있습니다. 조건을 좁히세요.");
+                        throw Problem.invalid("한 번에 " + limit + "행까지 변경할 수 있습니다. 조건을 좁히세요.");
                     }
                     rows.add(values(r));
                 }
@@ -120,10 +121,20 @@ public class DataRepository {
         }
     }
 
+    private String[] columnNames(ResultSet r) throws SQLException {
+        var metadata = r.getMetaData();
+        var names = new String[metadata.getColumnCount()];
+        for (int i = 0; i < names.length; i++) names[i] = metadata.getColumnName(i + 1);
+        return names;
+    }
+
     private Map<String, String> values(ResultSet r) throws SQLException {
-        var data = new LinkedHashMap<String, String>();
-        for (int i = 1; i <= r.getMetaData().getColumnCount(); i++)
-            data.put(r.getMetaData().getColumnName(i), Values.read(r, i));
+        return values(r, columnNames(r));
+    }
+
+    private Map<String, String> values(ResultSet r, String[] columns) throws SQLException {
+        var data = LinkedHashMap.<String, String>newLinkedHashMap(columns.length);
+        for (int i = 0; i < columns.length; i++) data.put(columns[i], Values.read(r, i + 1));
         return data;
     }
 
@@ -287,6 +298,52 @@ public class DataRepository {
             start = end;
         }
         return saved;
+    }
+
+    void checkDeletion(Connection c, TableInfo table, List<Map<String, String>> rows) throws SQLException {
+        // A receipt includes only this table. Never silently change dependent rows.
+        try (var keys = c.getMetaData().getExportedKeys(d.catalog(c), d.mysql() ? null : d.schema(), table.name())) {
+            while (keys.next()) {
+                int rule = keys.getShort("DELETE_RULE");
+                if (rule == DatabaseMetaData.importedKeyCascade || rule == DatabaseMetaData.importedKeySetNull
+                        || rule == DatabaseMetaData.importedKeySetDefault)
+                    throw Problem.invalid("삭제 시 다른 행도 변경되는 외래 키가 있어 삭제할 수 없습니다.");
+            }
+        }
+        for (var column : table.columns()) {
+            if (column.generated() && !column.autoIncrement()) continue;
+            if (column.type() == Values.OTHER)
+                throw Problem.invalid("원래 값으로 복원할 수 없는 컬럼이 있어 삭제할 수 없습니다.");
+            for (var row : rows) {
+                if (!row.containsKey(column.name())) throw Problem.conflict();
+                String value = row.get(column.name());
+                if (d.mysql() && column.autoIncrement() && "0".equals(value))
+                    throw Problem.invalid("자동 증가 값이 0인 행은 원래 키로 복원할 수 없습니다.");
+                column.bind(value);
+            }
+        }
+    }
+
+    // Only a verified deletion receipt may supply identity values. Never update an existing row.
+    Map<String, String> restore(Connection c, TableInfo table, Map<String, String> before) throws SQLException {
+        var columns = table.columns().stream().filter(col -> !col.generated() || col.autoIncrement()).toList();
+        String names = columns.stream().map(col -> d.quote(col.name())).collect(Collectors.joining(","));
+        String override = !d.mysql() && columns.stream().anyMatch(TableInfo.Column::autoIncrement)
+                ? " OVERRIDING SYSTEM VALUE" : "";
+        String sql = "INSERT INTO " + d.table(table.name()) + " (" + names + ")" + override
+                + " VALUES (" + String.join(",", Collections.nCopies(columns.size(), "?")) + ")";
+        try (var p = c.prepareStatement(sql)) {
+            int index = 1;
+            for (var col : columns) p.setObject(index++, col.bind(before.get(col.name())));
+            if (p.executeUpdate() != 1) throw Problem.conflict();
+        } catch (SQLException failure) {
+            if (failure.getSQLState() == null || !failure.getSQLState().startsWith("23")) throw failure;
+            var conflict = new Problem(org.springframework.http.HttpStatus.CONFLICT,
+                    "기본 키, 고유 키 또는 참조 제약조건과 충돌해 전체 복원을 취소했습니다.");
+            conflict.initCause(failure);
+            throw conflict;
+        }
+        return locked(c, table, before.get(table.primary().getFirst().name()));
     }
 
     void delete(Connection c, TableInfo t, String key) throws SQLException {

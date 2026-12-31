@@ -119,6 +119,8 @@ public record FailureDetail(String code, String message, String hint, String sta
             return new Reason("DB_DEADLOCK", "교착 상태로 DB가 작업을 중단했습니다. 새로고침 후 다시 시도하세요.", "반복되면 동시 작업의 잠금 순서를 확인하세요.");
         if ("40001".equals(state))
             return new Reason("DB_SERIALIZATION", "동시 작업이 충돌했습니다.", "최신 데이터를 다시 조회하고 변경 내용을 확인하세요.");
+        if ("MySQL".equals(db) && vendor == 3118)
+            return new Reason("DB_AUTH", "MySQL 계정이 잠겨 있습니다.", "DBA에게 해당 작업의 DB 계정 잠금 상태를 확인하세요.");
         if (state.startsWith("28") || vendor == 1045)
             return new Reason("DB_AUTH", "DB 인증에 실패했습니다.", "해당 작업의 DB 계정과 인증 설정을 확인하세요.");
         if ("3D000".equals(state) || vendor == 1049)

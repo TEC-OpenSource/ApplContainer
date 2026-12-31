@@ -38,6 +38,19 @@ EXCEL_FILE_LIMIT=20MB EXCEL_REQUEST_LIMIT=25MB \
 
 테스트 JVM의 최대 힙은 2GiB로 지정했습니다. 압축 해제 한도는 JVM 메모리 한도와 별개입니다. 실제 파일의 데이터와 서식에 따라 메모리 사용량과 처리 시간이 달라집니다. [운영 환경 등록 한도 설정](../operations/OPERATIONS.txt)
 
+## v2.6.0 폐쇄망 배포본 검증
+
+2026-12-31에 macOS ARM64, Rootless Podman 6.1.4, podman-compose 1.0.6에서 확인했습니다. Temurin JDK 25, PostgreSQL 18.7과 MySQL 9.7.4.1 이미지에서 Maven 테스트 254건이 통과했습니다. MySQL 8.4.7을 사용한 별도 실행에서도 254건이 통과했습니다. 두 실행 모두 39열, 20,000행 Excel 등록 테스트를 포함했습니다.
+
+- **배포 파일** · AMD64와 ARM64 tar의 SHA-256과 내부 파일 각 141개의 체크섬, 설치 스크립트 실행 권한, OCI 이미지의 CPU와 레이어 해시를 확인했습니다. 두 WAS의 JAR은 동일했고 Caffeine 3.3.1과 화면 변경이 포함됐습니다.
+- **업그레이드** · ARM64 PostgreSQL FULL v2.5.2에 예제 데이터를 등록한 뒤 별도 폴더에 푼 v2.6.0의 `./scripts/upgrade.sh --check`를 실행했습니다. 점검 중에는 설정이 바뀌지 않았고, 교체 후에는 `GRID_INITIAL_ROWS`와 캐시 설정 4개만 추가됐습니다. DB 컨테이너, 기존 설정값, DB 접속 정보, 개인 키와 IM 키는 유지됐습니다.
+- **신규 설치** · ARM64 MySQL FULL과 AMD64 에뮬레이션 환경의 PostgreSQL FULL을 설치했습니다. 업그레이드한 PostgreSQL을 포함한 세 환경에서 Chromium 브라우저 검사를 포함한 Python 테스트가 각각 140건 통과했습니다.
+- **조회와 일괄 삭제** · 세 환경에서 한글 컬럼 설명과 별칭으로 조회하고 첫 응답에 500행이 포함되는지 확인했습니다. 3,000행 중 990행을 미리 보고 삭제한 뒤 한 번에 되돌렸습니다. 전체 행의 기본 키와 컬럼 값이 원본과 일치했습니다.
+- **권한과 충돌** · 캐시에 데이터가 남아 있어도 권한 해제 후에는 조회와 삭제 복원이 거부됐습니다. 대상 중 일부의 값이나 수정 권한이 달라진 경우 전체 작업이 취소됐습니다. PostgreSQL에서 같은 표를 반복 조회한 뒤 컬럼을 추가해도 첫 조회부터 새 구조가 표시됐습니다.
+- **Application** · 별도 MySQL 8.4.7 컨테이너에 단일 스키마를 구성했습니다. ARM64 Application에서 생성한 DBA SQL 5개를 순서대로 실행했습니다. 최초 기동 시 메인 관리자를 만들고, 네 계정의 비밀번호가 `db.properties`에서 `@vault`로 변경된 것을 확인했습니다. WAS를 종료하고 다시 기동한 뒤에도 같은 예제 데이터 조회와 990행 삭제·복원이 통과했습니다.
+
+Application의 외부 DB 연결은 로컬 테스트 환경에서 TLS를 끄고 확인했습니다. 실제 AMD64 장비, Podman 4.4.1, 사내 Oracle·EAI·DRM 제품과 운영 부하 검증은 포함하지 않았습니다.
+
 ## v2.5.2 폐쇄망 배포본 검증
 
 2026-12-30에 macOS ARM64, Rootless Podman 6.1.4, podman-compose 1.0.6에서 확인했습니다. Temurin JDK 25, PostgreSQL 18.7과 MySQL 9.7.4.1 이미지에서 Maven 테스트 247건이 통과했습니다. MySQL 8.4.7에서 Excel 테스트 11건도 별도로 실행해 모두 통과했습니다. Whale 브라우저 검사를 포함한 Python 테스트 134건도 모두 통과했습니다.
