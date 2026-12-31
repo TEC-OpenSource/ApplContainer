@@ -106,7 +106,8 @@ public class ImSource {
         }
     }
 
-    public record Employee(String id, boolean employed, Map<String,String> attributes) {}
+    public enum Employment { EMPLOYED, RETIRED, UNKNOWN }
+    public record Employee(String id, Employment employment, Map<String,String> attributes) {}
 
     Connection open(Endpoint config, String password) throws SQLException {
         var properties = new Properties();
@@ -166,8 +167,11 @@ public class ImSource {
                             if (value != null && value.length() > 4096) throw Problem.invalid("속성 값이 4096자를 초과했습니다.");
                             attrs.put(mapping.getKey(), value);
                         }
-                        String status = r.getString(config.employmentColumn());
-                        employees.put(id,new Employee(id,status != null && status.strip().equalsIgnoreCase("Y"),attrs));
+                        // 공백이나 미확인 값은 로그인을 차단하되 퇴직으로 확정하지 않음
+                        String status = Objects.toString(r.getString(config.employmentColumn()),"").strip();
+                        Employment employment = "Y".equalsIgnoreCase(status) ? Employment.EMPLOYED
+                                : "N".equalsIgnoreCase(status) ? Employment.RETIRED : Employment.UNKNOWN;
+                        employees.put(id,new Employee(id,employment,attrs));
                     }
                 }
             }

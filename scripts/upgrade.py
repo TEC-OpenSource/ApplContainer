@@ -126,9 +126,9 @@ def compatible(root, package, installed, incoming, engine):
     return additions
 
 
-def tool_changes(root, package, installed, incoming):
+def tool_changes(root, package, installed, incoming, names=(*HOST_TOOLS, *EXAMPLES)):
     changes = []
-    for name in (*HOST_TOOLS, *EXAMPLES):
+    for name in names:
         if name in EXAMPLES and name not in installed and name not in incoming:
             continue
         verify(package, incoming, name)
@@ -423,14 +423,26 @@ def check_properties(root, properties):
             raise ValueError(f'업그레이드 도중 {name} 설정이 변경됐습니다. 다시 점검하세요.')
 
 
-def stage_files(root, package, stage, installed, incoming, old, new, tools, properties=None):
+def compose_changes(root, installed, old, new):
+    changes = {}
+    for name in ['compose.yaml', *[n for n in installed if re.fullmatch(
+            r'compose/(postgres|mysql)/(application|full)\.yaml', n)]]:
+        original = (root / name).read_text()
+        content = replace_tag(original, old[0], new[0]) if old[:2] != new[:2] else original
+        updated = with_was_settings(content)
+        if updated != original:
+            changes[name] = updated
+    return changes
+
+
+def stage_files(root, package, stage, installed, incoming, old, new, tools, properties=None, compose_files=None):
     staged = stage / 'next'
     staged.mkdir(parents=True, exist_ok=True)
     properties = properties or {}
     names = list(tools)
     sums = installed.copy()
     sums.update({name: incoming[name] for name in tools})
-    changes = {}
+    changes = compose_changes(root, installed, old, new) if compose_files is None else compose_files.copy()
     if old[:2] != new[:2]:
         changes['IMAGES.txt'] = (root / 'IMAGES.txt').read_text().replace(old[3], new[3])
         archive = staged / ARCHIVE
@@ -439,14 +451,6 @@ def stage_files(root, package, stage, installed, incoming, old, new, tools, prop
         verify(staged, incoming, ARCHIVE)
         sums[ARCHIVE] = incoming[ARCHIVE]
         names.append(ARCHIVE)
-    if old[:2] != new[:2] or properties:
-        for name in ['compose.yaml', *[n for n in installed if re.fullmatch(
-                r'compose/(postgres|mysql)/(application|full)\.yaml', n)]]:
-            original = (root / name).read_text()
-            content = replace_tag(original, old[0], new[0]) if old[:2] != new[:2] else original
-            updated = with_was_settings(content)
-            if updated != original:
-                changes[name] = updated
     stage_tools(package, staged, incoming, tools)
     # Live settings may contain credentials. Never include them in the distribution manifest.
     for name, (_, content) in properties.items():
@@ -511,7 +515,7 @@ def prepare_image(stage, new):
         raise ValueError('새 WAS 이미지 ID 또는 CPU가 배포 기록과 다릅니다.')
 
 
-def upgrade(root, package, check=False):
+def upgrade(root, package, check=False, settings_only=False):
     mode = (root / 'deployment-target').read_text().strip()
     engine = (root / 'deployment-engine').read_text().strip()
     if mode not in ('full', 'application') or engine not in ('postgres', 'mysql') or root == package:
@@ -523,6 +527,8 @@ def upgrade(root, package, check=False):
     old, new = application(root, installed), application(package, incoming)
     if old[2] != new[2]:
         raise ValueError('기존 WAS와 새 배포본의 CPU가 다릅니다.')
+    if settings_only and old[:2] != new[:2]:
+        raise ValueError('보관된 배포본의 버전 또는 이미지 ID가 기존 WAS와 다릅니다.')
     app = active_was(root, mode, engine)
     check_was_image(root, old, app)
     replace_was = old[:2] != new[:2]
@@ -532,37 +538,44 @@ def upgrade(root, package, check=False):
     if stage.exists() or stage.is_symlink():
         raise ValueError('이전 작업 파일이 남아 있습니다. .was-upgrade와 컨테이너 상태를 확인하세요.')
     additions = compatible(root, package, installed, incoming, engine)
-    tools = tool_changes(root, package, installed, incoming) + additions
+    if settings_only:
+        if additions:
+            raise ValueError('설정 보완 중에는 DB 설치 파일을 추가할 수 없습니다.')
+        tools = tool_changes(root, package, installed, incoming, EXAMPLES)
+    else:
+        tools = tool_changes(root, package, installed, incoming) + additions
     previous, name = app['Id'], app['Name'].lstrip('/')
     if not healthy(previous):
         raise ValueError('기존 WAS 상태를 먼저 확인하세요.')
     properties, added_env = property_updates(root, package, incoming, mode, engine, app)
-    if not replace_was and not tools:
+    compose_files = compose_changes(root, installed, old, new)
+    if not replace_was:
         # The previous upgrade script may have left its input tar in APP_HOME.
         verify(root, installed, ARCHIVE)
         verify(package, incoming, ARCHIVE)
         if installed[ARCHIVE] != incoming[ARCHIVE]:
             raise ValueError('같은 버전의 WAS 이미지 파일이 설치본과 다릅니다. 배포 파일을 확인하세요.')
-        if not properties:
-            print('이미 같은 WAS 이미지와 운영 스크립트가 설치되어 있습니다. DB와 설치 파일은 변경하지 않습니다.')
+        if not tools and not properties and not compose_files:
+            print('현재 버전에서 추가할 설정이나 변경할 파일이 없습니다.')
             return
     print(f'{mode.upper()} / {engine}  {old[0]} -> {new[0]}', flush=True)
     if tools:
         print('운영 파일 갱신 대상: ' + ', '.join(tools), flush=True)
-    compose = with_was_settings((root / 'compose.yaml').read_text())
+    if 'compose.yaml' in compose_files and not replace_was:
+        print('compose.yaml의 누락된 WAS 설정을 보완합니다.', flush=True)
+    compose = compose_files.get('compose.yaml') or (root / 'compose.yaml').read_text()
     prepare_im_key(root, compose, check=True)
     if replace_was:
         command = creation_args(app, old[0], new[0], root, compose, added_env)
     if check:
         if replace_was:
             verify(package, incoming, ARCHIVE)
-            replace_tag(compose, old[0], new[0])
         print('업그레이드 사전 점검 완료. 기존 WAS와 설치 파일을 변경하지 않았습니다.')
         return
     stage.mkdir(mode=0o700)
     cleanup = True
     try:
-        names = stage_files(root, package, stage, installed, incoming, old, new, tools, properties)
+        names = stage_files(root, package, stage, installed, incoming, old, new, tools, properties, compose_files)
         if replace_was:
             prepare_image(stage, new)
             prepare_im_key(root, compose)
@@ -607,7 +620,9 @@ def upgrade(root, package, check=False):
             raise ValueError(f'{failure} {message}') from None
         if properties:
             print('설정 항목 추가 완료: ' + ', '.join(properties), flush=True)
-        print('업그레이드 완료: ' + new[0], flush=True)
+        if not replace_was and (properties or compose_files):
+            print('WAS를 재기동하지 않았습니다. 직접 변경한 설정값은 ./scripts/stop.sh 후 ./scripts/start.sh로 적용하세요.')
+        print(('설정 보완 완료: ' if settings_only else '업그레이드 완료: ') + new[0], flush=True)
     finally:
         if cleanup:
             shutil.rmtree(stage)
@@ -625,7 +640,7 @@ def download_tag(path):
 
 def latest_package(home):
     installed = application(home, checksums(home))[0]
-    cpu = TAG.fullmatch(installed)[2]
+    release, cpu = TAG.fullmatch(installed).groups()
     candidates = {}
     for path in (home / 'upgrade/applcontainer', home / 'upgrade', home / 'applcontainer'):
         if (path / 'IMAGES.txt').is_file():
@@ -640,10 +655,16 @@ def latest_package(home):
 
     # Rank before checking the tar. A broken newest release must not select an older one.
     versions = {path: version(tag) for path, tag in candidates.items() if TAG.fullmatch(tag)[2] == cpu}
-    if not versions:
+    # Older scripts already moved the tar before the new settings merger could run.
+    # Never rank completed downloads or use one to replace the running WAS.
+    latest = max(versions.values(), default=None)
+    if latest is None or latest < version(installed):
+        completed = home / 'upgrade/completed' / f'applcontainer-{release}-linux-{cpu}.tar'
+        if completed.is_file():
+            return completed
+    if latest is None:
         raise ValueError(f'{home} 또는 upgrade 폴더에서 {cpu} 배포본을 찾지 못했습니다. '
                          f'applcontainer-X.Y.Z-linux-{cpu}.tar와 .sha256 또는 압축을 푼 폴더가 필요합니다. 발견: 0개')
-    latest = max(versions.values())
     matches = [path for path, number in versions.items() if number == latest]
     if len(matches) != 1:
         number = '.'.join(map(str, latest))
@@ -672,7 +693,7 @@ def directories(home, current, other):
 
 
 @contextmanager
-def unpack(package):
+def unpack(package, settings_only=False):
     if package.is_dir():
         yield package
         return
@@ -689,6 +710,9 @@ def unpack(package):
                 if (not name.parts or name.parts[0] != 'applcontainer' or '..' in name.parts
                         or not (entry.isfile() or entry.isdir())):
                     raise ValueError('배포 파일에 허용되지 않은 경로 또는 형식이 있습니다.')
+                if settings_only and entry.name in ('applcontainer/archives/postgres.oci.tar',
+                                                    'applcontainer/archives/mysql.oci.tar'):
+                    continue
                 path = Path(tmp) / name
                 if entry.isdir():
                     path.mkdir(parents=True, exist_ok=True)
@@ -734,6 +758,9 @@ def archive_download(root, files):
 def apply_package(root, package, check=False):
     files = {}
     expected = download_tag(package)
+    settings_only = bool(expected and package.parent == root / 'upgrade/completed')
+    if settings_only:
+        print('현재 버전의 보관 파일로 설정만 점검합니다. WAS와 DB는 교체하지 않습니다.', flush=True)
     if expected and not package.is_file():
         raise ValueError('배포 tar 파일을 확인하세요: ' + package.name)
     if not check and expected and package.parent in (root, root / 'upgrade'):
@@ -741,12 +768,12 @@ def apply_package(root, package, check=False):
             if not path.is_file() or path.is_symlink():
                 raise ValueError('반입한 tar와 체크섬은 일반 파일이어야 합니다.')
             files[path] = path.lstat()
-    with unpack(package) as incoming:
+    with unpack(package, settings_only) as incoming:
         if (incoming / 'deployment-target').exists():
             raise ValueError('새 배포본에서는 설치 방식을 선택하지 마세요.')
         if expected and expected != application(incoming, checksums(incoming))[0]:
             raise ValueError('tar 파일 이름의 버전 또는 CPU가 IMAGES.txt와 다릅니다: ' + package.name)
-        upgrade(root, incoming, check)
+        upgrade(root, incoming, check, settings_only)
     if files:
         try:
             archive_download(root, files)

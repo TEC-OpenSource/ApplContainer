@@ -116,7 +116,7 @@ public class DataService {
         return new Page(rows, limited, limit, offset, entry.version(), canInsert, canEditRows);
     }
 
-    // CRUD commits independently of the outer policy transaction. Invalidate only after a successful commit.
+    // 업무 데이터와 권한 조회의 트랜잭션이 달라 업무 데이터 커밋 후에만 캐시를 갱신
     private <T> T write(long id, ConnectionCallback<T> work) {
         T result = crud.transaction(work);
         grid.changed(id);
@@ -171,6 +171,7 @@ public class DataService {
                             String key = change.key();
                             Map<String, String> before = null, after = null;
                             if (!insert) {
+                                // 화면을 연 뒤 담당자가 바뀔 수 있어 행 잠금을 얻은 뒤 DB의 현재 값으로 권한과 충돌을 확인
                                 EventContext.stage("ROW_LOCK");
                                 before = repo.locked(c, table, key);
                                 EventContext.stage(operation);
@@ -397,6 +398,7 @@ public class DataService {
                                     if (!parsed.errors().isEmpty())
                                         throw new ExcelRows.Invalid(parsed.errors());
                                     var rows = parsed.rows();
+                                    // 등록 요청과 행을 함께 커밋하고 동일한 파일을 같은 요청 ID로 재전송하면 기존 건수를 반환
                                     int claimed;
                                     try { claimed =
                                             crud.statement(

@@ -204,7 +204,9 @@ CHECK_NOTES = {
 
 
 def native_guide(engine, names):
-    guide = ROOT / 'docs/installation' / ('DBA-' + engine.upper() + '.txt')
+    # 운영 스크립트만 갱신한 기존 설치에는 이전 경로에 DBA 안내가 남아 있습니다.
+    docs = ROOT / 'docs/guide' if (ROOT / 'docs/guide').is_dir() else ROOT / 'docs'
+    guide = docs / 'installation' / ('DBA-' + engine.upper() + '.txt')
     layout = '단일 구성' if single_schema(names) else '분리 구성'
     lines = [f'이번 설치 대상 | {layout}', '']
     if len({names[LOGINS[key]] for key in RUNTIME_USERS}) < len(RUNTIME_USERS):

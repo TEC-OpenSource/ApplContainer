@@ -2,7 +2,7 @@ import {action, describeStructure, byId, request, requestReference, searchOption
 
 const operations = {
     EAI_SETTINGS: 'EAI 로그인 설정', IM_SETTINGS: 'IM 동기화 설정', IM_SYNC: 'IM 동기화',
-    IM_CREATE: 'IM 계정 생성', IM_UPDATE: 'IM 계정 갱신', IM_BLOCK: 'IM 로그인 차단',
+    IM_CREATE: 'IM 계정 생성', IM_UPDATE: 'IM 계정 갱신', IM_BLOCK: '로그인 차단',
     INSERT: '행 등록', UPDATE: '행 수정', UNDO_UPDATE: '행 수정 되돌리기', DELETE: '행 삭제',
     UNDO_BULK_UPDATE: '일괄 수정 되돌리기 결과', UNDO_BULK_UPDATE_ROW: '일괄 수정 되돌린 행',
     BULK_UPDATE: '일괄 수정 결과', BULK_UPDATE_ROW: '일괄 수정한 행',

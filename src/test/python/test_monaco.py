@@ -20,13 +20,33 @@ class MonacoTest(unittest.TestCase):
 
             def enter_sql(selector, sql):
                 # Calling getEditors() during module loading initializes incomplete services.
-                page.locator(selector + '[data-editor-ready="true"] .view-lines').click()
+                lines = page.locator(selector + '[data-editor-ready="true"] .view-lines')
+                lines.click()
                 page.keyboard.insert_text(sql)
+                bar = page.locator('.panel-bar:has(.editor-toggle)')
+                toggle = bar.locator('.editor-toggle')
+
+                def header_layout():
+                    return [item.bounding_box() for item in (bar, bar.locator('h2'), toggle)]
+
+                expanded = header_layout()
+                toggle.click()
+                expect(toggle).to_have_attribute('aria-expanded', 'false')
+                expect(page.locator(selector)).to_be_hidden()
+                self.assertEqual(expanded, header_layout())
+                toggle.press('Enter')
+                expect(toggle).to_have_attribute('aria-expanded', 'true')
+                expect(lines).to_have_text(sql)
+                self.assertEqual(expanded, header_layout())
 
             for _ in range(2):
                 page.click('a[href="/query"]')
                 enter_sql('#sql-editor', "SELECT code FROM test_input WHERE code = 'S001'")
                 page.click('#run-query')
+                expect(page.locator('#query-results .ag-cell')).to_have_text('S001')
+                expect(page.locator('#sql-editor')).to_be_hidden()
+                page.get_by_role('button', name='편집기 펼치기').click()
+                expect(page.locator('#sql-editor .view-lines')).to_contain_text('S001')
                 expect(page.locator('#query-results .ag-cell')).to_have_text('S001')
 
                 page.click('a[href="/crud"]')

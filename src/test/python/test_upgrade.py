@@ -208,6 +208,75 @@ class UpgradeTest(unittest.TestCase):
                 self.assertIn(key + '=@vault', db.read_text().splitlines())
             self.assertEqual(vault.read_bytes(), b'encrypted')
 
+    def test_completed_release_repairs_settings_after_legacy_upgrade(self):
+        env, db = self.property_upgrade()
+        db.write_text(db.read_text().replace('DB_CONNECTION_TIMEOUT_MS=10000\n', ''))
+        compose = self.root / 'compose.yaml'
+        compose.write_text(compose.read_text() + '      GRID_LIMIT: ${GRID_LIMIT:-3000}\n')
+        self.update_file(self.root, 'env.properties.example', 'GRID_INITIAL_ROWS=500\n')
+        installed_tool = (self.root / 'scripts/upgrade.py').read_bytes()
+        completed = self.root / 'upgrade/completed'
+        tar, checksum = self.download(completed)
+        (self.root / 'applcontainer-1.2.0-linux-arm64.tar').touch()
+        pair = upgrade['directories'](self.root, self.root / 'scripts', None)
+        self.assertEqual(pair, (self.root, tar))
+        before = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        apply = upgrade['apply_package']
+        with patch.dict(apply.__globals__, active_was=lambda *_: self.app, healthy=lambda _: True,
+                        podman=self.fail), patch('builtins.print') as output:
+            apply(*pair, check=True)
+            self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
+            apply(*pair)
+            self.assertIn('GRID_INITIAL_ROWS=123', env.read_text())
+            self.assertIn('CACHE_ENABLED=true', env.read_text().splitlines())
+            self.assertIn('DB_CONNECTION_TIMEOUT_MS=10000', db.read_text().splitlines())
+            self.assertIn('DB_PORT=5544', db.read_text().splitlines())
+            self.assertIn(credentials.WAS_ENTRIES['CACHE_ENABLED'], compose.read_text())
+            self.assertEqual((self.root / 'scripts/upgrade.py').read_bytes(), installed_tool)
+            for path in (tar, checksum):
+                self.assertEqual(path.read_bytes(), before[path])
+            self.assertNotIn('private-value', str(output.call_args_list))
+            with patch('os.replace') as replace:
+                apply(*pair)
+                replace.assert_not_called()
+
+    def test_same_version_repairs_compose_even_after_manually_adding_properties(self):
+        env, db = self.property_upgrade()
+        apply = upgrade['upgrade']
+        with patch.dict(apply.__globals__, active_was=lambda *_: self.app,
+                        healthy=lambda _: True, podman=self.fail), patch('builtins.print'):
+            apply(self.root, self.package)
+            original = env.read_bytes(), db.read_bytes()
+            compose = self.root / 'compose.yaml'
+            compose.write_text(compose.read_text() + '      GRID_LIMIT: ${GRID_LIMIT:-3000}\n')
+            apply(self.root, self.package, check=True)
+            self.assertNotIn('CACHE_ENABLED:', compose.read_text())
+            apply(self.root, self.package)
+            self.assertEqual(compose.read_text().count(credentials.WAS_ENTRIES['CACHE_ENABLED']), 1)
+            self.assertEqual((env.read_bytes(), db.read_bytes()), original)
+
+    def test_completed_release_cannot_replace_was_or_bypass_verification(self):
+        self.property_upgrade()
+        completed = self.root / 'upgrade/completed'
+        tar, checksum = self.download(completed)
+        apply = upgrade['apply_package']
+        with patch.dict(apply.__globals__, active_was=lambda *_: self.app, healthy=lambda _: True,
+                        podman=self.fail, stage_files=self.fail), patch('builtins.print'):
+            checksum.write_text('0' * 64 + '  ' + tar.name + '\n')
+            with self.assertRaisesRegex(ValueError, '체크섬'):
+                apply(self.root, tar)
+            self.update_file(self.package, 'IMAGES.txt',
+                             (self.package / 'IMAGES.txt').read_text().replace(self.old[1], 'a' * 64))
+            tar, _ = self.download(completed)
+            with self.assertRaisesRegex(ValueError, '이미지 ID'):
+                apply(self.root, tar)
+            self.package_files(self.package, '1.4.0')
+            newer, _ = self.download(completed)
+            with self.assertRaisesRegex(ValueError, '버전'):
+                apply(self.root, newer)
+            pending, _ = self.download(self.root)
+            self.assertEqual(upgrade['directories'](self.root, self.root, None), (self.root, pending))
+
     def test_property_changes_roll_back_on_failed_final_health_check(self):
         _, db = self.property_upgrade()
         db.write_text(db.read_text().replace('DB_POOL_SIZE=8\n', ''))
@@ -340,8 +409,9 @@ class UpgradeTest(unittest.TestCase):
             for path, content in original.items():
                 self.assertFalse(path.exists())
                 self.assertEqual((completed / path.name).read_bytes(), content)
-            with self.assertRaisesRegex(ValueError, '0개'):
-                upgrade['directories'](self.root, self.root, None)
+            pair = upgrade['directories'](self.root, self.root, None)
+            self.assertEqual(pair, (self.root, completed / files[0].name))
+            apply(*pair)
             self.update_file(self.package, upgrade['ARCHIVE'], 'other')
             tar, checksum = self.download(self.root)
             with self.assertRaisesRegex(ValueError, '설치본과 다릅니다'):

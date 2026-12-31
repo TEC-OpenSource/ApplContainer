@@ -63,7 +63,7 @@ public class Access {
         this.app = app;
     }
 
-    // One database-wide fence. Requests overlap, policy/schema writers wait for readers to finish.
+    // 조회는 동시에 허용하고 권한·구조 변경은 기존 요청의 트랜잭션이 끝날 때까지 대기
     public void fence(boolean exclusive) {
         app.statement(
                         app.names().mysql()
@@ -79,6 +79,7 @@ public class Access {
     public Actor actor() {
         fence(false);
         var authentication = SecurityContextHolder.getContext().getAuthentication();
+        // 퇴직이나 계정 차단 전 세션이 재사용되지 않도록 로그인 당시의 계정·EAI 설정 버전을 대조
         var employee = authentication.getPrincipal() instanceof dev.applcontainer.authentication.EaiAuthentication.Employee e ? e : null;
         var actor =
                 app.statement(

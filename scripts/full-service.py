@@ -12,6 +12,8 @@ from credentials import (IM_FINGERPRINT, IM_KEY, IM_TARGET, ROOT, VAULT, WAS_ADD
                          check_full_properties, check_port, env_path, prepare_im_key, read_settings,
                          with_was_settings)
 
+GUIDE = 'docs/guide' if (ROOT / 'docs/guide').is_dir() else 'docs'
+
 
 def was_settings(full=False):
     # Application reads its DB connection and pool from encrypted files at each WAS start.
@@ -124,7 +126,7 @@ def protect_database(project, engine):
             raise ValueError(f'FULL 기동 중단: {project} 프로젝트의 기존 DB 볼륨({volume})을 확인했습니다. '
                              '컨테이너와 볼륨은 변경하지 않았습니다. 원래 설치의 env.properties, db.properties, '
                              '.keys와 .vault를 함께 복원한 뒤 ./scripts/start.sh를 실행하세요. '
-                             '원본이 없으면 볼륨을 보존하고 docs/operations/TROUBLESHOOTING.txt 15번을 확인하세요.')
+                             f'원본이 없으면 볼륨을 보존하고 {GUIDE}/operations/TROUBLESHOOTING.txt 15번을 확인하세요.')
         if result.returncode != 1:
             raise ValueError(f'DB 볼륨 {volume}을 확인할 수 없어 기동을 중단합니다. Podman 상태를 확인하세요.')
 
@@ -161,7 +163,7 @@ def verify_application(item, project, origin):
         issues.append('추가 볼륨 또는 마운트(Mounts)')
     if issues:
         raise ValueError('Application WAS 교체 중단. 배포본과 다른 항목: ' + ', '.join(issues)
-                         + '. docs/operations/TROUBLESHOOTING.txt 15번을 확인하세요.')
+                         + f'. {GUIDE}/operations/TROUBLESHOOTING.txt 15번을 확인하세요.')
 
 
 def replacement(project, preflight=False):
@@ -240,7 +242,7 @@ def replace_application(project, old, origin):
                 restored = True
         except (ValueError, OSError, subprocess.CalledProcessError) as error:
             raise ValueError(f'WAS 교체 복구 중단. podman ps -a에서 기존 WAS {previous[:12]}와 {name}을 확인하세요. '
-                             'docs/operations/TROUBLESHOOTING.txt 15번을 참고하세요.') from error
+                             f'{GUIDE}/operations/TROUBLESHOOTING.txt 15번을 참고하세요.') from error
         status = '기존 WAS를 다시 기동했습니다.' if restored else '기존 컨테이너를 중지 상태로 보존했습니다.'
         raise ValueError(f'새 WAS 기동 실패. {status} {failure}') from None
     (ROOT / '.was-replace').unlink()

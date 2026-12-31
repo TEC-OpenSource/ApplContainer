@@ -19,17 +19,19 @@
 ## 주요 기능
 
 - **테이블 탐색** · 등록한 테이블의 행을 검색·정렬·필터링하고 현재 조회 결과를 Excel(.xlsx) 또는 CSV로 다운로드
+- **컬럼 표시** · Table Explorer와 Data Editor는 컬럼 설명(`COMMENT`)이 있으면 설명을, 없으면 실제 컬럼명을 표시함. 제목에 마우스를 올리면 실제 컬럼명과 자료형을 확인할 수 있음
 - **단계별 조회** · Table Explorer와 Data Editor에서 기본 500행을 먼저 표시한 뒤 조회 한도까지 불러옴. 두 화면은 테이블 구조와 데이터를 WAS 메모리에 보관하며 사용자 권한은 요청마다 확인함
 - **행 관리** · Data Editor에서 폼이나 SQL로 행을 등록·수정·삭제. 여러 사용자가 같은 행을 변경하면 충돌을 표시함
 - **여러 행 수정·삭제** · Data Editor에서 `UPDATE` 또는 `DELETE` 조건에 맞는 행을 미리 확인한 뒤 일괄 적용
 - **Excel·CSV 등록** · 관리자가 Excel(.xlsx) 또는 CSV 파일로 여러 행을 등록. 한 행이라도 저장에 실패하면 전체 등록을 취소함
-- **SQL 조회** · 읽기 전용 트랜잭션에서 `SELECT`를 실행하고 결과·실행 시간을 표시. JOIN에 포함된 모든 테이블의 조회 권한을 확인함
+- **SQL 조회** · 읽기 전용 트랜잭션에서 `SELECT`를 실행하고 JOIN에 포함된 모든 테이블의 조회 권한을 확인함. 결과와 다운로드 파일의 열 제목은 **`AS` 별칭 → 컬럼 설명(`COMMENT`) → 실제 컬럼명** 순으로 표시함
 - **SQL 자동완성** · SQL Query, Data Editor, 테이블 생성·구조 변경 화면에서 빈 편집기에 표시된 예시를 `Tab`으로 입력
 - **테이블 구조 변경** · `CREATE TABLE`로 테이블을 생성하고 `ALTER TABLE`로 컬럼과 키를 변경. 변경 전후 구조, 삭제될 값과 권한 영향을 확인한 뒤 기존 테이블에 직접 적용함
 - **테이블 삭제** · 관리자가 등록된 업무 테이블의 데이터 건수와 권한을 확인하고 테이블 이름을 입력해 삭제함. 삭제 이력은 History Management에서 조회
 - **사용자 관리** · 관리자는 계정 상태와 사용자 속성을 관리. 관리자 권한 변경은 메인 관리자만 가능하며 기존 로그인 세션에도 반영됨
 - **EAI 로그인과 IM 동기화** · 메인 관리자가 로그인·로그아웃 연동을 설정하고 Oracle 인사정보로 계정과 속성을 동기화함. 전체·사번별·일일 증분 동기화를 지원함
-- **권한과 감사 이력** · 전체 사용자 또는 지정한 사용자에게 조회를 허용. 테이블마다 사용자 속성 매핑과 특정 행 지정 중 하나를 선택해 수정·삭제를 허용함. 데이터와 권한 변경 이력을 기록함
+- **계정 상태** · IM 전체 조회에서 누락된 계정은 로그인을 차단함. 기존 IM 계정의 재직 값이 `N`이면 퇴직으로 표시하고 이후 동기화에서도 퇴직 상태를 유지함
+- **권한과 감사 이력** · 모든 활성 사용자에게 조회를 허용하거나 활성 일반 사용자를 개별 지정함. 테이블마다 사용자 속성 매핑과 특정 행 지정 중 하나를 선택해 수정·삭제를 허용함. 데이터와 권한 변경 이력을 기록함
 
 ## 화면 구성
 
@@ -46,7 +48,7 @@
 
 ## 데이터베이스 구성
 
-설치 시 PostgreSQL 18 또는 MySQL 9.7 LTS를 선택함. 두 DB 모두 용도에 따라 아래 네 영역으로 구분함. 외부 DB는 한 스키마에 모든 테이블을 구성할 수 있음. [DB 선택 및 MySQL 설치](docs/database/MYSQL.md)
+설치 시 PostgreSQL 18 또는 MySQL 9.7 LTS를 선택함. 두 DB 모두 용도에 따라 아래 네 영역으로 구분함. 외부 DB는 한 스키마에 모든 테이블을 구성할 수 있음. [DB 선택 및 MySQL 설치](docs/guide/database/MYSQL.md)
 
 | 스키마 | 용도 |
 |---|---|
@@ -55,9 +57,9 @@
 | `hr_data` | 로그인 계정, Role, 사용자 속성, EAI·IM 설정과 증분 기준 시각 |
 | `log_data` | 감사 이력, 일괄 수정·삭제와 되돌리기 검증 정보. Flyway 사용 시 설치 이력도 저장 |
 
-스키마는 `용도_data`, DB 접속 계정은 `용도_user`로 구분함. 외부 DB에 설치할 때는 [DB 명명 규칙](docs/database/DB-NAMING.md)에 따라 회사에서 사용하는 이름을 지정할 수 있음
+스키마는 `용도_data`, DB 접속 계정은 `용도_user`로 구분함. 외부 DB에 설치할 때는 [DB 명명 규칙](docs/guide/database/DB-NAMING.md)에 따라 회사에서 사용하는 이름을 지정할 수 있음
 
-Application 설치에서는 로그인·권한 관리, 업무 데이터 편집, SQL 조회, 테이블 관리에 사용할 DB 계정을 각각 지정함. 여러 용도에 같은 계정을 사용할 수 있음. [MySQL 기존 스키마와 계정 사용](docs/installation/MYSQL-DBA-OBJECTS.txt)
+Application 설치에서는 로그인·권한 관리, 업무 데이터 편집, SQL 조회, 테이블 관리에 사용할 DB 계정을 각각 지정함. 여러 용도에 같은 계정을 사용할 수 있음. [MySQL 기존 스키마와 계정 사용](docs/guide/installation/MYSQL-DBA-OBJECTS.txt)
 
 ## 개발 환경
 
@@ -94,7 +96,7 @@ Linux AMD64와 ARM64용 폐쇄망 배포 파일을 제공함. 서버 CPU에 맞�
 
 이동과 업그레이드는 기존 설치가 있어야 함. **기존 폴더를 먼저 삭제하거나 기존 파일 위에 새 tar를 풀지 않음.** 두 작업 모두 새 배포본에서 설치 방식 선택을 생략함
 
-> 인자 없는 자동 탐색은 v2.1.2부터 지원함. v2.1.1 이하의 배포본을 사용 중이면 [기존 배포본의 이동 방법](docs/operations/OPERATIONS.txt)과 [업그레이드 방법](docs/operations/UPGRADE.txt)을 참고함. v2.1 이하에서 실행 권한이 없으면 `chmod u+x scripts/*.sh`를 한 번 실행함
+> 인자 없는 자동 탐색은 v2.1.2부터 지원함. v2.1.1 이하의 배포본을 사용 중이면 [기존 배포본의 이동 방법](docs/guide/operations/OPERATIONS.txt)과 [업그레이드 방법](docs/guide/operations/UPGRADE.txt)을 참고함. v2.1 이하에서 실행 권한이 없으면 `chmod u+x scripts/*.sh`를 한 번 실행함
 
 ### 기존 폴더를 이미 삭제한 경우
 
@@ -111,13 +113,13 @@ podman volume ls
 - `./scripts/start.sh`가 같은 프로젝트의 기존 Application WAS를 확인함. 같은 버전이거나 이전 버전이면 DB 접속 확인 후 WAS를 교체함. 교체 중에는 접속이 잠시 끊김
 - 새 WAS의 상태와 로그인 화면 응답을 확인한 뒤 기존 WAS 컨테이너만 삭제함. 기존 폴더를 지웠다면 기동 실패 시 이전 설정은 복원할 수 없음
 
-**FULL에서 DB 볼륨이 남아 있고 설정이나 키가 없으면 기동을 중단함.** 같은 프로젝트의 PostgreSQL과 MySQL 볼륨을 모두 확인함. 기존 DB와 컨테이너를 유지하고 원래 설치 폴더를 숨김 파일까지 복원함. [복구 방법은 오류 확인 15번](docs/operations/TROUBLESHOOTING.txt)을 참고함
+**FULL에서 DB 볼륨이 남아 있고 설정이나 키가 없으면 기동을 중단함.** 같은 프로젝트의 PostgreSQL과 MySQL 볼륨을 모두 확인함. 기존 DB와 컨테이너를 유지하고 원래 설치 폴더를 숨김 파일까지 복원함. [복구 방법은 오류 확인 15번](docs/guide/operations/TROUBLESHOOTING.txt)을 참고함
 
-> Podman 4.4.1에서 v2.1.2의 기존 WAS 확인 단계가 실패했다면 **빈 폴더에 v2.6.0을 풀고** [Application 설치](#application-설치)를 진행함. 기존 WAS를 직접 삭제하거나 이전 패치를 적용할 필요가 없음
+> Podman 4.4.1에서 v2.1.2의 기존 WAS 확인 단계가 실패했다면 **빈 폴더에 v2.7.0을 풀고** [Application 설치](#application-설치)를 진행함. 기존 WAS를 직접 삭제하거나 이전 패치를 적용할 필요가 없음
 
 ### FULL 설치
 
-[반입 파일 확인](docs/installation/README.txt)을 마친 뒤 설치 디렉터리에서 사용할 DB에 맞는 명령 **하나만** 실행함
+[반입 파일 확인](docs/guide/installation/README.txt)을 마친 뒤 설치 디렉터리에서 사용할 DB에 맞는 명령 **하나만** 실행함
 
 | DB | 설치 명령 |
 |---|---|
@@ -132,7 +134,7 @@ podman volume ls
 
 ### Application 설치
 
-[최초 기동](docs/installation/README.txt) 1단계에 따라 압축을 풀고 체크섬을 확인한 뒤 사용할 DB에 맞는 명령 하나를 실행함
+[최초 기동](docs/guide/installation/README.txt) 1단계에 따라 압축을 풀고 체크섬을 확인한 뒤 사용할 DB에 맞는 명령 하나를 실행함
 
 ```sh
 # PostgreSQL
@@ -144,10 +146,10 @@ python3 scripts/select-install.py mysql application
 
 **Application은 WAS만 설치함.** DB 서버가 이미 있어도 ApplContainer를 처음 설치할 때는 DBA가 시스템 테이블과 초기 데이터를 먼저 구성해야 함
 
-MySQL 단일 스키마와 기존 계정을 사용하면 아래 1~3단계 대신 [MySQL 단일 스키마 설치](docs/installation/MYSQL-DBA-OBJECTS.txt)를 따름. 데이터와 권한을 WAS에서만 변경하면 `DB_USE_TRIGGERS=false`로 트리거 없이 테이블을 생성하고 변경할 수 있음
+MySQL 단일 스키마와 기존 계정을 사용하면 아래 1~3단계 대신 [MySQL 단일 스키마 설치](docs/guide/installation/MYSQL-DBA-OBJECTS.txt)를 따름. 데이터와 권한을 WAS에서만 변경하면 `DB_USE_TRIGGERS=false`로 트리거 없이 테이블을 생성하고 변경할 수 있음
 
 1. `db.properties`에서 DB 계정명, 스키마·테이블 이름과 TLS 사용 여부를 확인함. 비밀번호는 비워 둠
-2. 아래 명령으로 [DBA 전달용 파일](docs/installation/NATIVE-DB.txt)을 생성함. 설치 방식만 선택하면 `db/dba/`는 생성되지 않음
+2. 아래 명령으로 [DBA 전달용 파일](docs/guide/installation/NATIVE-DB.txt)을 생성함. 설치 방식만 선택하면 `db/dba/`는 생성되지 않음
 
    ```sh
    python3 scripts/configure-db.py
@@ -155,9 +157,9 @@ MySQL 단일 스키마와 기존 계정을 사용하면 아래 1~3단계 대신 
 
 3. 대상 DB 이름과 `db/dba/` 폴더 전체를 DBA에게 전달함. DBA가 폴더 안의 `README.txt`에 따라 계정과 시스템 객체를 생성하고 권한 부여와 초기 적재를 마친 뒤 `05-check.sql`로 설치 결과를 확인함
 
-[ApplContainer가 이미 설치된 DB에 연결](docs/installation/EXTERNAL-DB.txt)할 때는 위 세 단계를 생략함. 기존 DB에 설치 SQL을 다시 실행하지 않음
+[ApplContainer가 이미 설치된 DB에 연결](docs/guide/installation/EXTERNAL-DB.txt)할 때는 위 세 단계를 생략함. 기존 DB에 설치 SQL을 다시 실행하지 않음
 
-DB 준비가 끝나면 `db.properties`에 DB 접속 정보와 비밀번호를 입력하고 실제 스키마·테이블 이름을 확인함. TLS를 사용할 때는 `db/tls/`에 [CA 인증서](docs/database/DB-TLS.txt)를 등록함
+DB 준비가 끝나면 `db.properties`에 DB 접속 정보와 비밀번호를 입력하고 실제 스키마·테이블 이름을 확인함. TLS를 사용할 때는 `db/tls/`에 [CA 인증서](docs/guide/database/DB-TLS.txt)를 등록함
 
 ```sh
 ./scripts/start.sh
@@ -178,7 +180,7 @@ DB 준비가 끝나면 `db.properties`에 DB 접속 정보와 비밀번호를 �
 
 `start.sh`는 설치 방식을 자동으로 확인하고 WAS가 요청을 받을 수 있을 때까지 기다림. 기존 설치에서는 `select-install.py`를 다시 실행할 필요가 없음
 
-FULL과 Application은 첫 기동 시 `im-secrets/IM_SETTINGS_KEY`를 자동으로 생성해 WAS에 연결함. 기존 키는 재기동, 업그레이드와 경로 이동 후에도 유지함. 다른 설치에서 저장한 IM 비밀번호를 사용하려면 첫 기동 전에 [기존 키를 복원](docs/operations/OPERATIONS.txt)해야 함
+FULL과 Application은 첫 기동 시 `im-secrets/IM_SETTINGS_KEY`를 자동으로 생성해 WAS에 연결함. 기존 키는 재기동, 업그레이드와 경로 이동 후에도 유지함. 다른 설치에서 저장한 IM 비밀번호를 사용하려면 첫 기동 전에 [기존 키를 복원](docs/guide/operations/OPERATIONS.txt)해야 함
 
 기본 접속 주소는 `http://서버주소:8080/login`임. 웹 포트는 `env.properties`의 `APP_PORT`를 확인함. 최초 관리자 ID는 기본값이 `admin`이며 비밀번호는 첫 기동 시 지정한 값을 사용함
 
@@ -203,17 +205,17 @@ FULL과 Application은 첫 기동 시 `im-secrets/IM_SETTINGS_KEY`를 자동으�
 
 ### 설정 변경 및 로그 확인
 
-- **포트·조회 한도·캐시 변경** · `./scripts/stop.sh`로 중지하고 `env.properties`에서 `APP_PORT`, `GRID_LIMIT`, `GRID_INITIAL_ROWS`, `CACHE_ENABLED` 등을 수정한 뒤 `./scripts/start.sh`를 실행함. 단순 재시작으로는 변경한 환경변수가 반영되지 않음. [설정 항목과 기본값](docs/operations/OPERATIONS.txt)
-- **DB 접속 정보 변경** · [설치 방식별 변경 절차](docs/operations/DB-ACCOUNTS.txt)에 따라 `db.properties`를 변경함
+- **포트·조회 한도·캐시 변경** · `./scripts/stop.sh`로 중지하고 `env.properties`에서 `APP_PORT`, `GRID_LIMIT`, `GRID_INITIAL_ROWS`, `CACHE_ENABLED` 등을 수정한 뒤 `./scripts/start.sh`를 실행함. 단순 재시작으로는 변경한 환경변수가 반영되지 않음. [설정 항목과 기본값](docs/guide/operations/OPERATIONS.txt)
+- **DB 접속 정보 변경** · [설치 방식별 변경 절차](docs/guide/operations/DB-ACCOUNTS.txt)에 따라 `db.properties`를 변경함
 - **기동 오류 확인** · 아래 명령으로 WAS 로그를 확인함. FULL에서 DB 로그를 볼 때는 `application` 대신 `postgres` 또는 `mysql`을 사용함
 
 ```sh
 ./scripts/compose.sh -p "${COMPOSE_PROJECT_NAME:-applcontainer}" logs application
 ```
 
-DBA가 직접 생성한 신규 테이블은 **Table Management → 테이블 목록 → 테이블 선택 → 관리 대상 등록**을 거쳐야 SQL Query와 Data Editor에 표시됨. MySQL 구조 변경 도중 오류가 발생하면 SQL을 다시 실행하기 전에 [History Management에서 복구 상태](docs/database/MYSQL.md#테이블-구조-변경)를 확인함
+DBA가 직접 생성한 신규 테이블은 **Table Management → 테이블 목록 → 테이블 선택 → 관리 대상 등록**을 거쳐야 SQL Query와 Data Editor에 표시됨. MySQL 구조 변경 도중 오류가 발생하면 SQL을 다시 실행하기 전에 [History Management에서 복구 상태](docs/guide/database/MYSQL.md#테이블-구조-변경)를 확인함
 
-FULL에서 [컨테이너만 초기화](docs/operations/OPERATIONS.txt)할 때는 `./scripts/reset.sh`를 사용함. 컨테이너를 삭제하므로 평소 종료할 때는 `stop.sh`를 사용함
+FULL에서 [컨테이너만 초기화](docs/guide/operations/OPERATIONS.txt)할 때는 `./scripts/reset.sh`를 사용함. 컨테이너를 삭제하므로 평소 종료할 때는 `stop.sh`를 사용함
 
 ### 설치 폴더 이동
 
@@ -230,7 +232,7 @@ cd applcontainer
 
 스크립트가 위치한 `scripts/`의 상위 폴더가 새 `APP_HOME`이 됨. 기존 WAS의 마운트에서 원래 설치 경로를 찾아 설정, 키, 암호문, 인증서와 설치 기록을 복사함. 컨테이너를 새 경로에서 다시 만들고 기동하므로 접속이 잠시 끊김. FULL은 기존 DB 볼륨을 다시 연결하고 Application은 외부 DB를 유지함
 
-기존 폴더는 보존함. 완료 후에는 새 폴더에서만 운영함. 이미 숨김 파일까지 폴더 전체를 옮겼다면 옮긴 폴더에서 같은 명령을 실행함. [이동 절차와 오류 확인](docs/operations/OPERATIONS.txt)
+기존 폴더는 보존함. 완료 후에는 새 폴더에서만 운영함. 이미 숨김 파일까지 폴더 전체를 옮겼다면 옮긴 폴더에서 같은 명령을 실행함. [이동 절차와 오류 확인](docs/guide/operations/OPERATIONS.txt)
 
 ### WAS와 운영 스크립트 업그레이드
 
@@ -263,7 +265,16 @@ cp /app/incoming/applcontainer-*.tar* .
 
 스크립트가 체크섬을 확인하고 임시 폴더에 압축을 풀어 WAS와 운영 스크립트를 교체함. 기존 DB와 설정은 유지하고 기동 실패 시 이전 WAS로 복구함. 이미 별도 폴더에 풀었다면 그 폴더의 `./scripts/upgrade.sh`를 실행해도 기존 설치 경로에 반영됨
 
-설치 폴더나 그 아래 `upgrade/`에 넣은 tar와 `.sha256`은 업그레이드 성공 후 `APP_HOME/upgrade/completed/`로 자동 이동함. 이전 스크립트로 업그레이드해 두 파일이 남아 있으면 기존 설치 폴더에서 `./scripts/upgrade.sh`를 한 번 더 실행함. 이미 같은 버전이 적용됐다면 WAS를 재기동하지 않고 누락된 설정을 보완한 뒤 파일을 정리함
+기존 설치 폴더의 문서와 예제는 교체하지 않음. v2.7부터 설치·운영 문서와 예제 설명은 새 배포본의 `docs/guide/`에서 확인함
+
+설치 폴더나 그 아래 `upgrade/`에 넣은 tar와 `.sha256`은 업그레이드 성공 후 `APP_HOME/upgrade/completed/`로 자동 이동함. 새 배포본이 없을 때는 현재 설치된 버전·CPU와 일치하는 보관 파일로 누락된 설정만 보완함. WAS와 DB는 재기동하지 않음
+
+**v2.5.2 이하의 스크립트로 v2.6을 설치했는데 캐시 설정이 없다면** 기존 설치 폴더에서 보관된 tar를 직접 지정함. [설정 복구 방법](docs/guide/operations/UPGRADE.txt) 참고
+
+```sh
+./scripts/upgrade.sh --check ./upgrade/completed/applcontainer-2.6.0-linux-*.tar
+./scripts/upgrade.sh ./upgrade/completed/applcontainer-2.6.0-linux-*.tar
+```
 
 작업 후 아래 명령으로 버전과 기동 상태를 확인함
 
@@ -272,21 +283,23 @@ grep '^localhost/applcontainer:' IMAGES.txt
 podman ps --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}'
 ```
 
-설치가 여러 개면 기존 `COMPOSE_PROJECT_NAME`을 지정함. 변경 없이 확인하려면 각 명령에 `--check`를 붙임. [업그레이드와 복구 절차](docs/operations/UPGRADE.txt)
+설치가 여러 개면 기존 `COMPOSE_PROJECT_NAME`을 지정함. 변경 없이 확인하려면 각 명령에 `--check`를 붙임. [업그레이드와 복구 절차](docs/guide/operations/UPGRADE.txt)
 
 ## 관련 문서
 
-- [화면 사용법](docs/usage/USAGE.md) · [기능별 테스트 예제와 실행 순서](example/README.md)
-- [테이블 생성](example/first-table/README.md) · [CSV와 SQL 등록·수정·삭제](example/data-editor/README.md) · [Excel 등록](example/excel/README.md)
-- [JOIN 6종](example/join/README.md) · [3,000행 조회와 일괄 수정](example/bulk/README.md) · [테이블 구조 변경](example/alter-table/README.md)
-- [테이블 삭제와 이력 확인](example/drop-table/README.md)
-- [문서 목록과 설치 안내](docs/README.md) · [최초 기동](docs/installation/README.txt) · [설치 점검표](docs/installation/CHECKLIST.txt)
-- [DBA용 테이블 정의서](docs/database/DB-TABLES.md) · [DB 명명 규칙](docs/database/DB-NAMING.md)
-- [네이티브 DB 최초 설치](docs/installation/NATIVE-DB.txt) · [기존 DB 연결](docs/installation/EXTERNAL-DB.txt)
-- [운영](docs/operations/OPERATIONS.txt) · [WAS와 운영 스크립트 업그레이드](docs/operations/UPGRADE.txt) · [DB 접속 정보 변경](docs/operations/DB-ACCOUNTS.txt) · [오류 확인](docs/operations/TROUBLESHOOTING.txt)
-- [PostgreSQL 서버 이관](docs/migration/SERVER-MIGRATION.txt) · [MySQL 서버 이관](docs/migration/MYSQL-SERVER-MIGRATION.txt)
-- [시스템 구성과 데이터베이스 설계](docs/development/ARCHITECTURE.md) · [개발 환경 및 버전 선정](docs/development/DEVELOPMENT.md)
-- [빌드 및 반입 파일 생성](docs/build/BUILD.md) · [테스트 방법과 결과](docs/test/TEST.md)
+설치·운영·개발 문서는 [docs/guide](docs/guide/README.md), AI 작업 지침은 [docs/agent](docs/agent/AGENTS.md)에서 관리함. 예제 SQL과 등록 파일은 `example/`에 있음
+
+- [화면 사용법](docs/guide/usage/USAGE.md) · [기능별 테스트 예제와 실행 순서](docs/guide/example/README.md)
+- [테이블 생성](docs/guide/example/first-table.md) · [CSV와 SQL 등록·수정·삭제](docs/guide/example/data-editor.md) · [Excel 등록](docs/guide/example/excel.md)
+- [JOIN 6종](docs/guide/example/join.md) · [3,000행 조회와 일괄 수정](docs/guide/example/bulk.md) · [테이블 구조 변경](docs/guide/example/alter-table.md)
+- [테이블 삭제와 이력 확인](docs/guide/example/drop-table.md)
+- [최초 기동](docs/guide/installation/README.txt) · [설치 점검표](docs/guide/installation/CHECKLIST.txt)
+- [DBA용 테이블 정의서](docs/guide/database/DB-TABLES.md) · [DB 명명 규칙](docs/guide/database/DB-NAMING.md)
+- [네이티브 DB 최초 설치](docs/guide/installation/NATIVE-DB.txt) · [기존 DB 연결](docs/guide/installation/EXTERNAL-DB.txt)
+- [운영](docs/guide/operations/OPERATIONS.txt) · [WAS와 운영 스크립트 업그레이드](docs/guide/operations/UPGRADE.txt) · [DB 접속 정보 변경](docs/guide/operations/DB-ACCOUNTS.txt) · [오류 확인](docs/guide/operations/TROUBLESHOOTING.txt)
+- [PostgreSQL 서버 이관](docs/guide/migration/SERVER-MIGRATION.txt) · [MySQL 서버 이관](docs/guide/migration/MYSQL-SERVER-MIGRATION.txt)
+- [시스템 구성과 데이터베이스 설계](docs/guide/development/ARCHITECTURE.md) · [개발 환경 및 버전 선정](docs/guide/development/DEVELOPMENT.md)
+- [빌드 및 반입 파일 생성](docs/guide/build/BUILD.md) · [테스트 방법과 결과](docs/guide/test/TEST.md)
 
 ## 라이선스 (License)
 

@@ -304,6 +304,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
                         SELECT user_id,key_type,key_value FROM {policies}.row_edit_grants
                         WHERE table_id=? ORDER BY user_id,key_type,key_value
                         """).param(id).query().listOfRows() : List.of();
+                // 미리보기 이후 삭제 대상이나 해제될 권한이 달라졌다면 변경 전에 다시 확인
                 String token = dev.applcontainer.data.Records.digest(json.writeValueAsBytes(
                         List.of(entry, change, plan.before(), plan.after(), plan.count(),
                                 plan.discarded(), mappings, grants)));
@@ -319,6 +320,7 @@ public class SchemaService implements org.springframework.beans.factory.SmartIni
                     if (preview.requiresConfirmation() && !entry.name().equals(request.confirmation()))
                         throw Problem.invalid("컬럼을 삭제할 테이블 이름을 입력하세요.");
                     if (dialect.mysql()) {
+                        // MySQL은 ALTER가 별도로 커밋되므로 실패 시 실제 구조를 대조할 수 있게 작업부터 기록
                         mysqlChanges.begin(actor.id(), operation);
                     } else {
                         EventContext.stage("ALTER_TABLE");

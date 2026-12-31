@@ -69,6 +69,7 @@ public class QueryService {
                                             dialect.readOnly(c, timeout);
                                             var touched = new HashMap<String, TableInfo>();
                                             EventContext.stage("QUERY_VALIDATION");
+                                            // 결과가 없는 JOIN도 모든 테이블의 조회 권한을 확인하고 검증한 구문만 실행
                                             var query =
                                                     new SelectParser(
                                                                     sql,

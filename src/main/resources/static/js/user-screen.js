@@ -34,12 +34,20 @@ function visibleAttribute(user, key) {
     return Object.hasOwn(user.attributes,key) ? user.attributes[key] ?? '' : '';
 }
 
+function blocked(user) {
+    return user.imManaged && !user.imEmployed;
+}
+
 function fillAccount(user) {
     byId('account-admin').checked = user.role === 'ADMIN';
-    byId('account-active').checked = user.active;
+    byId('account-active').checked = user.active && !blocked(user);
     const mainAdmin = document.body.dataset.mainAdmin === 'true';
     byId('account-admin').disabled = user.mainAdmin || !mainAdmin;
-    byId('account-active').disabled = user.mainAdmin || (!mainAdmin && user.role === 'ADMIN');
+    byId('account-active').disabled = blocked(user) || user.mainAdmin || (!mainAdmin && user.role === 'ADMIN');
+    const note = byId('account-blocked');
+    note.hidden = !blocked(user);
+    note.textContent = user.imRetired ? '퇴직 처리된 계정은 활성화할 수 없습니다.'
+        : '재직이 확인되면 기존 계정 활성 설정이 적용됩니다.';
     byId('external-id').value = user.externalId ?? '';
     byId('account-values').replaceChildren(...columns.map(key => {
         const label = document.createElement('label');
@@ -68,22 +76,26 @@ async function refresh() {
         request('/api/admin/users/integrations/im/attribute-keys')]);
     mappedKeys = new Set(mapping);
     columns = keys;
-    const headings = [...keys,'로그인 ID','계정 상태','관리자 여부','계정 설정'];
+    const headings = [...keys,'로그인 ID','계정 상태'];
     const current = [], deleted = [];
     for (const user of users) {
         const values = keys.map(key => visibleAttribute(user,key));
         const role = user.mainAdmin ? '메인 관리자' : user.role === 'ADMIN' ? '관리자' : '일반 사용자';
-        const status = !user.active ? '비활성' : user.mainAdmin ? '로컬 관리자' : !user.imManaged ? '로컬 계정' : user.imEmployed ? 'IM 재직' : 'IM 로그인 차단';
-        const list = user.imManaged && !user.imEmployed ? deleted : current;
-        list.push(row([...values,user.username,status,role,accountButton(user)]));
+        if (blocked(user)) {
+            const reason = user.imRetired ? '퇴직' : '로그인 차단';
+            deleted.push(row([...values,user.username,'비활성',reason,role,accountButton(user)]));
+        } else {
+            const status = !user.active ? '비활성' : user.imManaged ? '활성' : user.mainAdmin ? '로컬 관리자' : '로컬 계정';
+            current.push(row([...values,user.username,status,role,accountButton(user)]));
+        }
     }
-    byId('account-head').replaceChildren(row(headings,true));
+    byId('account-head').replaceChildren(row([...headings,'관리자 여부','계정 설정'],true));
     byId('account-list').replaceChildren(...current);
-    byId('deleted-account-head').replaceChildren(row(headings,true));
+    byId('deleted-account-head').replaceChildren(row([...headings,'사유','관리자 여부','계정 설정'],true));
     byId('deleted-account-list').replaceChildren(...deleted);
     byId('deleted-account-table').hidden = !deleted.length;
     byId('deleted-account-note').textContent = deleted.length
-        ? 'IM 전체 조회에서 누락됐거나 재직이 확인되지 않은 계정입니다. 재직 상태로 다시 동기화되면 사용자 목록에 표시됩니다.'
+        ? '로그인 차단은 재직이 확인되면 해제됩니다. 퇴직한 계정은 다시 동기화해도 비활성 상태로 유지됩니다.'
         : '삭제된 사용자가 없습니다.';
 }
 
@@ -102,7 +114,8 @@ export async function start() {
                     if (input.value !== (attributes.get(key) ?? '')) attributes.set(key,input.value);
                 }
                 await request('/api/admin/users/'+selected.id,'PUT',{updatedAt:selected.updatedAt,
-                    role:byId('account-admin').checked ? 'ADMIN' : 'USER', active:byId('account-active').checked,
+                    role:byId('account-admin').checked ? 'ADMIN' : 'USER',
+                    active:blocked(selected) ? selected.active : byId('account-active').checked,
                     externalId:byId('external-id').value || null, attributes:Object.fromEntries(attributes)});
             } else {
                 const keys = JSON.parse(byId('account-attributes').value);

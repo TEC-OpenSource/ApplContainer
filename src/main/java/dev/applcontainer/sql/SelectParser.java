@@ -141,7 +141,7 @@ public class SelectParser extends Tokens {
         return new Query(prefix + sql, args, labels);
     }
 
-    // Keep display text out of SQL. Comments may repeat or exceed the DB identifier limit.
+    // 결과 열마다 AS 별칭, 컬럼 설명, 실제 컬럼명 순으로 표시. 중복되거나 긴 설명은 SQL 식별자로 사용하지 않음
     private void appendLabels(List<String> labels, Item item, Field field) {
         if (field.wildcard() && item.aggregate() == null) {
             for (var source : sources.values()) {

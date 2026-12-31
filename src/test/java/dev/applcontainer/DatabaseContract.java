@@ -603,29 +603,85 @@ abstract class DatabaseContract {
             admin.api("POST",base+"/run",Map.of("mode","FULL"),400);
             sql.executeUpdate("DELETE FROM hr_data.im_fixture WHERE label='Duplicate'");
             sql.executeUpdate("DELETE FROM hr_data.im_fixture WHERE emp='00456'");
-            sql.executeUpdate("UPDATE hr_data.im_fixture SET employed='N' WHERE emp='00123'");
+            sql.executeUpdate("INSERT INTO hr_data.im_fixture VALUES('00789','Unknown','DEV','N','2025-01-01')");
+            sql.executeUpdate("UPDATE hr_data.im_fixture SET employed=' n ' WHERE emp='00123'");
             assertEquals(2,admin.api("POST",base+"/run",Map.of("mode","FULL"),200).get("blocked").asInt());
-            var blocked = admin.api("GET","/admin/users",null,200).valueStream()
-                    .filter(u -> u.get("imManaged").asBoolean() && !u.get("imEmployed").asBoolean())
-                    .map(u -> u.get("username").asString()).toList();
-            assertTrue(blocked.containsAll(List.of("00123","00456")));
+            var users = admin.api("GET","/admin/users",null,200);
+            assertFalse(users.valueStream().anyMatch(u -> u.get("username").asString().equals("00789")));
+            assertTrue(imUser(admin,"00123").get("imRetired").asBoolean());
+            assertFalse(imUser(admin,"00123").get("imEmployed").asBoolean());
+            admin.api("PUT","/admin/users/"+uid,account(admin,uid,"ADMIN",false,Map.of()),400);
+            assertFalse(imUser(admin,"00456").get("imRetired").asBoolean());
+            assertFalse(imUser(admin,"00456").get("imEmployed").asBoolean());
             employee.api("GET","/admin/users",null,403);
             assertTrue(refusedLogin("00456","fixture").endsWith("/login?error"));
-            sql.executeUpdate("UPDATE hr_data.im_fixture SET employed='Y' WHERE emp='00123'");
-            admin.api("POST",base+"/run",Map.of("mode","SINGLE","target","00123"),200);
-            var restored = admin.api("GET","/admin/users",null,200).valueStream()
-                    .filter(u -> u.get("id").asLong()==uid).findFirst().orElseThrow();
-            assertTrue(restored.get("imEmployed").asBoolean());
-            assertEquals("ADMIN",restored.get("role").asString());
+            sql.executeUpdate("DELETE FROM hr_data.im_fixture WHERE emp='00123'");
+            sql.executeUpdate("INSERT INTO hr_data.im_fixture VALUES('00456','Second','DEV','Y','2025-01-01')");
+            assertEquals(0,admin.api("POST",base+"/run",Map.of("mode","FULL"),200).get("blocked").asInt());
+            assertTrue(imUser(admin,"00123").get("imRetired").asBoolean());
+            assertTrue(imUser(admin,"00456").get("imEmployed").asBoolean());
+            new Browser("00456","fixture");
+            sql.executeUpdate("INSERT INTO hr_data.im_fixture VALUES('00123','Reused','DEV','Y','2025-01-01')");
+            assertEquals(0,admin.api("POST",base+"/run",Map.of("mode","SINGLE","target","00123"),200).get("updated").asInt());
+            admin.api("POST",base+"/run",Map.of("mode","FULL"),200);
+            var retired = imUser(admin,"00123");
+            assertTrue(retired.get("imRetired").asBoolean());
+            assertFalse(retired.get("imEmployed").asBoolean());
+            assertEquals("ADMIN",retired.get("role").asString());
+            assertEquals("keep",retired.at("/attributes/manual").asString());
             employee.api("GET","/admin/users",null,403);
-            new Browser("00123","fixture").api("GET","/admin/users",null,200);
+            assertTrue(refusedLogin("00123","fixture").endsWith("/login?error"));
             var history = admin.api("GET","/admin/history?operation=IM_BLOCK",null,200);
             assertTrue(history.get("events").size()>=2);
+            sql.executeUpdate("UPDATE hr_data.im_fixture SET employed=NULL WHERE emp='00456'");
+            admin.api("POST",base+"/run",Map.of("mode","SINGLE","target","00456"),200);
+            assertFalse(imUser(admin,"00456").get("imRetired").asBoolean());
+            assertFalse(imUser(admin,"00456").get("imEmployed").asBoolean());
+            sql.executeUpdate("UPDATE hr_data.im_fixture SET employed='N' WHERE emp='00456'");
+            admin.api("POST",base+"/run",Map.of("mode","SINGLE","target","00456"),200);
+            assertTrue(imUser(admin,"00456").get("imRetired").asBoolean());
             sql.executeUpdate("DELETE FROM hr_data.im_fixture");
             admin.api("POST",base+"/run",Map.of("mode","FULL"),400);
-            new Browser("00123","fixture");
+            assertTrue(imUser(admin,"00123").get("imRetired").asBoolean());
             config.put("scheduled",false);
             admin.api("PUT",base,Map.of("revision",settings.get("revision"),"config",config),200);
+        }
+    }
+
+    private JsonNode imUser(Browser admin, String name) throws Exception {
+        return admin.api("GET","/admin/users",null,200).valueStream()
+                .filter(u -> name.equals(u.get("username").asString())).findFirst().orElseThrow();
+    }
+
+    @Test
+    void inactiveUsersCannotReceiveNewGrantsButExistingGrantsCanBeRevoked() throws Exception {
+        var admin = new Browser("admin","admin");
+        long user = fixture("grant_target");
+        long table = admin.create("CREATE TABLE grant_status (id INT PRIMARY KEY, note VARCHAR(20))");
+        String policy = "/admin/tables/" + table;
+        admin.api("POST","/tables/"+table+"/rows",Map.of("version",1,"values",Map.of("id","1")),200);
+        admin.api("PUT",policy+"/edit-mode",Map.of("previous","ATTRIBUTE","mode","ROW"),200);
+        var grant = Map.of("userId",user,"enabled",true);
+        var row = Map.of("userId",user,"key","1","version",1);
+        admin.api("PUT",policy+"/permissions",grant,204);
+        admin.api("PUT",policy+"/row-grants",row,200);
+        try (var db = bootstrap(); var sql = db.createStatement()) {
+            sql.executeUpdate("UPDATE hr_data.users SET im_employed=false WHERE id="+user);
+            var state = admin.api("GET",policy+"/permissions",null,200);
+            var target = state.get("users").valueStream().filter(u -> u.get("id").asLong()==user).findFirst().orElseThrow();
+            assertFalse(target.get("active").asBoolean());
+            assertTrue(imUser(admin,"grant_target").get("active").asBoolean());
+            assertEquals(user,state.at("/tableUsers/0").asLong());
+            admin.api("DELETE",policy+"/row-grants",row,200);
+            admin.api("PUT",policy+"/row-grants",row,400);
+            admin.api("PUT",policy+"/permissions",Map.of("userId",user,"enabled",false),204);
+            admin.api("PUT",policy+"/permissions",grant,400);
+            sql.executeUpdate("UPDATE hr_data.users SET active=false WHERE id="+user);
+            admin.api("PUT","/admin/users/"+user,account(admin,user,"USER",true,Map.of()),400);
+            sql.executeUpdate("UPDATE hr_data.users SET im_employed=true WHERE id="+user);
+            admin.api("PUT",policy+"/permissions",grant,400);
+            sql.executeUpdate("UPDATE hr_data.users SET active=true WHERE id="+user);
+            admin.api("PUT",policy+"/permissions",grant,204);
         }
     }
 
@@ -748,6 +804,12 @@ abstract class DatabaseContract {
         assertEquals(3, columns.size());
         assertEquals("번호", columns.at("/0/comment").asString());
         assertEquals(description, columns.at("/1/comment").asString());
+
+        // 같은 컬럼을 여러 번 조회해도 AS는 해당 결과 열에만 적용
+        var titles = admin.api("POST", "/query", Map.of("sql",
+                "SELECT id AS \"관리 번호\", id, label, label AS title, note FROM comment_probe"), 200)
+                .get("columns").valueStream().map(c -> c.get("name").asString()).toList();
+        assertEquals(List.of("관리 번호", "번호", description, "title", "note"), titles);
 
         try (var c = bootstrap(); var sql = c.createStatement()) {
             boolean mysql = c.getMetaData().getDatabaseProductName().equals("MySQL");

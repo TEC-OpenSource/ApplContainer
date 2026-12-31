@@ -2,10 +2,12 @@ package dev.applcontainer.authorization;
 
 import dev.applcontainer.audit.Audit;
 import dev.applcontainer.database.Stores.Store;
+import dev.applcontainer.im.ImAccountState;
 import dev.applcontainer.web.Problem;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.*;
 
@@ -20,6 +22,7 @@ public class UserService {
             boolean mainAdmin,
             boolean imManaged,
             boolean imEmployed,
+            boolean imRetired,
             String externalId,
             String updatedAt,
             Map<String, String> attributes) {}
@@ -34,17 +37,19 @@ public class UserService {
     private final Store app;
     private final Access access;
     private final Audit audit;
+    private final ObjectMapper json;
 
-    public UserService(Store app, Access access, Audit audit) {
+    public UserService(Store app, Access access, Audit audit, ObjectMapper json) {
         this.app = app;
         this.access = access;
         this.audit = audit;
+        this.json = json;
     }
 
     private List<Account> accounts(Long id) {
         var sql =
                 app.statement(
-                        "SELECT id,username,role,active,main_admin,external_id,updated_at,im_managed,im_employed"
+                        "SELECT id,username,role,active,main_admin,external_id,updated_at,im_managed,im_employed,im_keys"
                                 + " FROM {users}.users "
                                 + (id == null ? "ORDER BY username" : "WHERE id=? FOR UPDATE"));
         if (id != null) sql = sql.param(id);
@@ -58,6 +63,7 @@ public class UserService {
                                         r.getBoolean(5),
                                         r.getBoolean(8),
                                         r.getBoolean(9),
+                                        r.getBoolean(8) && !r.getBoolean(9) && ImAccountState.read(json,r.getString(10)).retired(),
                                         r.getString(6),
                                         r.getTimestamp(7).toInstant().toString(),
                                         access.attributes(r.getLong(1))))
@@ -120,6 +126,8 @@ public class UserService {
             throw Problem.denied();
         if (old.mainAdmin() && (!update.active() || !update.role().equals("ADMIN")))
             throw Problem.denied();
+        if (old.imManaged() && !old.imEmployed() && old.active() != update.active())
+            throw Problem.invalid("재직이 확인되지 않은 계정은 활성 설정을 변경할 수 없습니다.");
         app.statement(
                         "UPDATE {users}.users SET"
                             + " role=?,active=?,external_id=?,updated_at=" + (app.names().mysql() ? "CURRENT_TIMESTAMP(6)" : "clock_timestamp()") + " WHERE"

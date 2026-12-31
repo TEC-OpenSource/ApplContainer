@@ -16,6 +16,9 @@ import java.util.*;
 @Service
 @Transactional("policyTransactions")
 public class PermissionService {
+    // IM 조회에서 누락돼도 active는 유지되므로 재직 여부까지 확인함. 기존 권한은 해제할 수 있도록 목록에 남김
+    private static final String ACTIVE = "u.active AND (NOT u.im_managed OR u.im_employed)";
+
     public record Grant(long userId, String key, boolean enabled) {}
 
     public record UserItem(long id, String name, boolean active, String role) {}
@@ -59,8 +62,7 @@ public class PermissionService {
         var entry = access.entry(actor, id, false);
         return new Permissions(
                 app.statement(
-                                "SELECT id,username,active,role FROM {users}.users ORDER BY"
-                                        + " username")
+                                "SELECT u.id,u.username," + ACTIVE + ",u.role FROM {users}.users u ORDER BY u.username")
                         .query((r, i) -> new UserItem(r.getLong(1), r.getString(2), r.getBoolean(3), r.getString(4)))
                         .list(),
                 app.statement(
@@ -105,9 +107,9 @@ public class PermissionService {
             boolean eligible =
                     app.statement(
                                     """
-                                    SELECT EXISTS(SELECT 1 FROM {users}.users u WHERE u.id=? AND u.active AND u.role='USER'
+                                    SELECT EXISTS(SELECT 1 FROM {users}.users u WHERE u.id=? AND %s AND u.role='USER'
                                       AND (? OR EXISTS (SELECT 1 FROM {policies}.table_permissions p WHERE p.table_id=? AND p.user_id=u.id)))
-                                    """)
+                                    """.formatted(ACTIVE))
                             .params(change.userId(), entry.publicRead(), id)
                             .query(Boolean.class)
                             .single();
@@ -195,6 +197,11 @@ public class PermissionService {
         actor.requireAdmin();
         var entry = access.entry(actor, id, true);
         if (g.key() != null || entry.publicRead()) throw Problem.invalid("사용자별 조회 설정을 확인하세요.");
+        if (g.enabled() && !app.statement(
+                        "SELECT EXISTS(SELECT 1 FROM {users}.users u WHERE u.id=? AND " + ACTIVE + ")")
+                .param(g.userId())
+                .query(Boolean.class)
+                .single()) throw Problem.invalid("활성 사용자를 선택하세요. 사용자 상태가 바뀌었다면 새로고침하세요.");
         String sql =
                 g.enabled()
                         ? "INSERT INTO {policies}.table_permissions(table_id,user_id) VALUES (?,?)"

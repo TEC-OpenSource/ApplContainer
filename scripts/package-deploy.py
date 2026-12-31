@@ -117,10 +117,10 @@ def copy_files(package):
     shutil.copyfile(ROOT / 'deploy/application/env.properties.example', package / 'env.properties.example')
     shutil.copytree(ROOT / 'src/main/resources/db/migration', package / 'db/migration')
     shutil.copytree(ROOT / 'example', package / 'example', ignore=shutil.ignore_patterns('.*'))
-    docs = ROOT / 'docs'
+    docs = ROOT / 'docs/guide'
     shutil.copyfile(docs / 'installation/README.txt', package / 'README.txt')
-    for section in ('installation', 'database', 'operations', 'migration', 'usage'):
-        destination = package / 'docs' / section
+    for section in ('installation', 'database', 'operations', 'migration', 'usage', 'example'):
+        destination = package / 'docs/guide' / section
         destination.mkdir(parents=True)
         for src in (docs / section).iterdir():
             if src.suffix in ('.txt', '.md') and src.name not in ('README.txt', 'MYSQL.md'):

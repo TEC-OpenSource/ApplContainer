@@ -1,5 +1,5 @@
 import {action, admin, byId, comma, fillSelector, page, request, showEmpty, showError, showMessage, showNote, tablePath, withProgress} from './common.js';
-import {columnOptions, fieldControl, renderColumnList} from './fields.js';
+import {columnOptions, fieldControl, fitGridColumns, renderColumnList} from './fields.js';
 import {bindDownloads} from './downloads.js';
 import {bindEditorToggle} from './editor-layout.js';
 import {createGrid, createSqlEditor, readSql, sqlTableName} from './widgets.js';
@@ -328,18 +328,19 @@ function hasEditableColumn() {
 function chooseRow(row) {
     selected = row;
     if (!isCrud) return;
-    const editable = Boolean(pageInfo?.canEditRows && row?.editable && !sqlMode);
-    byId('delete').hidden = !editable;
-    byId('delete').disabled = !editable || loadingRows();
-    const hasField = editable && hasEditableColumn();
-    byId('edit').hidden = !hasField;
-    byId('edit').disabled = !hasField || loadingRows();
+    // 행을 바꿀 때 표가 밀리지 않도록 버튼은 그대로 두고 선택한 행의 권한만 반영
+    const form = Boolean(pageInfo?.canEditRows && !sqlMode);
+    const editable = form && row?.editable && !loadingRows();
+    byId('delete').hidden = !form;
+    byId('delete').disabled = !editable;
+    byId('edit').hidden = !form || !hasEditableColumn();
+    byId('edit').disabled = !editable || byId('edit').hidden;
+    const reason = !row ? '행을 선택하세요.' : !row.editable ? '선택한 행은 조회만 가능합니다.' : '';
+    byId('edit').title = byId('delete').title = reason;
     let hint = '';
     if (details && !details.readOnlyReason) {
         if (!pageInfo.canInsert && !pageInfo.canEditRows) hint = byId('undo-update').hidden
             ? '이 테이블은 조회만 가능합니다.' : '삭제한 행을 복원할 때 현재 권한을 다시 확인합니다.';
-        else if (!sqlMode && row && !row.editable) hint = '선택한 행은 조회만 가능합니다.';
-        else if (!sqlMode && !row && pageInfo.canEditRows) hint = '수정하거나 삭제할 행을 선택하세요.';
     }
     showNote('data-hint', loadingRows() ? '조회가 끝나면 데이터 변경과 다운로드를 할 수 있습니다.' : hint);
 }
@@ -360,18 +361,14 @@ function updateCount() {
 }
 
 function gridColumns() {
-    const columns = details.metadata.columns.map((column, i) => {
-        const options = columnOptions(column, i, p => p.data?.values[column.name]);
-        const comment = column.comment?.trim();
-        if (!isCrud && comment) options.headerTooltip = comment + '\n' + options.headerTooltip;
-        return options;
-    });
+    const columns = details.metadata.columns.map((column, i) =>
+        columnOptions(column, i, p => p.data?.values[column.name]));
     if (isCrud && !admin && pageInfo.canEditRows) {
         const allowed = hasEditableColumn() ? '수정·삭제' : '삭제';
         columns.unshift({colId: 'row-permission', headerName: '내 권한',
-            valueGetter: p => p.data?.editable ? allowed : '조회', width: 100, editable: false});
+            valueGetter: p => p.data?.editable ? allowed : '조회', editable: false});
     }
-    return columns;
+    return fitGridColumns(columns, byId('grid'));
 }
 
 function restoreRow(key) {
@@ -611,14 +608,14 @@ async function saveForm(event) {
 
 export async function start() {
     const loading = createGrid(byId('grid'), {
-        animateRows: false,
+        animateRows: false, tooltipShowDelay: 350,
         rowData: [], columnDefs: [], localeText: {noRowsToShow: '표시할 데이터가 없습니다.'},
         defaultColDef: {editable: false}, onFilterChanged: updateCount, context: {loadingRows},
         ...(isCrud ? {
             suppressScrollOnNewData: true,
             rowSelection: {mode: 'singleRow', checkboxes: false, enableClickSelection: true},
             onSelectionChanged: event => chooseRow(event.api.getSelectedRows()[0])
-        } : {tooltipShowDelay: 350})
+        } : {})
     });
     const [api, tables] = await Promise.all([loading, request('/api/tables')]);
     grid = api;
@@ -649,12 +646,16 @@ export async function start() {
         });
         if (admin) setupUpload();
         action('insert', () => openForm());
-        action('edit', () => openForm(selected));
+        action('edit', () => {
+            const row = grid.getSelectedRows()[0];
+            if (row?.editable && row === selected) openForm(row);
+        });
         action('undo-update', undoChange);
         action('close-form', () => byId('row-dialog').close());
         byId('row-form').onsubmit = saveForm;
         action('delete', async () => {
-            if (!selected || !window.confirm(details.metadata.name + ' · 기본 키 ' + selected.key
+            if (!selected?.editable || selected !== grid.getSelectedRows()[0]
+                    || !window.confirm(details.metadata.name + ' · 기본 키 ' + selected.key
                     + '\n선택한 행을 삭제하시겠습니까?\n' + deleteNote(details))) return;
             const id = currentId, view = revision;
             const change = {version: details.version, key: selected.key, revision: selected.revision, values: {}};

@@ -198,9 +198,19 @@ tbody tr:hover td, #column-scroll tbody tr:hover td { background: #f5faf9; }
 tbody tr.chosen td { background: var(--soft); }
 .editor { height: clamp(170px,22dvh,240px); margin: 0 1px 6px; }
 .editor.tall { height: max(250px,38dvh); }
-.panel-bar:has(.editor-toggle[aria-expanded="false"]) { padding-block: 5px; border-bottom: 0; }
-.editor-toggle { display: inline-flex; align-items: center; gap: 9px; }
-.editor-toggle::after {
+.panel-bar:has(.editor-toggle) { flex-wrap: nowrap; gap: 8px; }
+.panel-bar:has(.editor-toggle[aria-expanded="false"]) { border-bottom-color: transparent; }
+.panel-bar .actions:has(.editor-toggle) { flex: 1; justify-content: space-between; flex-wrap: nowrap; }
+.panel-bar .editor-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    min-width: 5.5rem;
+    padding-inline: 9px;
+    border: 1px solid transparent;
+}
+.editor-toggle::before {
     content: "";
     width: 7px;
     height: 7px;
@@ -208,7 +218,14 @@ tbody tr.chosen td { background: var(--soft); }
     border-bottom: 2px solid currentColor;
     transform: translateY(-2px) rotate(45deg);
 }
-.editor-toggle[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
+.editor-toggle[aria-expanded="true"]::before { transform: translateY(2px) rotate(225deg); }
+@media (prefers-reduced-motion: no-preference) {
+    .editor-toggle::before { transition: transform 160ms var(--ease-out); }
+}
+@media (max-width: 360px) {
+    .panel-bar .editor-toggle { min-width: 36px; justify-content: center; }
+    .editor-toggle span { display: none; }
+}
 .sql-tab-hint .editorPlaceholder::after {
     content: "Tab";
     margin-left: 10px;
@@ -219,9 +236,8 @@ tbody tr.chosen td { background: var(--soft); }
     color: var(--muted);
     font: 12px system-ui, sans-serif;
 }
-.permission-form { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; padding: 16px; }
+.permission-form { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; padding: 12px 16px 16px; }
 .permission-form label, .login-panel label { display: grid; gap: 7px; }
-.permission-form { padding-block: 12px 0; }
 .permission-form label { min-width: 0; flex: 0 1 185px; }
 .permission-form input, .permission-form select { width: 100%; }
 .search-picker { position: relative; display: grid; gap: 7px; flex: 0 1 240px; min-width: 0; }
@@ -229,13 +245,13 @@ tbody tr.chosen td { background: var(--soft); }
 .search-options li { padding: 7px 9px; cursor: pointer; overflow-wrap: anywhere; }
 .search-options li:hover, .search-options [aria-selected="true"] { background: #edf5f3; }
 .search-options [aria-disabled="true"] { color: var(--muted); cursor: default; }
-.grant-section { display: grid; gap: 10px; padding: 16px; }
-.grant-section + .grant-section { border-top: 1px solid var(--line); }
+.grant-section { display: grid; gap: 10px; padding: 16px; border-top: 1px solid var(--line); }
 .grant-section h3 { margin: 0; font-size: 1rem; }
 .grant-section h3 .metric { margin-left: 5px; }
 .grant-section .permission-form, .grant-section #mapping-list { padding: 0; margin: 0; }
-.grant-list { display: grid; gap: 0; list-style: none; padding: 0; margin: 0; max-height: 18rem; overflow: auto; }
-.grant-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 10px; background: #f5f8f7; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.grant-list { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; margin: 0; max-height: 18rem; overflow: auto; }
+.grant-list:empty { display: none; }
+.grant-list li { display: flex; align-items: center; gap: 12px; max-width: 100%; padding: 6px 6px 6px 12px; background: #f5f8f7; border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; }
 .grant-list button { flex: none; }
 .option-bar, .upload-fields { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 12px 16px; }
 .option-bar { background: #f7f9f9; }
@@ -374,7 +390,7 @@ dialog pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .null-value { font-style: italic; color: #647783; }
 
 .grid .ag-cell-focus { outline: 2px solid var(--accent); outline-offset: -2px; }
-[data-page="explorer"] .grid .ag-tooltip {
+:is([data-page="explorer"], [data-page="crud"]) .ag-tooltip {
     max-width: min(420px, 85vw);
     white-space: pre-line;
     overflow-wrap: anywhere;

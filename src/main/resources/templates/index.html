@@ -225,7 +225,7 @@
                         <fieldset class="integration-fields"><legend>조회 및 속성 매핑</legend>
                             <label class="wide">조회 SQL<textarea name="query" rows="3" required></textarea></label>
                             <label>사번 컬럼 (로그인 ID)<input name="idColumn" required></label>
-                            <label>재직 여부 컬럼 (Y가 재직)<input name="employmentColumn" required></label>
+                            <label>재직 여부 컬럼 (Y 재직, N 퇴직)<input name="employmentColumn" required></label>
                             <label class="wide">사용자 속성 → 조회 컬럼 (JSON)
                                 <textarea name="attributes" rows="3" required placeholder='{"사번":"EMP_ID","이름":"EMP_NAME","팀":"TEAM_CODE"}'></textarea>
                                 <small class="hint">입력란이 비어 있을 때 <kbd>Tab</kbd>을 누르면 예시가 입력됩니다. 사번은 로그인 ID와 같은 컬럼에 매핑하세요. 생략한 속성은 사용자 목록에 빈칸으로 표시됩니다.</small>
@@ -249,6 +249,7 @@
                 </div>
                 <section id="im-run-panel" class="integration-body" hidden>
                     <p class="hint" id="im-required" hidden></p>
+                    <p class="hint">재직 값이 N인 기존 계정은 퇴직 처리됩니다. 이후 재직 값이 Y로 바뀌어도 자동으로 복구되지 않습니다.</p>
                     <h3>단일 동기화</h3>
                     <div class="single-sync"><label class="stacked-field">사번<input id="im-target"></label><button id="im-single">단일 동기화</button></div>
                     <h3>전체·증분 동기화</h3>
@@ -267,6 +268,7 @@
                     <label class="check-field"><input type="checkbox" id="account-admin">관리자 권한</label>
                     <p class="hint" th:unless="${mainAdmin}">관리자 권한은 메인 관리자만 변경할 수 있습니다.</p>
                     <label class="check-field"><input type="checkbox" id="account-active">계정 활성</label>
+                    <p class="hint" id="account-blocked" hidden></p>
                     <label class="stacked-field">외부 ID (선택)<input id="external-id"><small class="hint">인사 시스템에서 이 계정을 식별하는 값입니다.</small></label>
                     <div id="account-values" class="stack"></div>
                 </div>

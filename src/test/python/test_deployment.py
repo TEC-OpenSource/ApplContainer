@@ -246,26 +246,25 @@ class DeploymentTest(unittest.TestCase):
 
     def test_packaged_guides(self):
         self.prepare()
-        docs = self.package / 'docs'
+        self.assertEqual({p.name for p in (self.package / 'docs').iterdir()}, {'guide'})
+        docs = self.package / 'docs/guide'
         examples = self.package / 'example'
-        index = (examples / 'README.md').read_text()
+        index = (docs / 'example/README.md').read_text()
         for folder in examples.iterdir():
             if not folder.is_dir():
                 continue
-            self.assertIn(f'({folder.name}/README.md)', index)
-            guide = (folder / 'README.md').read_text()
+            self.assertIn(f'({folder.name}.md)', index)
+            guide = (docs / 'example' / (folder.name + '.md')).read_text()
             self.assertTrue(list(folder.glob('*.sql')), folder.name)
             for file in folder.iterdir():
-                if file.name != 'README.md':
-                    self.assertIn(f'({file.name})', guide, str(file))
+                self.assertIn(f'(../../../example/{folder.name}/{file.name})', guide, str(file))
         self.assertEqual({p.name for p in docs.iterdir()},
-                         {'installation', 'database', 'operations', 'migration', 'usage'})
+                         {'installation', 'database', 'operations', 'migration', 'usage', 'example'})
         readme = (self.package / 'README.txt').read_text()
         for engine in ('mysql', 'postgres'):
             for role in ('full', 'application'):
                 self.assertIn('select-install.py ' + engine + ' ' + role, readme)
-        for path in [self.package / 'README.txt', *docs.rglob('*.txt'), *docs.rglob('*.md'),
-                     *examples.rglob('*.md')]:
+        for path in [self.package / 'README.txt', *docs.rglob('*.txt'), *docs.rglob('*.md')]:
             self.assertNotIn('SPLIT-INSTALL', path.name + path.read_text())
             if path.suffix == '.md':
                 for link in re.findall(r'\]\(([^)]+)\)', path.read_text()):
@@ -275,6 +274,18 @@ class DeploymentTest(unittest.TestCase):
             for link in re.findall(r'(?:(?:docs|example)/[\w/-]+|[A-Z][A-Z0-9-]*)\.(?:md|txt)', path.read_text(), re.ASCII):
                 directory = self.package if link.startswith(('docs/', 'example/')) or link in ('README.txt', 'IMAGES.txt') else path.parent
                 self.assertTrue((directory / link).is_file(), f'{path.name} -> {link}')
+
+    def test_dba_guide_survives_script_only_upgrade(self):
+        self.prepare()
+        docs = self.package / 'docs'
+        configure = runpy.run_path(str(self.package / 'scripts/configure-db.py'))
+        names = configure['default_names']()
+        guide = configure['native_guide']
+        expected = {engine: guide(engine, names) for engine in ('postgres', 'mysql')}
+        (docs / 'guide/installation').rename(docs / 'installation')
+        (docs / 'guide').rename(self.base / 'other-guides')
+        for engine, content in expected.items():
+            self.assertEqual(guide(engine, names), content)
 
     def test_external_database_setup_in_package(self):
         self.prepare()

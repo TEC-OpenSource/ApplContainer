@@ -103,12 +103,13 @@ public class GridCache {
         var shape = new Structure(id, entry.relation(), entry.version(), entry.name(), generation.structure());
         var definition = enabled ? structures.get(shape, this::inspect) : inspect(shape);
         var table = definition.table();
-        // OFFSET is only stable with a primary key. Never split a table without one.
+        // 기본 키가 없으면 조회마다 행 순서가 달라질 수 있어 한 번에 조회
         int initial = table.primary().isEmpty() ? max : Math.min(first, max);
         int batch = Math.max(initial, 2000);
         if (offset != 0 && (offset < initial || (offset - initial) % batch != 0))
             throw Problem.invalid("조회 범위를 확인하세요.");
         int size = offset == 0 ? initial : Math.min(max - offset, batch);
+        // 추가 조회 중 데이터나 담당자가 바뀌면 이전 권한으로 받은 행과 새 행을 섞지 않도록 확인
         String current = Records.digest(json.writeValueAsBytes(List.of(generation.data(), entry, definition.columns(),
                 actor.id(), actor.admin(), grants.mappings(), new TreeMap<>(grants.attributes()),
                 new TreeSet<>(grants.assignedKeys()))));

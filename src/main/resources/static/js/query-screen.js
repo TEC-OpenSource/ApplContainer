@@ -1,5 +1,5 @@
 import {action, byId, comma, fillSelector, request, showError, showMessage, showNote, tablePath} from './common.js';
-import {columnOptions, renderColumnList} from './fields.js';
+import {columnOptions, fitGridColumns, renderColumnList} from './fields.js';
 import {bindDownloads} from './downloads.js';
 import {bindEditorToggle} from './editor-layout.js';
 import {createGrid, createSqlEditor, readSql, sqlTableName} from './widgets.js';
@@ -74,7 +74,7 @@ export async function start() {
                 ...columnOptions(column, index, p => p.data?.[index]), sort: null
             }));
             grid.setFilterModel(null);
-            grid.updateGridOptions({columnDefs: columns, rowData: result.rows});
+            grid.updateGridOptions({columnDefs: fitGridColumns(columns, element), rowData: result.rows});
             resultInfo = {total: result.rows.length, elapsedMs: result.elapsedMs, limited: result.limited};
             waitForResults(false, columns.length > 0);
             updateCount();

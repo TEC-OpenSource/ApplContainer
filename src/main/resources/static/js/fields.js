@@ -95,16 +95,32 @@ function numericOrder(a, b) {
 }
 
 export function columnOptions(column, index, getter) {
-    const minWidth = Math.min(320, Math.max(column.type === 'TIMESTAMP' ? 190 : 120,
-        66 + [...column.name].reduce((sum,c)=>sum+(c.charCodeAt(0)>127 ? 14 : 8),0)));
+    const title = column.comment?.trim() || column.name;
     return {
         colId: 'c' + index, headerName: column.name, headerTooltip: column.name + ' · ' + column.type,
+        // 설명이 중복돼도 다시 등록할 수 있도록 Excel(headerName)과 CSV에는 실제 컬럼명 사용
+        headerValueGetter: ({location}) => location === 'csv' ? column.name : title,
         valueGetter: getter, valueFormatter: params => params.value === null ? 'NULL' : String(params.value ?? ''),
         cellClassRules: {'null-value': params => params.value === null},
         context: {column}, cellDataType: false,
-        minWidth, flex: minWidth,
+        minWidth: 80,
         ...(['INTEGER', 'DECIMAL', 'REAL'].includes(column.type) ? {comparator: numericOrder} : {})
     };
+}
+
+export function fitGridColumns(columns, element) {
+    const measure = document.createElement('canvas').getContext('2d');
+    const style = getComputedStyle(element);
+    measure.font = '600 ' + style.fontSize + ' ' + style.fontFamily;
+    let total = 0;
+    for (const column of columns) {
+        const title = column.headerValueGetter?.({location: 'header'}) ?? column.headerName;
+        // 처음에는 제목과 정렬·필터 버튼으로 너비를 정하고 경계선을 더블클릭할 때만 데이터 길이 반영
+        column.width = Math.min(640, Math.max(120, Math.ceil(measure.measureText(title).width) + 88));
+        total += column.width;
+    }
+    for (const column of columns) column.flex = total <= element.clientWidth ? column.width : null;
+    return columns;
 }
 
 export function renderColumnList(list, columns) {

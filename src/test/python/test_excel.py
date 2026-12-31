@@ -50,6 +50,8 @@ class ExcelTest(unittest.TestCase):
                 page.click(f'a[href="{path}"]')
                 page.select_option('#table-selector', label='test_input')
                 expect(page.locator('#table-summary')).to_contain_text('test_input')
+                # 같은 테이블을 다시 선택하면 이전 요약이 남아 있어도 표를 다시 불러온다.
+                expect(page.locator('#grid')).to_have_attribute('aria-busy', 'false')
 
             with tempfile.TemporaryDirectory() as directory:
                 files = []
